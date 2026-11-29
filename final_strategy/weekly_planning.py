@@ -6,7 +6,7 @@ from decimal import Context, Decimal, localcontext
 import pandas as pd
 from simulate.v4.storage import FEATURE_KEYS
 
-from .budget import Budget, CostMetadata, _decimal
+from .budget import Budget, CostMetadata, _decimal, _require_planning_cost_source
 from .coupon_cost_estimation import CostEstimate
 from .pipeline import CUSTOMER_COLUMNS, SEGMENTS, DecisionOutputs, _response_group, _segments
 from .policy_search import PolicyCandidate, _decision_fingerprint, _project_policy_run
@@ -118,6 +118,8 @@ def _cost_declarations(first, cost_estimate, cost_inputs, cost_metadata):
         cost_metadata = cost_estimate.cost_metadata
         if cost_estimate.status == "complete":
             cost_inputs = cost_estimate.cost_inputs
+    if isinstance(cost_metadata, CostMetadata):
+        _require_planning_cost_source(cost_metadata)
     return cost_inputs, cost_metadata, evidence
 
 

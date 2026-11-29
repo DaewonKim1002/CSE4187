@@ -320,7 +320,9 @@ def estimate_coupon_costs(exposures, order_lines, historical_features, target_fe
             rows.append((*[getattr(row, k) for k in CONTEXT_COLUMNS], *values, cohort.manifest_sha256,
                          config.version, freeze))
     status = "complete" if len(rows) == len(targets) else "withheld"
-    metadata = CostMetadata("request_expected_coupon_cost", config.version, int(config.decimal_places), freeze)
+    diagnostic = cohort.billing_contract == budget.DIAGNOSTIC_SIMULATOR_BILLING
+    definition = budget.UNAPPROVED_SIMULATOR_COST if diagnostic else "request_expected_coupon_cost"
+    metadata = CostMetadata(definition, config.version, int(config.decimal_places), freeze)
     audit = dict(method="completed_request_means", version=config.version, population_definition="all coupon requests including failures",
                  status=status, frozen_at=freeze.isoformat(), development=development, training=dict(dataset_id=cohort.dataset_id,
                  raw_database_sha256=cohort.raw_database_sha256, manifest_sha256=cohort.manifest_sha256,
