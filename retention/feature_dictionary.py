@@ -5,6 +5,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from .activity import ACTIVITY_FEATURES
+
 
 # Formulas follow the simulator's registered KIT39 definitions.
 DEFINITIONS = {
@@ -63,6 +65,7 @@ DEFINITIONS.update({
     "session_count_90d": ("Session starts in [cutoff-90d, cutoff)", "recent 90d", "incomplete window", "Medium-term visit frequency"),
     "history_order_count": ("Count of actual orders joined to past purchase events", "observed past", "unknown history", "Long-history purchase frequency"),
 })
+DEFINITIONS.update(ACTIVITY_FEATURES)
 for name in ("view", "cart", "remove", "purchase"):
     DEFINITIONS[f"history_{name}_share"] = (
         f"Observed {name} shopping actions / all four observed shopping actions", "observed past",
