@@ -83,7 +83,7 @@ def _snapshot_rows(frame):
     return rows
 
 
-def _verify_publication(dataset, features_dir, features, tables, generation, manifest):
+def _verify_publication(dataset, features_dir, features, tables, generation, manifest, *, all_features=False):
     meta = tables["_metadata"]
     clock = weekly_metadata()
     _require(meta.get("raw_schema_version") == 5, "unsupported raw schema; expected schema 5")
@@ -124,12 +124,18 @@ def _verify_publication(dataset, features_dir, features, tables, generation, man
               _snapshot_rows(_verified_parquet(features_dir, manifest, f"{name}.parquet")))
     _same("Feature Store versus labels snapshot", _snapshot_rows(tables["labels"][SNAPSHOT_KEY + ["snapshot_id"]]),
           _snapshot_rows(features[SNAPSHOT_KEY + ["snapshot_id"]]))
-    fields = [*SNAPSHOT_KEY, "snapshot_id", "reference_week", COST_PURCHASE_COUNT]
-    rebuilt = _snapshot_rows(build_features(tables)[fields])
-    published = _snapshot_rows(features[fields])
-    # The producer emits integral counts. The Feature Store loader normalizes numeric KIT39 to float.
-    rebuilt[COST_PURCHASE_COUNT] = rebuilt[COST_PURCHASE_COUNT].astype(float)
-    _same("cost Feature versus audited raw", rebuilt, published)
+    rebuilt_features = build_features(tables)
+    if all_features:
+        rebuilt_features.attrs["feature_contract"] = clock
+        rebuilt = validate_feature_frame(rebuilt_features[list(features.columns)])
+        _same("KIT39 Feature versus audited raw", _snapshot_rows(rebuilt), _snapshot_rows(features))
+    else:
+        fields = [*SNAPSHOT_KEY, "snapshot_id", "reference_week", COST_PURCHASE_COUNT]
+        rebuilt = _snapshot_rows(rebuilt_features[fields])
+        published = _snapshot_rows(features[fields])
+        # The producer emits integral counts. The Feature Store loader normalizes numeric KIT39 to float.
+        rebuilt[COST_PURCHASE_COUNT] = rebuilt[COST_PURCHASE_COUNT].astype(float)
+        _same("cost Feature versus audited raw", rebuilt, published)
     for name, report in (("coupon accounting", audit_coupon_usage(tables, meta)),
                          ("sidecars", audit_sidecars(tables, meta, tables["labels"], tables["treatments"]))):
         _require(report["passed"], f"{name} mismatch: {report['mismatch_counts']}")
@@ -174,26 +180,38 @@ def _normalize(features, tables, log):
     return exposures, lines[list(ORDER_COLUMNS)].reset_index(drop=True)
 
 
-def load_simulator_cost_inputs(dataset_directory, feature_directory, *, diagnostic=False):
-    """Read raw schema 5 and official Weekly v2 facts; require balanced auto assignment by default."""
-    _require(type(diagnostic) is bool, "diagnostic must be a boolean")
-    dataset, feature_dir = Path(dataset_directory).resolve(), Path(feature_directory).resolve()
-    dataset_manifest, feature_manifest = dataset / "manifest.json", feature_dir / "manifest.json"
-    generation = json.loads(dataset_manifest.read_bytes())
-    manifest = json.loads(feature_manifest.read_bytes())
+def _load_publication(dataset, feature_dir, *, all_features=False):
+    generation = json.loads((dataset / "manifest.json").read_bytes())
+    manifest = json.loads((feature_dir / "manifest.json").read_bytes())
     _require((dataset / "raw.sqlite").is_file(), "canonical raw SQLite required")
     _require(manifest.get("feature_set_version") == WEEKLY_FEATURE_VERSION,
              f"unsupported Cost Feature Store version; expected {WEEKLY_FEATURE_VERSION}")
     features = load_feature_store(feature_dir)
     tables = load_tables(dataset)
+    log = _verify_publication(dataset, feature_dir, features, tables, generation, manifest,
+                              all_features=all_features)
+    return generation, manifest, features, tables, log
+
+
+def _is_balanced_auto(design, log):
+    count = len(log)
+    return (design.get("mode") == "auto" and design.get("spec") == {"mode": "auto"}
+            and design.get("design") == "fixed_1to1_randomized"
+            and design.get("randomized") is True and design["customers"] == count
+            and count > 0 and count == 2 * design["treated_count"]
+            and log.assignment_probability.eq(.5).all()
+            and log.treatment.value_counts().to_dict() == {0: count // 2, 1: count // 2})
+
+
+def load_simulator_cost_inputs(dataset_directory, feature_directory, *, diagnostic=False):
+    """Read raw schema 5 and official Weekly v2 facts; require balanced auto assignment by default."""
+    _require(type(diagnostic) is bool, "diagnostic must be a boolean")
+    dataset, feature_dir = Path(dataset_directory).resolve(), Path(feature_directory).resolve()
+    dataset_manifest, feature_manifest = dataset / "manifest.json", feature_dir / "manifest.json"
+    generation, manifest, features, tables, log = _load_publication(dataset, feature_dir)
     meta = tables["_metadata"]
-    log = _verify_publication(dataset, feature_dir, features, tables, generation, manifest)
     design = meta["coupon_assignment"]
-    balanced = (design.get("mode") == "auto" and design.get("design") == "fixed_1to1_randomized"
-                and design.get("randomized") is True and design["customers"] == 2 * design["treated_count"]
-                and log.assignment_probability.eq(.5).all()
-                and log.treatment.value_counts().to_dict() == {0: len(log)//2, 1: len(log)//2})
-    _require(diagnostic or balanced, "cost cohorts require official balanced 1:1 auto assignment")
+    _require(diagnostic or _is_balanced_auto(design, log), "cost cohorts require official balanced 1:1 auto assignment")
     exposures, order_lines = _normalize(features, tables, log)
     origin_sha = file_sha256(dataset_manifest)
     billing = DIAGNOSTIC_SIMULATOR_BILLING if diagnostic else BILLING
