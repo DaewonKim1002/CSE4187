@@ -2,6 +2,8 @@
 import time
 import json
 import joblib
+import hashlib
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,12 +14,22 @@ from .pipeline import train, local_output, write_json
 from .simulator_input import simulator_imports
 
 
+RETENTION_MODES = ("source", "target")
+TARGET_CHURN_RATE = .2
+
+
 def generate_dataset(output, customers=20000, months=None, seed=42, start_at=None, *, weeks=None,
-                     coupon_assignment=None):
-    """Generate a target-20% scenario using a resolved in-memory simulator config."""
+                     coupon_assignment=None, retention_mode="source"):
+    """Generate one run from a resolved in-memory simulator config.
+
+    "source" keeps the simulator's own return model, as the other parts' data does, and
+    measures whatever churn rate results. "target" shifts returns to a 20% churn rate.
+    """
+    if retention_mode not in RETENTION_MODES:
+        raise ValueError("retention_mode must be source or target")
     simulator_imports()
     from simulate.v4.configuration import POPULATION_CONFIG
-    from simulate.v4.simulator.engine import EcommerceSimulator
+    from simulate.v4.simulator import engine
     from simulate.v4.storage import materialize_features
     from simulate.v4.simulator.coupon_assignment import resolve_coupon_assignment, assign_coupons
     from simulate.v4.time_spec import is_weekly
@@ -29,9 +41,11 @@ def generate_dataset(output, customers=20000, months=None, seed=42, start_at=Non
     out = local_output(output)
     duration = f"{weeks} weeks" if weeks is not None else f"{months} legacy calendar months"
     print(f"Generating {customers} customers, {duration}, seed {seed}", flush=True)
-    config = EcommerceSimulator(POPULATION_CONFIG).config
-    config["source_simulation"]["retention_mode"] = "target"
-    config["churn"]["target_rate"] = .2
+    config = engine.EcommerceSimulator(POPULATION_CONFIG).config
+    config["source_simulation"]["retention_mode"] = retention_mode
+    target_rate = TARGET_CHURN_RATE if retention_mode == "target" else None
+    if target_rate is not None:
+        config["churn"]["target_rate"] = target_rate
     if start_at is not None:
         config["simulation"]["start_at"] = str(start_at)
     assignment = resolve_coupon_assignment(config["source_simulation"].get("coupon_assignment")
@@ -46,10 +60,29 @@ def generate_dataset(output, customers=20000, months=None, seed=42, start_at=Non
             else not is_weekly(metadata) and metadata.get("months") == months
         if (metadata.get("seed") != seed or not duration_matches
                 or metadata.get("eligible_customers") != customers
-                or metadata.get("retention_mode") != "target"
-                or metadata.get("configured_target_churn_rate") != .2
+                or metadata.get("retention_mode") != retention_mode
+                or (target_rate is not None and metadata.get("configured_target_churn_rate") != target_rate)
                 or pd.Timestamp(metadata["start_at"]) != expected_start):
             raise ValueError("Existing experiment data differs from the requested generation settings")
+        settings = config["source_simulation"]
+        bindings = [(engine.__file__, metadata.get("simulator_code_sha256")),
+                    (settings["model_path"], metadata.get("model_sha256")),
+                    (settings["return_model_path"], metadata.get("return_model_sha256")),
+                    (settings["coupon_response_model_path"], metadata.get("coupon_model_sha256")),
+                    (settings["visit_timing_model_path"], (metadata.get("visit_timing") or {}).get("model_sha256")),
+                    (settings["reward_gmm_model_path"], (metadata.get("reward_gmm") or {}).get("model_sha256")),
+                    (settings["review_model_path"], metadata.get("event_models", {}).get("review", {}).get("model_sha256")),
+                    (config["toy"]["message_model_path"], metadata.get("marketing_proxy_sha256"))]
+        runtime_root = Path(engine.__file__).parents[1]
+        runtime = metadata.get("runtime_code_sha256", {})
+        for name, digest in runtime.items():
+            path = next((runtime_root / domain / f"{name}.py" for domain in ("simulator", "irl", "")
+                         if (runtime_root / domain / f"{name}.py").is_file()), None)
+            bindings.append((path, digest))
+        if (metadata.get("configuration_sha256") != hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+                or not runtime or any(path is None or not Path(path).is_file()
+                    or hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in bindings)):
+            raise ValueError("Existing experiment generator inputs changed; choose a new experiment output")
         treatments = pd.read_parquet(out / "dataset" / "treatments.parquet")
         actions, probabilities, design = assign_coupons(treatments.customer_id, assignment, seed=seed,
                                                       legacy=treatments.treatment.to_numpy())
@@ -62,12 +95,13 @@ def generate_dataset(output, customers=20000, months=None, seed=42, start_at=Non
         print("Reusing immutable dataset", metadata["dataset_id"], flush=True)
         return out
     started = time.monotonic()
-    result = EcommerceSimulator(config).generate(n_customers=customers, months=months, weeks=weeks, seed=seed,
-                                               coupon_assignment=assignment)
+    result = engine.EcommerceSimulator(config).generate(n_customers=customers, months=months, weeks=weeks, seed=seed,
+                                                      coupon_assignment=assignment)
     result.save(out / "dataset")
     generated_at = time.monotonic()
     materialize_features(out / "dataset", out / "features")
     summary = {"customers": customers, "months": months, "weeks": weeks, "seed": seed,
+               "retention_mode": retention_mode,
                "coupon_assignment": result.metadata.get("coupon_assignment"),
                "churn": float(result.tables["labels"].churn.mean()),
                "generation_seconds": generated_at-started,
@@ -125,13 +159,16 @@ def train_peer_models(feature_dir, raw_dir, output):
             predict_for_strategy(cached, feature_dir, allow_training_customers=True)
             return {"uplift": cached,
                     "clv_dir": out / "clv", "clv_registry": registry}
+    if any(out.iterdir()):
+        raise ValueError("Existing peer output cannot be reused for this dataset; choose a new experiment output")
     fit, selection = train_test_split(data, test_size=.3, stratify=data[schema.TREATMENT], random_state=0)
     models, scores = {}, {}
+    features = schema.features_for_version(data.attrs["input_contract"]["feature_version"])
     for name, cls in (("tlearner", TLearner), ("xlearner", XLearner), ("hlearner", HLearner)):
-        model = cls().fit(fit[schema.FEATURES], fit[schema.TREATMENT], fit[schema.LABEL], propensity)
+        model = cls().fit(fit[features], fit[schema.TREATMENT], fit[schema.LABEL], propensity)
         bind_training_contract(model, fit, selected_customers=selection[schema.CUSTOMER_ID].tolist())
         model.save(out / (name + ".pkl"))
-        prediction = model.predict(selection[schema.FEATURES])
+        prediction = model.predict(selection[features])
         scores[name] = qini_coefficient(prediction.uplift_score, selection[schema.TREATMENT], selection[schema.LABEL])
         models[name] = model
     winner = max(scores, key=scores.get)
@@ -182,8 +219,9 @@ def predict_peer_models(peers, feature_dir, raw_dir, retention_predictions, outp
 
 
 def run_experiment(config, output, customers=20000, months=None, seeds=(42, 43, 44), integrate=False,
-                   *, weeks=None, coupon_assignment=None):
+                   *, weeks=None, coupon_assignment=None, retention_mode=None):
     """Train once, then monitor distinct generated cohorts without refitting."""
+    mode = {} if retention_mode is None else {"retention_mode": retention_mode}
     if len(seeds) < 2 or len(set(seeds)) != len(seeds):
         raise ValueError("Use at least two distinct generation seeds")
     if months is not None and weeks is not None:
@@ -200,7 +238,7 @@ def run_experiment(config, output, customers=20000, months=None, seeds=(42, 43, 
         start = (pd.Timestamp("2024-01-01T00:00:00+09:00") + pd.Timedelta(weeks=13*index)
                  if weeks is not None else pd.Timestamp("2024-01-01") + pd.DateOffset(months=3*index))
         folder = generate_dataset(out / f"seed_{seed}", customers, months, seed, start.isoformat(),
-                                  weeks=weeks, coupon_assignment=assignment)
+                                  weeks=weeks, coupon_assignment=assignment, **mode)
         runs.append(folder)
     development = runs[0]
     training_config = {**config, "input_mode": "simulator", "input_dir": str(development / "dataset"),
@@ -229,5 +267,5 @@ def run_experiment(config, output, customers=20000, months=None, seeds=(42, 43, 
     pd.DataFrame(history).to_csv(out / "monitoring_history.csv", index=False)
     write_json(out / "experiment_manifest.json", {"seeds": list(seeds), "customers": customers,
         "months": months, "weeks": weeks, "coupon_assignment": assignment,
-        "integrated_peers": integrate, "model_dir": str(model), "evaluation_runs": len(history)})
+        "retention_mode": retention_mode or "source", "integrated_peers": integrate, "model_dir": str(model), "evaluation_runs": len(history)})
     return out

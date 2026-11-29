@@ -33,6 +33,8 @@ def main(argv=None):
     clock.add_argument("--weeks", type=int, choices=(104,), help="52 past +52 future weeks (default)")
     p.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
     p.add_argument("--integrate", action="store_true")
+    p.add_argument("--retention-mode", choices=("source", "target"),
+                   help="source (default) keeps the simulator's return model; target shifts it to 20%% churn")
     if argv[:1] == ["experiment"]:
         simulator_imports()
         from simulate.v4.simulator.coupon_assignment import add_coupon_assignment_arguments, coupon_assignment_from_args
@@ -60,8 +62,9 @@ def main(argv=None):
         print(f"Evaluation status {result['label_status']}; ML AUC target {result['test_auc_target_met']}")
     elif args.command == "experiment":
         from .experiments import run_experiment
+        mode = {} if args.retention_mode is None else {"retention_mode": args.retention_mode}
         print(run_experiment(read_config(args.config), args.output, args.customers, args.months, args.seeds, args.integrate,
-                             weeks=args.weeks, coupon_assignment=coupon_assignment_from_args(args)))
+                             weeks=args.weeks, coupon_assignment=coupon_assignment_from_args(args), **mode))
     else:
         result = infer(args.bundle, args.input, args.as_of, args.output)
         print(f"Wrote {len(result)} prediction/status rows")

@@ -10,6 +10,7 @@ from test_v4_tianchi_daily import source,model
 from simulate.v4.features import EXPANDED_FEATURES
 from simulate.v4.irl import tianchi_daily as daily
 from simulate.v4.simulator.tianchi_campaign import TianchiDailyCampaignEnv,model_date
+from simulate.v4.weekly_features import weekly_feature_vector
 
 
 @pytest.fixture
@@ -67,7 +68,8 @@ def oracle(env):
     history=pd.DataFrame([dict(user_id=env.uid,day_start=r['model_day'],view=r['view'],purchase=r['purchase']) for r in env.records['raw_daily']])
     expected=daily.public_observation(history,model_date(env.now),source_contract=env.source_contract)
     values=np.asarray([np.nan if expected[k] is None else expected[k] for k in EXPANDED_FEATURES])
-    np.testing.assert_allclose(env._features(),values,equal_nan=True)
+    np.testing.assert_allclose(env._features(),weekly_feature_vector(values),equal_nan=True)
+    np.testing.assert_array_equal(env._model_features(),values)
 
 
 def provider(outcome):

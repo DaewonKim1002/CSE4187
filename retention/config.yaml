@@ -4,7 +4,7 @@ input_dir: retention/input/dataset
 feature_dir: retention/input/features
 output_dir: retention/artifacts/simulator_run_001
 target: visit
-horizon_days: 28
+horizon_weeks: 4
 policy_condition: observed_experiment_mix
 calibration: auto
 ablation: true
@@ -12,11 +12,15 @@ psi_threshold: 0.2
 ks_alpha: 0.01
 max_metric_drop: 0.05
 extra_features: true
+# Long-history visit/shopping summaries from the ledger, in the dataset's own windows.
+activity_features: true
+# One token per past session (sessions) or per recent timestamp group (events).
+sequence_scope: sessions
 seed: 42
-max_length: 128
-trials: 3
-iterations: 120
-epochs: 12
+max_length: 64
+trials: 20
+iterations: 200
+epochs: 30
 hidden: 24
 batch_size: 128
 bootstrap_repeats: 100

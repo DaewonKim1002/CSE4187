@@ -5,7 +5,7 @@ import pytest
 
 from clv.adapter import adapt_orders, adapt_weekly, load_orders, load_weekly
 from clv.dataset import complete_grid
-from clv.schema import SIMULATOR_TO_CLV, UNSPECIFIED_CURRENCY
+from clv.schema import SIMULATOR_TO_CLV, UNSPECIFIED_CURRENCY, WEEK_SECONDS
 from clv.validation import reconcile_orders_with_weekly, validate_orders, validate_weekly
 
 from .conftest import clv_rows
@@ -68,6 +68,26 @@ def test_unobserved_weeks_stay_missing_not_zero(outputs):
     assert unobserved.any()
     assert adapted.loc[unobserved, ["sessions", "purchases", "gross_revenue", "paid_amount"]].isna().all().all()
     assert adapted["partial_coverage"].any()
+
+
+def test_weekly_coverage_input_preserves_partial_and_missing_observation(outputs):
+    original, _, _ = outputs
+    weekly = original.drop(columns="coverage_seconds").assign(
+        coverage_weeks=original["coverage_seconds"] / WEEK_SECONDS)
+    expected = adapt_weekly(original)
+    actual = adapt_weekly(weekly)
+    pd.testing.assert_frame_equal(actual, expected)
+    report = validate_weekly(complete_grid(actual))
+    assert report.ok, report.errors
+    with pytest.raises(ValueError, match="coverage columns"):
+        adapt_weekly(weekly.drop(columns="partial_coverage"))
+
+
+def test_coverage_input_rejects_ambiguous_dual_units(outputs):
+    original, _, _ = outputs
+    both = original.assign(coverage_weeks=original["coverage_seconds"] / WEEK_SECONDS)
+    with pytest.raises(ValueError, match="coverage_weeks.*coverage_seconds"):
+        adapt_weekly(both)
 
 
 def test_clv_schema_csv_round_trip_and_absent_rows_are_unobserved(tmp_path):

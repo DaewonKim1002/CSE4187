@@ -13,6 +13,7 @@ import pandas as pd
 from simulate.v4.data.weekly import build_experiment_log, build_weekly_panel
 from simulate.v4.simulator.outcomes import experiment_window_days
 from simulate.v4.simulator.paired_evaluation import PAIRED_METHOD_VERSION, paired_retention_rollouts
+from simulate.v4.time_spec import is_weekly, weekly_metadata
 
 
 def _checksum(path):
@@ -90,6 +91,13 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
     fingerprint.update(outcome_window_days=days, repetitions=int(repetitions),
                        paired_method_version=PAIRED_METHOD_VERSION, export_schema_version=2,
                        event_scope_version="shopping_coupon_review_v1")
+    analysis_metadata = dict(metadata)
+    if is_weekly(metadata):
+        # Rebuilding old raw facts produces the current public weekly schema.
+        # Keep the source metadata untouched and distinguish old seconds caches.
+        output_contract = weekly_metadata()
+        analysis_metadata.update(output_contract)
+        fingerprint["weekly_output_contract"] = output_contract
     if (eligibility_days, coupon_days) != (30, 30):
         fingerprint.update(eligibility_window_days=eligibility_days, coupon_validity_days=coupon_days)
     destinations = {
@@ -142,7 +150,7 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
             "dataset_id": metadata["dataset_id"], "parent_dataset_id": metadata.get("parent_dataset_id"), "seed": metadata["seed"],
             "fingerprint": fingerprint, "files": paths, "file_sha256": checksums, "rows": rows, "reused": False,
             "outcome_window_days": days, "eligibility_window_days": eligibility_days, "coupon_validity_days": coupon_days,
-            "repetitions": int(repetitions), "analysis_metadata": metadata,
+            "repetitions": int(repetitions), "analysis_metadata": analysis_metadata,
             "paired_scope": "evaluation-only conditional return equation; not factual RNG or full-shopping replay",
             "no_purchase_definition_id": f"future_no_order_{days}d_active{eligibility_days}d",
             "factual_churn_definition_id": metadata["definition_id"],

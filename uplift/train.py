@@ -76,12 +76,13 @@ def train_and_export(data, out, seed, truth=None):
     keys.loc[train.index, "split"] = "train"
     keys.loc[test.index, "split"] = "test"
     rows, curves, decile_curves, predictions = [], [], [], []
+    features = S.features_for_version(data.attrs["input_contract"]["feature_version"])
     for key, cls in LEARNERS.items():
-        model = cls().fit(train[S.FEATURES], train[S.TREATMENT], train[S.LABEL], propensity)
+        model = cls().fit(train[features], train[S.TREATMENT], train[S.LABEL], propensity)
         from .api import bind_training_contract
         bind_training_contract(model, train)
         model.save(out / f"{key}.pkl")
-        pred = model.predict(data[S.FEATURES])
+        pred = model.predict(data[features])
         predictions.append(keys.join(pred).assign(model=model.name, model_version=MODEL_VERSION,
                                                   segment=response_segment(pred)))
         test_pred = pred.loc[test.index]

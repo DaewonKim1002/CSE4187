@@ -445,6 +445,8 @@ def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnos
 
 def audit_cart_sample(tables, as_of_at, sample_size=20):
     """Compare replay with an independent chronological journal for at most 20 customers."""
+    from .simulator.cart_expiry import cart_expiry_period, expire_cart
+    expiry_period = cart_expiry_period(tables.get("_metadata", {}))
     as_of_at = _time(as_of_at)
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError("sample_size must be positive")
@@ -462,12 +464,16 @@ def audit_cart_sample(tables, as_of_at, sample_size=20):
         basket = baskets.setdefault(item.order_id, {})
         basket[item.product_id] = basket.get(item.product_id, 0) + int(item.quantity)
     journals = {uid: {} for uid in ids}
+    last_added = {uid: {} for uid in ids}
     negative_prefix = set()
     for event in scoped["events"].sort_values(["event_at", "event_id"]).itertuples(index=False):
         inventory = journals[event.customer_id]
+        expire_cart(inventory, last_added[event.customer_id], event.event_at, expiry_period)
         if event.event_type in {"cart", "remove_from_cart"}:
             sign = 1 if event.event_type == "cart" else -1
             inventory[event.product_id] = inventory.get(event.product_id, 0) + sign * int(event.quantity)
+            if event.event_type == "cart":
+                last_added[event.customer_id][event.product_id] = event.event_at
         elif event.event_type == "purchase":
             order = orders[event.event_id]
             if order.checkout_source in {"cart", "mixed"}:
@@ -482,6 +488,7 @@ def audit_cart_sample(tables, as_of_at, sample_size=20):
     prices = tables["products"].set_index("product_id").unit_price_minor
     mismatches, summaries = 0, []
     for uid in ids:
+        expire_cart(journals[uid], last_added[uid], as_of_at, expiry_period)
         expected = {pid: quantity for pid, quantity in journals[uid].items() if quantity > 0}
         actual = cart_at(scoped, uid, as_of_at)
         mismatches += expected != actual or uid in negative_prefix
@@ -825,7 +832,7 @@ def validate_directory(data_dir: Path, model_path: Path, source_cache: Path | No
         raise ValueError("source and generated currency/minor-unit declarations differ")
     observations = audit_sidecars(tables, metadata, **sidecars,
                                   lifecycle=optional["lifecycle"], diagnostics=optional["diagnostics"])
-    cart = audit_cart_sample(tables, _time(metadata["as_of_at"]))
+    cart = audit_cart_sample({**tables, "_metadata": metadata}, _time(metadata["as_of_at"]))
     coupon_response = audit_coupon_responses(tables, metadata, optional["coupon_response_diagnostics"], sidecars["treatments"])
     event_model_provenance = audit_event_model_provenance(metadata)
     source_paths = artifact["source"].get("files") or []

@@ -193,6 +193,12 @@ def adapt_weekly(frame: pd.DataFrame, *, currency: str | None = None, amount_uni
     for src, dst in CHECK_COLUMNS.items():
         if src in frame:
             result[dst] = _whole_numbers(frame[src], src)
+    if "coverage_weeks" in frame:
+        if "coverage_seconds" in frame:
+            raise ValueError("supply coverage_weeks or coverage_seconds, not both")
+        # Preserve the existing CLV calculation boundary; public simulator coverage is in weeks.
+        frame = frame.copy()
+        frame["coverage_seconds"] = pd.to_numeric(frame["coverage_weeks"], errors="raise") * WEEK_SECONDS
     present = [name for name in COVERAGE_COLUMNS if name in frame]
     if len(present) == len(COVERAGE_COLUMNS):
         result["observed_week"] = _booleans(frame["observed_week"], "observed_week")

@@ -11,6 +11,25 @@ from .common.base import BaseUpliftLearner
 from .common.weekly import load_features
 
 
+def model_features(model, features):
+    """Restore v1 magnitudes only for an explicitly declared weekly-v1 fit."""
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION, weekly_metadata
+    from simulate.v4.weekly_features import legacy_model_feature_frame
+    source = features.attrs["input_contract"]
+    fitted = getattr(model, "uplift_input_contract_", None)
+    declared = getattr(model, "uplift_input_features_", None)
+    source_names = S.features_for_version(source["feature_version"])
+    if fitted == source and declared == source_names:
+        return features[source_names], None
+    legacy = {key: value for key, value in weekly_metadata().items()
+              if key in ("time_spec", "feature_version", "time_windows_days")}
+    legacy["feature_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    if (source == weekly_metadata() and fitted == legacy
+            and declared == S.features_for_version(LEGACY_WEEKLY_FEATURE_VERSION)):
+        return legacy_model_feature_frame(features)[declared], "kit39-weekly-v2-to-fitted-v1"
+    raise ValueError("Model input contract differs from the weekly KIT36; refit through the maintained Uplift API")
+
+
 @dataclass(frozen=True)
 class StrategyPredictions:
     frame: pd.DataFrame
@@ -24,7 +43,7 @@ def bind_training_contract(model, training_data, *, selected_customers=()):
     if contract is None:
         raise ValueError("Training data must declare its feature/time contract")
     model.uplift_input_contract_ = dict(contract)
-    model.uplift_input_features_ = list(S.FEATURES)
+    model.uplift_input_features_ = S.features_for_version(contract["feature_version"])
     model.uplift_training_ = {
         "dataset_id": training_data.attrs.get("dataset_id"),
         "raw_database_sha256": (training_data.raw_database_sha256.iloc[0]
@@ -40,9 +59,7 @@ def predict_for_strategy(model, feature_directory, *, allow_training_customers=F
     if not isinstance(model, BaseUpliftLearner):
         model = BaseUpliftLearner.load(model)
     features = load_features(feature_directory)
-    if (getattr(model, "uplift_input_contract_", None) != features.attrs["input_contract"]
-            or getattr(model, "uplift_input_features_", None) != S.FEATURES):
-        raise ValueError("Model input contract differs from the weekly KIT36; refit through the maintained Uplift API")
+    predictors, adapter = model_features(model, features)
     training = model.uplift_training_
     overlap = []
     if training["dataset_id"] == features.dataset_id.iloc[0]:
@@ -53,7 +70,7 @@ def predict_for_strategy(model, feature_directory, *, allow_training_customers=F
         overlap = features.loc[features.customer_id.isin(development), "customer_id"].tolist()
     if overlap and not allow_training_customers:
         raise ValueError("Decision cohort includes Uplift training/selection customers; use a fresh cohort or explicitly allow development checks")
-    prediction = model.predict(features[S.FEATURES])
+    prediction = model.predict(predictors)
     if not prediction.index.equals(features.index) or list(prediction) != ["p0", "p1", "uplift_score"]:
         raise ValueError("Uplift predictions changed customer row order or output schema")
     values = prediction[["p0", "p1"]].to_numpy(float)
@@ -71,6 +88,7 @@ def predict_for_strategy(model, feature_directory, *, allow_training_customers=F
                 "horizon_value": 4, "horizon_unit": "weeks", "value_semantics": "probability_pair"}
     producer = {"component": "uplift", "model": model.name, "training": training,
                 "input_contract": features.attrs["input_contract"], "training_overlap_customers": overlap,
+                "fitted_input_contract": model.uplift_input_contract_, "feature_compatibility_adapter": adapter,
                 "development_overlap_allowed": bool(allow_training_customers),
                 "source_ledger_verified": features.attrs["raw_database_sha256_verified"],
                 "scope": "Fitted purchase probability pair; no individual canonical type or real-world causal effect is identified"}

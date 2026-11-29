@@ -44,7 +44,8 @@ def subgroup_metrics(meta, p, threshold):
 
 
 def cluster_auc_interval(meta, p, seed=42, repeats=100):
-    groups = list(meta.groupby("customer_id", sort=False).indices.values())
+    keys = ["dataset_id", "customer_id"] if "dataset_id" in meta else ["customer_id"]
+    groups = list(meta.groupby(keys, sort=False).indices.values())
     rng = np.random.default_rng(seed)
     values, y = [], meta.y.to_numpy()
     for _ in range(repeats):

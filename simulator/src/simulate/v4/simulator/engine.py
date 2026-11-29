@@ -27,6 +27,8 @@ from .lifecycle import build_observed_lifecycle
 from .item_choice import item_probabilities
 from .coupon_response import sample_coupon_response, validate_response_model
 from .coupon_assignment import resolve_coupon_assignment, assign_coupons
+from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY, align_checkout_basket
+from .cart_expiry import cart_expiry_period, expire_cart
 from ..time_spec import WEEKLY_TIME_SPEC, weekly_calendar, weekly_metadata
 
 LOGGER = logging.getLogger(__name__)
@@ -38,6 +40,32 @@ class SimulationResult:
     elapsed_seconds: float = 0.0
     metadata: dict[str, Any] | None = None
 
+    def __post_init__(self):
+        from ..session_observations import completion_digest, completion_exclusions, session_availability
+        metadata = dict(self.metadata or {})
+        completion_exclusions(metadata, self.tables["sessions"].session_id)
+        if "session_diagnostics" not in self.tables:
+            return
+        sessions = session_availability({"sessions": self.tables["sessions"],
+            "session_diagnostics": self.tables["session_diagnostics"]})
+        contract = {"clock": "ended_at_plus_30min_v1",
+            "censored_session_ids": sorted(sessions.loc[sessions.completion_available_at.isna(), "session_id"].tolist())}
+        if "session_completion" in metadata:
+            if metadata["session_completion"] != contract:
+                raise ValueError("public session completion disagrees with recorded availability")
+            return
+        previous_id = metadata.get("dataset_id")
+        if not isinstance(previous_id, str) or not previous_id:
+            raise ValueError("metadata.dataset_id must be explicit")
+        metadata.update(session_completion=contract, dataset_id=previous_id + "-completion-" + completion_digest(contract))
+        tables = dict(self.tables)
+        for name, frame in tables.items():
+            if "dataset_id" in frame:
+                if not frame.dataset_id.eq(previous_id).all():
+                    raise ValueError(f"{name} sidecar dataset identity differs")
+                tables[name] = frame.assign(dataset_id=metadata["dataset_id"])
+        self.metadata, self.tables = metadata, tables
+
     def save(self, directory: str | Path) -> None:
         """Publish a complete dataset without replacing a previous run."""
         output = Path(directory)
@@ -46,10 +74,11 @@ class SimulationResult:
         output.parent.mkdir(parents=True, exist_ok=True)
         temporary = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
         try:
-            save_raw_dataset(temporary / "raw.sqlite", {key: self.tables[key] for key in RAW_COLUMNS}, self.metadata or {})
+            metadata = dict(self.metadata or {})
+            save_raw_dataset(temporary / "raw.sqlite", {key: self.tables[key] for key in RAW_COLUMNS}, metadata)
             for name, frame in self.tables.items():
                 frame.to_parquet(temporary / f"{name}.parquet", index=False)
-            manifest = dict(self.metadata or {})
+            manifest = dict(metadata)
             manifest["sidecar_sha256"] = {name: hashlib.sha256((temporary / f"{name}.parquet").read_bytes()).hexdigest()
                                           for name in self.tables if name not in RAW_COLUMNS}
             (temporary / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False))
@@ -89,6 +118,10 @@ class EcommerceSimulator:
         settings = self.config.get("source_simulation", {})
         self.model_path = Path(settings.get("model_path", "data/models/shopping_profiles.json"))
         self.settings = settings
+        if settings.get("cart_expiry_days") is not None:
+            raise ValueError("new simulations require cart_expiry_weeks; cart_expiry_days is legacy dataset metadata only")
+        self.cart_expiry_weeks = settings.get("cart_expiry_weeks")
+        self.cart_expiry_period = cart_expiry_period(settings)
         resolve_coupon_assignment(settings.get("coupon_assignment"))
         mode = settings.get("retention_mode", "target")
         if mode not in {"source", "target"}:
@@ -129,8 +162,9 @@ class EcommerceSimulator:
         started = time.perf_counter()
         simulator_sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         runtime_paths = {"engine": Path(__file__),
+                         "session_observations": Path(__file__).parents[1] / "session_observations.py",
                          **{name: Path(__file__).with_name(f"{name}.py")
-                            for name in ("lifecycle", "item_choice", "outcomes", "raw_store", "coupon_response", "coupon_assignment")},
+                             for name in ("lifecycle", "item_choice", "outcomes", "raw_store", "coupon_response", "coupon_assignment", "population_profiles", "cart_expiry")},
                          **{name: Path(__file__).parents[1] / "irl" / f"{name}.py"
                             for name in ("fit_shopping", "fit_return")}}
         runtime_hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in runtime_paths.items()}
@@ -253,6 +287,11 @@ class EcommerceSimulator:
                 raise ValueError("population group probabilities must match the fitted reward components")
             model["home_groups"], draw_profile = population_profiles.prepare_population(population, product_rows, population_rng)
         checkout_kernel = model.get("checkout_kernel")
+        checkout_spending = population.get("checkout_spending") if population is not None else None
+        if checkout_spending is not None:
+            from ..irl import fit_checkout_spending
+            fit_checkout_spending.validate_spending_model(checkout_spending)
+            runtime_hashes["fit_checkout_spending"] = hashlib.sha256(Path(fit_checkout_spending.__file__).read_bytes()).hexdigest()
         if checkout_kernel is not None:
             if not checkout_episodes:
                 raise ValueError("checkout transition kernels require checkout episodes")
@@ -569,7 +608,7 @@ class EcommerceSimulator:
                     if len(probabilities):
                         probabilities /= probabilities.sum()
                     checkout_banks[cache_key] = (baskets, probabilities)
-                    if checkout_kernel is not None:
+                    if checkout_kernel is not None or checkout_spending is not None:
                         units = np.asarray([sum(basket.values()) for basket in baskets], dtype=int)
                         means = np.asarray([sum(products_by_id[pid]["unit_price_minor"] * quantity
                                                 for pid, quantity in basket.items()) / sum(basket.values())
@@ -577,6 +616,15 @@ class EcommerceSimulator:
                         checkout_support[cache_key] = (np.asarray(weights, dtype=int), units, means)
                 baskets, probabilities = checkout_banks[cache_key]
                 if baskets:
+                    if checkout_spending is not None:
+                        _, units, means = checkout_support[cache_key]
+                        personal_weights = state.setdefault("checkout_spending_weights", {})
+                        if cache_key not in personal_weights:
+                            personal_weights[cache_key] = fit_checkout_spending.spending_pool_weights(checkout_spending,
+                                probabilities, units, means, profile["checkout_spending_preference"])
+                        weighted = personal_weights[cache_key]
+                        checkout_scopes[f"{scope}_persistent_spending_pool"] += 1
+                        return baskets[int(rng.choice(len(baskets), p=weighted))].copy()
                     if checkout_kernel is not None:
                         frequencies, units, means = checkout_support[cache_key]
                         if scope == "profile":
@@ -680,6 +728,7 @@ class EcommerceSimulator:
                 active = True
             baseline_active = baseline_probability is not None and activity_draw < baseline_probability
             if not (active or baseline_active):
+                expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
                 flush_reviews(uid, state, local, upper)
                 return
             scheduled = None
@@ -707,6 +756,7 @@ class EcommerceSimulator:
                 # The contact changes the activity gate only for a potential first visit during the trial horizon.
                 if not count or (baseline_probability is not None and
                                  not (active if scheduled[0] < contact_until else baseline_active)):
+                    expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
                     flush_reviews(uid, state, local, upper)
                     return
                 when = scheduled[0]
@@ -715,6 +765,7 @@ class EcommerceSimulator:
                 # shortcut: independent bounded timing can clip planned visits; native joint templates are used when configured.
                 available = (upper - max(lower, signed)).total_seconds()
                 if available <= 1:
+                    expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
                     return
                 first_gap = float(sample(profile, "idle_gap_seconds", [1.0], positive=True))
                 when = max(lower, signed) + pd.Timedelta(seconds=min(first_gap, available * rng.random()))
@@ -732,6 +783,9 @@ class EcommerceSimulator:
                     break
                 sid = f"{uid}:S{state['sessions'] + 1}"
                 session_start = when
+                processed_at = when
+                expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
+                cart_quantity_after = sum(state["cart"].values())
                 state["sessions"] += 1
                 if return_state_model is not None:
                     return_eta_at_start = state["return_dynamics"].begin_session(when)
@@ -777,6 +831,7 @@ class EcommerceSimulator:
                     termination_reason = "max_events" if limited else "donor_length"
                     decision_limit = min(observed_length, max_events)
                 for decision in range(decision_limit):
+                    expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
                     flush_reviews(uid, state, local, when)
                     category = previous_category or (products_by_id[product]["category_id"] if product is not None else None)
                     context = {"previous_action": previous, "unit_price_minor": price if offer_seen is not None else None,
@@ -858,6 +913,11 @@ class EcommerceSimulator:
                         limited, termination_reason = True, "scheduled_next_start" if session_upper < upper else "window_end"
                         break
                     flush_reviews(uid, state, local, next_time)
+                    expire_cart(state["cart"], state["cart_last_added"], next_time, self.cart_expiry_period)
+                    if action == "remove" and not any(state["cart"].values()):
+                        processed_at = next_time
+                        limited, termination_reason = True, "cart_expired_before_remove"
+                        break
                     when, prior_gap = next_time, gap
                     decision_offer = offer_seen
                     interaction_units = 1
@@ -874,6 +934,7 @@ class EcommerceSimulator:
                     elif action == "cart":
                         added = selected_item(profile, "cart", previous, previous_product) if item_kernel else product
                         state["cart"][added] += 1
+                        state["cart_last_added"][added] = when
                         event("cart", added, 1, decision_offer)
                         previous_product = added
                         previous_category = products_by_id[added]["category_id"]
@@ -888,8 +949,7 @@ class EcommerceSimulator:
                     elif action == "purchase":
                         if checkout_episodes:
                             basket = checkout_basket(profile, state)
-                            if population is not None:
-                                basket = population_profiles.align_checkout_basket(basket, profile, products_by_id, rng)
+                            basket = align_checkout_basket(basket, profile, products_by_id, rng, cart=state["cart"])
                             held_units = sum(min(state["cart"][pid], quantity) for pid, quantity in basket.items())
                             interaction_units = sum(basket.values())
                             source = "cart" if held_units == interaction_units else "mixed" if held_units else "buy_now"
@@ -950,11 +1010,12 @@ class EcommerceSimulator:
                     previous_run_length = previous_run_length + 1 if action == previous else 1
                     previous = action
                     in_session += interaction_units
+                    cart_quantity_after = sum(state["cart"].values())
                 if shopping_history is not None:
                     shopping_history.end_session(sid, when, completed=termination_reason in {"causal_policy_end", "donor_length"})
                 local["sessions"].append({"session_id": sid, "customer_id": uid, "started_at": session_start, "ended_at": when})
                 session_diagnostic_rows.append({"customer_id": uid, "session_id": sid, "as_of_at": when,
-                    "session_started_at": session_start, "cart_quantity_after": sum(state["cart"].values()),
+                    "session_started_at": session_start, "cart_quantity_after": cart_quantity_after,
                     "truncated_session": limited, "termination_reason": termination_reason})
                 if fail_on_session_cap and termination_reason == "max_events":
                     raise ValueError(f"Main session cap reached ({max_events}); customer={uid}, session={sid}; candidate is unscorable")
@@ -964,10 +1025,14 @@ class EcommerceSimulator:
                     session_diagnostic_rows[-1].update(return_eta_at_session_start=float(return_eta_at_start),
                         return_eta_known_updates_at_start=return_eta_updates_at_start,
                         return_eta_pending_completions=len(dynamics.pending))
-                state["last_end"] = when
+                # Cancellation may process expiry after the last observed action.
+                # Preserve that raw end clock, but never schedule back into an
+                # earlier cart state after processing the future cancellation.
+                state["last_end"] = max(when, processed_at)
                 if scheduled is None:
                     idle = float(sample(profile, "idle_gap_seconds", [1.0], positive=True))
-                    when += pd.Timedelta(seconds=max(1.0, idle))
+                    when = state["last_end"] + pd.Timedelta(seconds=max(1.0, idle))
+            expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
             flush_reviews(uid, state, local, upper)
 
         donors = []
@@ -997,7 +1062,7 @@ class EcommerceSimulator:
                 signed = start + pd.Timedelta(days=int(rng.integers(span)))
             if not start <= signed < t0:
                 raise ValueError("signup must precede the experimental snapshot within observation")
-            state = {"sessions": 0, "purchases": 0, "purchased_units": 0, "cart": Counter(),
+            state = {"sessions": 0, "purchases": 0, "purchased_units": 0, "cart": Counter(), "cart_last_added": {},
                      "purchased_products": Counter(), "purchased_categories": Counter(), "last_purchase": None,
                      "last_end": None, "coupon_used": False,
                      "price_sum": 0, "price_count": 0, "reference_price": None, "first_event_at": None,
@@ -1205,6 +1270,8 @@ class EcommerceSimulator:
             unit_tag += "-joint-timing"
         if population is not None:
             unit_tag += "-population"
+        if checkout_spending is not None:
+            unit_tag += "-persistent-spending"
         if gmm_return_only:
             unit_tag += "-gmm-return"
         elif choice_gmm_path:
@@ -1213,7 +1280,7 @@ class EcommerceSimulator:
             unit_tag += "-gmm"
         elif continuous_shopping:
             unit_tag += "-gaussian"
-        version = 13 if choice_gmm_path else 12 if gmm_path and continuous_shopping else 11 if continuous_shopping else 10 if latent_return_offset is not None else 9 if latent_block is not None else 8 if causal_policy is not None else 7 if "review" in event_models else 6 if donor_prior is not None or checkout_kernel is not None or retention_mode == "source" else 5
+        version = 14 if checkout_spending is not None else 13 if choice_gmm_path else 12 if gmm_path and continuous_shopping else 11 if continuous_shopping else 10 if latent_return_offset is not None else 9 if latent_block is not None else 8 if causal_policy is not None else 7 if "review" in event_models else 6 if donor_prior is not None or checkout_kernel is not None or retention_mode == "source" else 5
         metadata = {"schema_version": 7, "raw_schema_version": 5 if "review" in event_models else 4,
             "dataset_id": f"cosmetics-source-v{version}-six-event-{unit_tag}-{mode}-{'104w' if weekly else str(months)+'m'}-seed{seed}",
             "seed": seed, "months": months, "clv_label_days": WEEKLY_TIME_SPEC["clv_label_days"],
@@ -1327,8 +1394,16 @@ class EcommerceSimulator:
                 "response_type_scope": "ST/P/SD/LC remain Hillstrom visit-proxy diagnostics, not purchase effect types",
             } if purchase_response is not None else None),
             "shopping_choice_unit": model.get("choice_unit", "source_item_interaction"),
+            "checkout_quantity_policy": CHECKOUT_QUANTITY_POLICY,
+            "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
+            "cart_expiry_weeks": self.cart_expiry_weeks,
             "checkout_template_scope_counts": dict(checkout_scopes),
-            "checkout_generation": ({"type": checkout_kernel["type"], "loc": checkout_kernel["loc"],
+            "checkout_generation": ({"type": checkout_spending["type"], "schema_version": checkout_spending["schema_version"],
+                "fit": checkout_spending["fit"], "preference_clock": "one private draw per synthetic customer, fixed across all purchases",
+                "pool": "source-supported joint size/price frequencies times conditional/marginal Gaussian density ratio",
+                "cart_budget": "sampled order is a soft target for whole cart-line selection; not a hard budget",
+                "replaces": "last-price transition kernel; no independent size draw", "causal_effect_identified": False}
+                if checkout_spending is not None else {"type": checkout_kernel["type"], "loc": checkout_kernel["loc"],
                 "scale": checkout_kernel["scale"], "training_transitions": checkout_kernel["training_transitions"],
                 "profile_bank": ("synthetic checkout templates" if population is not None
                                  else "observed template frequencies without replacement; source pool after exhaustion"),
@@ -1346,9 +1421,9 @@ class EcommerceSimulator:
                 ("prices are fixed by the supplied product catalog" if product_input is not None
                  else "synthetic SKU prices are sampled from aggregate price bins" if population is not None
                  else "fixed product price is positive observed source mode"),
-                ("initial cart empty; generated checkout baskets consume matching held units and preserve the rest"
+                ("initial cart empty; generated checkouts choose whole held SKU lines toward personalized order targets; unselected SKUs remain; direct purchase only with an empty cart"
                  if population is not None else
-                 "initial cart empty; observed checkout templates consume matching held units and preserve the rest; rows are unit proxies, not verified source quantities"
+                 "initial cart empty; checkout templates set soft targets for whole held SKU selection; direct purchase only with an empty cart; source rows are unit proxies"
                  if checkout_episodes else "initial cart empty; additions one unit; cart purchases checkout the whole basket"), "first observed event is not an actual source signup",
                 "signup is supplied or structural uniform sampling, not verified source signup; lifecycle ENTRY/HOME/EXIT uses observed sessions and elapsed 28-day inactivity only",
                 ("30d activity windows and retention calibration alter absolute source visit rates" if target is not None

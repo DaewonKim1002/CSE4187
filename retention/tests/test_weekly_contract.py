@@ -1,4 +1,4 @@
-"""Weekly model handoffs keep explicit horizons and compatibility column names."""
+"""Weekly v2 model handoffs expose week names, magnitudes and explicit boundaries."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,15 +13,15 @@ from retention.feature_dictionary import write_dictionary
 from retention import simulator_input
 
 
-def test_weekly_dictionary_uses_declared_windows_without_renaming_predictors(tmp_path):
-    write_dictionary(["session_count_30d", "intervisit_start_gap_mean_days_90d",
-                      "orders_relative_change_30d", "history_session_rate_30d"], tmp_path,
+def test_weekly_dictionary_uses_week_names_and_units(tmp_path):
+    write_dictionary(["session_count_4w", "intervisit_start_gap_mean_weeks_13w",
+                      "orders_relative_change_4w", "history_session_rate_4w", "history_active_weeks"], tmp_path,
                      time_windows_days={"recent_days": 28, "gap_days": 91})
     text = (tmp_path / "feature_dictionary.md").read_text()
-    assert "`session_count_30d`" in text and "recent 28d" in text
-    assert "91d plus preceding start" in text and "two adjacent 28d windows" in text
-    assert "times 28 /" in text and "compatibility aliases" in text
-    assert "`session_count_28d`" not in text
+    assert "`session_count_4w`" in text and "recent 4w" in text
+    assert "13w plus preceding start" in text and "two adjacent 4w windows" in text
+    assert "times 4 / weeks" in text and "Monday week buckets" in text
+    assert "compatibility aliases" not in text and "_30d" not in text
 
 
 def test_strategy_handoff_preserves_exclusions_and_declares_four_week_target(monkeypatch):
@@ -97,7 +97,7 @@ def test_peer_strategy_integration_rejects_legacy_calendar_before_generation(tmp
         run_experiment({}, tmp_path, months=24, integrate=True)
 
 
-@pytest.mark.parametrize("mismatch", ["none", "uplift_raw", "clv_raw"])
+@pytest.mark.parametrize("mismatch", ["none", "uplift_raw", "clv_raw", "valid"])
 def test_cached_peer_cannot_bypass_the_official_model_contract(tmp_path, monkeypatch, mismatch):
     from retention import experiments
     from uplift import api as uplift_api
@@ -117,15 +117,43 @@ def test_cached_peer_cannot_bypass_the_official_model_contract(tmp_path, monkeyp
     monkeypatch.setattr(BaseUpliftLearner, "load", lambda path: cached)
     def verify(model, path, *, allow_training_customers=False):
         assert model is cached and path == "features" and allow_training_customers
-        raise ValueError("Model input contract differs from the weekly KIT36")
+        if mismatch != "valid":
+            raise ValueError("Model input contract differs from the weekly KIT36")
     monkeypatch.setattr(uplift_api, "predict_for_strategy", verify)
+    if mismatch == "valid":
+        before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        result = experiments.train_peer_models("features", "raw", tmp_path)
+        assert result["uplift"] is cached and result["clv_dir"] == tmp_path / "clv"
+        assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+        return
     with pytest.raises(ValueError, match="input contract differs" if mismatch == "none" else "raw dataset changed"):
         experiments.train_peer_models("features", "raw", tmp_path)
+
+
+@pytest.mark.parametrize("cache", ["different_dataset", "partial"])
+def test_peer_training_preserves_an_existing_nonreusable_output(tmp_path, monkeypatch, cache):
+    from retention import experiments
+    from uplift.common import simulator as uplift_input
+    data = pd.DataFrame({"treatment": [0, 1], "y": [0, 1], "raw_database_sha256": ["b"*64]*2})
+    data.attrs = {"dataset_id": "new", "assignment_probability": .5}
+    monkeypatch.setattr(uplift_input, "load_feature_dataset", lambda path, ledger: data)
+    monkeypatch.setattr(experiments, "local_output", lambda path: tmp_path)
+    monkeypatch.setattr(experiments, "train_test_split", lambda *args, **kwargs: pytest.fail("Existing models must be preserved before fitting"))
+    (tmp_path / "tlearner.pkl").write_bytes(b"existing-model")
+    (tmp_path / "uplift_selection.json").write_text(json.dumps({"winner": "tlearner", "dataset_id": "old"}))
+    if cache == "different_dataset":
+        (tmp_path / "clv").mkdir()
+        (tmp_path / "clv/registry.json").write_text(json.dumps({"provenance": {"dataset_id": "old"}}))
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(ValueError, match="Existing peer output cannot be reused"):
+        experiments.train_peer_models("features", "raw", tmp_path)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
 
 
 def test_weekly_sequences_exclude_the_legacy_day29_event():
     simulator_input.simulator_imports()
     from simulate.v4.features import EXPANDED_FEATURES
+    from simulate.v4.weekly_features import WEEKLY_FEATURES
     from simulate.v4.time_spec import weekly_metadata
     at = pd.Timestamp("2025-01-06T00:00:00Z")
     tables = {"_metadata": {**weekly_metadata(), "observation_start_at": (at-pd.Timedelta(days=400)).isoformat()},
@@ -134,11 +162,12 @@ def test_weekly_sequences_exclude_the_legacy_day29_event():
             "event_at": [at-pd.Timedelta(days=29), at-pd.Timedelta(days=27)],
             "event_type": ["view", "purchase"]})}
     meta = pd.DataFrame({"customer_id": ["u"], "as_of_at": [at], "snapshot_id": ["u:t0"]})
-    x = pd.DataFrame([{name: 1. for name in EXPANDED_FEATURES}])
+    x = pd.DataFrame([{name: 1. for name in WEEKLY_FEATURES}])
     _, _, weekly = simulator_input.enrich(tables, meta, x, {})
     assert len(weekly[0]) == 1
     tables["_metadata"].pop("time_spec")
     tables["_metadata"].pop("feature_version")
+    x = pd.DataFrame([{name: 1. for name in EXPANDED_FEATURES}])
     _, _, legacy = simulator_input.enrich(tables, meta, x, {})
     assert len(legacy[0]) == 2
 
@@ -159,8 +188,11 @@ def test_weekly_history_queries_include_day905_and_use_a_28day_rate(monkeypatch)
             yield connection, metadata
         monkeypatch.setattr(simulator_input, "_verified_database", database)
         weekly = simulator_input.read_history_features("fixture", at).iloc[0]
-        assert weekly.session_count_90d == 3
-        assert weekly.history_session_rate_30d == pytest.approx(3*28/365)
+        assert weekly.session_count_13w == 3
+        assert weekly.history_session_rate_4w == pytest.approx(3*4/(365/7))
+        assert weekly.history_active_weeks == 3
+        fitted = simulator_input.read_history_features("fixture", at, legacy_model=True).iloc[0]
+        assert fitted.history_active_days == 3
         metadata.pop("time_spec")
         metadata.pop("feature_version")
         legacy = simulator_input.read_history_features("fixture", at).iloc[0]
@@ -238,4 +270,26 @@ def test_small_weekly_generation_reuses_only_the_same_coupon_design(tmp_path, mo
     with pytest.raises(ValueError, match="coupon assignment"):
         experiments.generate_dataset(output, customers=8, seed=17,
                                      coupon_assignment={"mode": "assign", "count": 1})
+    from simulate.v4.simulator import engine
+    original_config = engine.load_config
+    original_bytes = Path.read_bytes
+    for fault in ("configuration", "model", "runtime"):
+        with monkeypatch.context() as patch:
+            if fault == "configuration":
+                def changed_config(source):
+                    config = original_config(source)
+                    config["source_simulation"]["coupon_send_cost_minor"] += 1
+                    return config
+                patch.setattr(engine, "load_config", changed_config)
+            else:
+                changed_path = Path(metadata["model_path"] if fault == "model" else engine.__file__)
+                patch.setattr(Path, "read_bytes", lambda file: original_bytes(file) + (b"\n" if file == changed_path else b""))
+            with pytest.raises(ValueError, match="generator inputs changed"):
+                experiments.generate_dataset(output, customers=8, seed=17, coupon_assignment={"mode": "none"})
+    manifest_path = output / "dataset/raw.manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["metadata"]["simulator_code_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="generator inputs changed"):
+        experiments.generate_dataset(output, customers=8, seed=17, coupon_assignment={"mode": "none"})
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before

@@ -11,6 +11,8 @@ import pytest
 import torch
 
 from models.agents import AGENTS
+from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION
+from simulate.v4.weekly_features import WEEKLY_FEATURES,LEGACY_FEATURES
 from scripts import main_world_benchmark_utils as utils
 from scripts import run_main_world_benchmark as runner
 
@@ -59,7 +61,22 @@ class PatternPolicy:
     def update(self,*args):raise AssertionError('frozen evaluation cannot update a policy')
 
 
-def normalizer():return {'median':[0.]*39,'mean':[0.]*39,'scale':[1.]*39,'clip':100.}
+def normalizer():return {'features':list(WEEKLY_FEATURES),'feature_version':WEEKLY_FEATURE_VERSION,
+    'median':[0.]*39,'mean':[0.]*39,'scale':[1.]*39,'clip':100.}
+
+
+def test_normalizer_names_and_scales_the_public_weekly_vector():
+    values=np.zeros((2,39))
+    values[:,0]=[1.,3.]
+    frame=pd.DataFrame(values,columns=WEEKLY_FEATURES)
+    fitted=utils.fit_normalizer(frame)
+    assert fitted['features']==list(WEEKLY_FEATURES)
+    assert fitted['feature_version']==WEEKLY_FEATURE_VERSION
+    assert fitted['mean'][0]==2.
+    assert utils.scale_states(values,fitted)[:,0].tolist()==[-1.,1.]
+    old={**fitted,'features':list(LEGACY_FEATURES)}
+    with pytest.raises(ValueError,match='weekly feature schema'):
+        utils.scale_states(values,old)
 
 
 def job(domain='cosmetics'):
@@ -350,13 +367,16 @@ def test_native_canonical_daily_cache_keeps_type_latent_and_day_rng_alias(daily_
 
 
 def test_runner_constructs_real_daily_factory_without_a_retail_domain_attribute(daily_factory,tmp_path):
+    from simulate.v4.simulator.canonical_response import calibration_world
     native=daily_factory(warmup_days=364,horizon_days=91)
     spec,bank,_=fixture_model('tianchi_daily',native.model_shas)
     spec['new_world_calibrated']=True
     bank_path=tmp_path/'runner_bank.parquet';bank.to_parquet(bank_path,index=False)
     spec.update(latent_bank_file=str(bank_path),latent_bank_sha256=utils.sha256(bank_path))
-    model_path=tmp_path/'runner_canonical.json';model_path.write_text(json.dumps(spec))
+    model_path=tmp_path/'runner_canonical.json'
     config=copy.deepcopy(native.config);config['source_simulation']['canonical_response_model_path']=str(model_path)
+    spec['calibration_world']=calibration_world(config)
+    model_path.write_text(json.dumps(spec))
     env=runner.make_env({'config':config,'domain':'tianchi','cost':'S','freeze':{'manifest_sha256':'toy'}},13)
     assert isinstance(env,CanonicalTianchiDailyCampaign) and not hasattr(env,'domain')
     assert env.canonical_adapter._model['domain']=='tianchi'

@@ -6,7 +6,10 @@ import numpy as np
 import pandas as pd
 
 from simulate.v4.features import EXPANDED_FEATURES
-from simulate.v4.time_spec import feature_window_days
+from simulate.v4.session_observations import completion_exclusions
+from simulate.v4.time_spec import feature_window_days, is_weekly
+from simulate.v4.weekly_features import weekly_feature_vector
+from .cart_expiry import cart_expiry_period, expire_cart
 
 DAY = 86_400_000_000_000
 SHOPPING = {"view", "cart", "remove_from_cart", "purchase"}
@@ -36,8 +39,8 @@ def _age(delta):
     return (delta // 1000) / 86_400_000_000
 
 
-def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *, left_censored=False):
-    """Return the existing 39 predictors without DataFrame work per transition.
+def observed_model_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *, left_censored=False):
+    """Return exact legacy numeric predictors only at an explicit fitted-model boundary.
 
     ``tables`` accepts canonical record lists or DataFrames. It must contain the
     complete observed history for this customer, including its initial cart.
@@ -74,7 +77,8 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
                 for row in records("sessions") if row["customer_id"] == customer_id
                 and _time(row["started_at"]) < clock]
     starts = sorted(began for _, began, _ in sessions)
-    diagnostics = tables.get("session_diagnostics")
+    excluded = completion_exclusions(metadata)
+    diagnostics = tables.get("session_diagnostics") if excluded is None else None
     by_session = None
     if diagnostics is not None:
         diagnostics = diagnostics.to_dict("records") if isinstance(diagnostics, pd.DataFrame) else diagnostics
@@ -89,7 +93,9 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
             by_session[key] = row
     completed = []
     for row, began, ended in sessions:
-        if by_session is None:
+        if excluded is not None:
+            available = ended + 30 * 60 * 1_000_000_000 if ended is not None and row["session_id"] not in excluded else None
+        elif by_session is None:
             available = _time(row.get("completion_available_at", row.get("ended_at")))
         else:
             diagnostic = by_session.get((customer_id, row["session_id"]))
@@ -115,11 +121,14 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
     prices = product_prices if product_prices is not None else {
         row["product_id"]: row["unit_price_minor"] for row in records("products")}
     order_by_event = {row["purchase_event_id"]: row for row, _, _ in orders}
-    cart = Counter()
+    cart, last_added = Counter(), {}
+    expiry_period = cart_expiry_period(tables.get("_metadata", {}))
     for event, _ in events:
+        expire_cart(cart, last_added, pd.Timestamp(event["event_at"]), expiry_period)
         kind, pid = event["event_type"], event.get("product_id")
         if kind == "cart":
             cart[pid] += int(event["quantity"])
+            last_added[pid] = pd.Timestamp(event["event_at"])
         elif kind == "remove_from_cart":
             cart[pid] -= int(event["quantity"])
         elif kind == "purchase":
@@ -127,6 +136,7 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
             if order["checkout_source"] in {"cart", "mixed"}:
                 for item in by_order[order["order_id"]]:
                     cart[item["product_id"]] -= min(cart[item["product_id"]], int(item["quantity"]))
+    expire_cart(cart, last_added, at, expiry_period)
     if any(quantity < 0 for quantity in cart.values()):
         raise ValueError("online cart history contains a negative quantity")
     last = max(completed, key=lambda item: (item[2], item[1], item[0]["session_id"])) if completed else None
@@ -215,3 +225,9 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
                     or name.endswith("_90d") and start > t90):
                 r[name] = math.nan
     return np.asarray([r[name] for name in EXPANDED_FEATURES], dtype=float)
+
+
+def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *, left_censored=False):
+    """Return the public KIT39 vector in WEEKLY_FEATURES order for weekly records."""
+    result = observed_model_snapshot(tables, as_of_at, customer_id, product_prices, left_censored=left_censored)
+    return weekly_feature_vector(result) if is_weekly(tables.get("_metadata", {})) else result

@@ -47,10 +47,21 @@ def predict_for_strategy(bundle_path, input_dir, as_of):
 
 def _evaluation_inputs(bundle, input_dir, feature_dir, as_of):
     config = {**bundle["config"], "input_dir": input_dir, "feature_dir": feature_dir}
+    fitted_version = bundle["input_contract"]["expanded_feature_set_version"]
+    boundary = {"fitted_feature_version": fitted_version,
+                "fitted_time_contract": bundle.get("training_provenance")}
     if feature_dir is not None:
         meta, x, seqs, excluded, provenance = training_inputs(config)
         if as_of is not None and not meta.as_of_at.eq(aware_utc(as_of)).all():
             raise ValueError("Evaluation as_of differs from the official feature snapshot")
+        if len(meta) and not meta.expanded_feature_set_version.eq(fitted_version).all():
+            profile = {}
+            adapted_meta, adapted_x, adapted_sequences, _ = prediction_inputs(
+                input_dir, meta.as_of_at.iloc[0], config, profile, **boundary)
+            index = adapted_meta.reset_index().merge(meta[KEYS], on=KEYS, validate="one_to_one").set_index("customer_id")
+            indices = index.loc[meta.customer_id, "index"].to_numpy()
+            x, seqs = adapted_x.iloc[indices].reset_index(drop=True), [adapted_sequences[i] for i in indices]
+            provenance["feature_compatibility_adapter"] = profile["feature_compatibility_adapter"]
         return meta, x, seqs, excluded, provenance
     path = Path(input_dir)
     if path.is_dir():
@@ -58,7 +69,10 @@ def _evaluation_inputs(bundle, input_dir, feature_dir, as_of):
     declared = json.loads(path.with_suffix(".manifest.json").read_text(encoding="utf-8"))["metadata"]
     point = aware_utc(as_of if as_of is not None else declared["as_of_at"])
     tables, provenance = read_training_raw(input_dir, point)
-    meta, x, seqs, excluded = prediction_inputs(input_dir, point, config)
+    profile = {}
+    meta, x, seqs, excluded = prediction_inputs(input_dir, point, config, profile, **boundary)
+    if "feature_compatibility_adapter" in profile:
+        provenance["feature_compatibility_adapter"] = profile["feature_compatibility_adapter"]
     end = point + pd.Timedelta(days=DAYS)
     mature = end <= aware_utc(provenance["observation_end_at"])
     meta["label_status"] = "mature" if mature else "immature"
@@ -129,17 +143,19 @@ def evaluate_retention(bundle_path, input_dir, output_dir, feature_dir=None, as_
     if bundle["config"].get("input_mode") != "simulator":
         raise ValueError("Independent-run evaluation requires simulator inputs")
     meta, x, seqs, excluded, provenance = _evaluation_inputs(bundle, input_dir, feature_dir, as_of)
-    training_id = bundle.get("training_provenance", {}).get("dataset_id")
-    independent = provenance["dataset_id"] != training_id
-    training_seed = bundle.get("training_provenance", {}).get("seed")
-    if training_seed is not None and provenance.get("seed") == training_seed:
-        independent = False
+    trained = bundle.get("training_provenance", {})
+    training_id = trained.get("dataset_id")
+    training_runs = [trained, *trained.get("additional_training_runs", [])]
+    # Independent means a dataset and a generation seed that no training run used.
+    independent = (provenance["dataset_id"] not in {run.get("dataset_id") for run in training_runs}
+                   and provenance.get("seed") not in {run["seed"] for run in training_runs if run.get("seed") is not None})
     if require_independent and not independent:
         raise ValueError("Independent evaluation needs a new dataset and generation seed")
     for key in ("currency", "amount_unit"):
         if str(provenance[key]) != str(bundle["input_contract"][key]):
             raise ValueError(f"Evaluation {key} differs from the model")
-    if len(meta) and not meta.expanded_feature_set_version.eq(bundle["input_contract"]["expanded_feature_set_version"]).all():
+    if (len(meta) and not meta.expanded_feature_set_version.eq(bundle["input_contract"]["expanded_feature_set_version"]).all()
+            and provenance.get("feature_compatibility_adapter") != "retention-weekly-v2-to-fitted-v1-from-raw"):
         raise ValueError("Evaluation feature version differs from the model")
     loaded_at = time.monotonic()
     predictions = score(bundle, x, seqs) if len(meta) else {}
