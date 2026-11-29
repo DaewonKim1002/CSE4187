@@ -7,8 +7,8 @@ SELECT ordinal, feature_name, feature_set_version
 FROM derived.feature_registry ORDER BY ordinal;
 
 -- Point-in-time customer snapshots (never use post-assignment fields as predictors).
-SELECT customer_id, as_of_at, cart_qty_current, net_spend_30d,
-       review_count_30d, review_last_order_mean_rating
+SELECT customer_id, as_of_at, cart_qty_current, net_spend_4w,
+       review_count_4w, review_last_order_mean_rating
 FROM derived.features ORDER BY customer_id LIMIT 20;
 
 -- Actual coupon redemption is linked to its purchase and discounted SKU/line.
@@ -41,7 +41,7 @@ WHERE e.customer_id = :customer_id AND e.event_type = 'purchase' AND e.event_at 
 ORDER BY e.event_at, e.event_id;
 
 -- Candidate cart conversion measure based on Esmeli and Gokce (2025).
--- Bind :window_start_at = as_of_at minus 30 days, and the manifest's
+-- Bind :window_start_at = as_of_at minus 4 weeks, and the manifest's
 -- :observation_start_at, as UTC ISO timestamps with nine fractional digits.
 -- Raw event IDs follow event time and disambiguate equal timestamps.
 WITH first_carts AS (
@@ -60,6 +60,6 @@ SELECT CASE WHEN signed_up_at < :as_of_at
             WHERE p.customer_id = :customer_id AND p.session_id = f.session_id AND p.event_type = 'purchase'
               AND p.event_at >= :window_start_at AND p.event_at < :as_of_at AND p.event_id > f.first_cart_id
        )) FROM first_carts AS f)
-       END AS cart_to_purchase_same_session_share_30d
+       END AS cart_to_purchase_same_session_share_4w
 FROM customers
 WHERE customer_id = :customer_id;

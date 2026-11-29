@@ -14,8 +14,14 @@ _ELIGIBILITY_DEFINITION = (
 )
 
 
-def load_feature_dataset(path):
+def load_feature_dataset(path, *, for_training=True, ledger=None):
     """One row per eligible customer. An incomplete 28-day outcome stays missing."""
+    from .weekly import manifest, load_dataset
+    metadata = manifest(path)
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION
+    if metadata.get("time_spec") is not None or metadata.get("feature_version") in (
+            WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
+        return load_dataset(path, for_training=for_training, ledger=ledger)
     with open_feature_store(path) as connection:
         features = read_kit_features(connection, S.KIT39)
         experiment = pd.read_sql_query("""
@@ -32,7 +38,7 @@ def load_feature_dataset(path):
             or eligibility.nunique() != 1
             or not eligibility.str.fullmatch(_ELIGIBILITY_DEFINITION, na=False).all()
             or not experiment.outcome_horizon_days.eq(S.OUTCOME_DAYS).all()
-            or not experiment.assignment_probability.eq(0.5).all()):
+            or (for_training and not experiment.assignment_probability.eq(0.5).all())):
         raise ValueError("Expected a 1:1 assignment with 28-day eligibility and outcomes")
     flags = ["eligible_at_assignment", "outcome_observed", S.TREATMENT]
     if not experiment[flags].isin([0, 1]).all().all():
@@ -46,4 +52,7 @@ def load_feature_dataset(path):
         raise ValueError("Observed outcomes require a binary factual_no_order")
     data[S.LABEL] = 1 - data.factual_no_order.where(observed)
     data[S.T0] = pd.to_datetime(data.as_of_at, utc=True)
-    return data[["dataset_id", S.CUSTOMER_ID, S.T0, S.TREATMENT, *S.KIT39, S.LABEL]]
+    result = data[["dataset_id", S.CUSTOMER_ID, S.T0, S.TREATMENT, *S.KIT39, S.LABEL]]
+    result.attrs = {"dataset_id": experiment.dataset_id.iloc[0], "assignment_probability": 0.5,
+                    "input_contract": {"feature_version": "kit39-review-cart-v3", "time_spec": "legacy_calendar"}}
+    return result

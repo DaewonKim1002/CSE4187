@@ -14,9 +14,9 @@ def purchase_roc_auc(pred, t, y) -> float:
 
 
 def qini_curve(score, t, y) -> pd.DataFrame:
-    """점수가 높은 순으로 타기팅할 때의 누적 증분 유지 고객 비율.
+    """점수가 높은 순으로 타기팅할 때의 누적 증분 구매 고객 비율.
 
-    x: 타기팅한 고객 비율, qini: (처치군 유지 수 - 대조군 유지 수 x 처치/대조 인원비) / 전체 처치군 수,
+    x: 타기팅한 고객 비율, qini: (처치군 구매 수 - 대조군 구매 수 x 처치/대조 인원비) / 전체 처치군 수,
     random: 무작위 타기팅의 기준선.
     """
     score, t, y = (np.asarray(a, dtype=float) for a in (score, t, y))
@@ -65,7 +65,7 @@ def qini_area(curve: pd.DataFrame) -> float:
 
 
 def uplift_by_quantile(score, t, y, q: int = 10) -> pd.DataFrame:
-    """점수 분위별(1 = 상위) 인원, 평균 예측 점수, 실제 uplift(처치군 유지율 - 대조군 유지율)."""
+    """점수 분위별(1 = 상위) 인원, 평균 예측 점수, 실제 uplift(처치군 구매율 - 대조군 구매율)."""
     df = pd.DataFrame({"score": np.asarray(score, dtype=float), "t": np.asarray(t), "y": np.asarray(y)})
     df["quantile"] = q - pd.qcut(df["score"].rank(method="first"), q, labels=False)
     rows = []
@@ -76,7 +76,7 @@ def uplift_by_quantile(score, t, y, q: int = 10) -> pd.DataFrame:
 
 
 def ate(t, y) -> float:
-    """전체 평균 효과: 처치군 유지율 - 대조군 유지율."""
+    """전체 평균 효과: 처치군 구매율 - 대조군 구매율."""
     t, y = np.asarray(t), np.asarray(y, dtype=float)
     return float(y[t == 1].mean() - y[t == 0].mean())
 

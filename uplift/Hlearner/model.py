@@ -1,4 +1,4 @@
-"""H-learner (Liang, van der Laan, Alaa, AISTATS 2026; uplift/H_learner.pdf).
+"""Maintained H-learner (Liang, van der Laan, Alaa, AISTATS 2026).
 
 1단계: T-learner로 mu0, mu1을 학습하고 가상 효과 Y_phi를 만든다 (논문 Table 1).
     X 방식   Y_phi = T (Y - mu0(X)) + (1 - T) (mu1(X) - Y)
@@ -138,7 +138,7 @@ class HLearner(BaseUpliftLearner):
     def predict(self, X):
         A = as_array(X)
         f0, f1 = self.booster_.predict(A)
-        # f0, f1은 차이가 정확하도록 학습된 중간 함수라 각각은 유지 확률의 좋은 추정이
-        # 아닐 수 있다(논문 3절). 그래서 p0는 1단계 mu0로 두고 p1 = p0 + (f1 - f0)로 맞춘다.
+        # f0, f1은 차이가 정확하도록 학습된 중간 함수라 각각은 구매 확률의 좋은 추정이
+        # 아닐 수 있다(논문 3절). 그래서 구매 p0는 1단계 mu0로 두고 p1 = p0 + (f1 - f0)로 맞춘다.
         p0 = purchase_probability(self.mu0_, A)
         return self._frame(p0, p0 + (f1 - f0), X)

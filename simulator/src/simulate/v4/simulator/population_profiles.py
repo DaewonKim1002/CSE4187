@@ -1,10 +1,13 @@
 """Generate products, assortments and customer traits from population counts."""
 from collections import Counter, defaultdict
+import math
 
 import numpy as np
 
 
 GAP_SECONDS = (0, 1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 360, 600, 900, 1200, 1800)
+CHECKOUT_QUANTITY_POLICY = "all_held_units_per_selected_sku"
+CHECKOUT_SELECTION_POLICY = "cart_first_whole_sku_lines_toward_personalized_order_target"
 
 
 def _price_band(price):
@@ -107,20 +110,39 @@ def _histogram(rows):
     return np.asarray(values), weights / weights.sum()
 
 
-def prepare_population(population, products, rng):
+def compile_population_catalog(products):
+    """Reuse the deterministic price index and assortment bounds across resets."""
+    if not products:
+        raise ValueError("population needs an active catalog")
+    by_price = sorted((row["unit_price_minor"], str(row["product_id"])) for row in products)
+    prices, ids = map(np.asarray, zip(*by_price))
+    prices.setflags(write=False)
+    ids.setflags(write=False)
+    return prices, ids, {}
+
+
+def prepare_population(population, products, rng, *, catalog_index=None):
     """Reuse the engine's checkout and item samplers with generated supports."""
     if population.get("schema_version") != 1 or not products or not population.get("home_groups"):
         raise ValueError("population needs an active catalog and calibrated home groups")
-    by_price = sorted((row["unit_price_minor"], str(row["product_id"])) for row in products)
-    product_prices, ids = map(np.asarray, zip(*by_price))
+    spending = population.get("checkout_spending")
+    if spending is not None:
+        from ..irl.fit_checkout_spending import validate_spending_model
+        validate_spending_model(spending)
+    product_prices, ids, bounds = (compile_population_catalog(products)
+        if catalog_index is None else catalog_index)
 
     def assortment(size, price):
         size = min(size, len(ids))
-        lower, upper = np.searchsorted(product_prices, [price / 1.5, price * 1.5])
-        if upper - lower < size:
-            center = int(np.searchsorted(product_prices, price))
-            lower = max(0, min(center - size // 2, len(ids) - size))
-            upper = lower + size
+        key = size, price
+        if key not in bounds:
+            lower, upper = np.searchsorted(product_prices, [price / 1.5, price * 1.5])
+            if upper - lower < size:
+                center = int(np.searchsorted(product_prices, price))
+                lower = max(0, min(center - size // 2, len(ids) - size))
+                upper = lower + size
+            bounds[key] = lower, upper
+        lower, upper = bounds[key]
         return ids[lower + rng.choice(upper - lower, size=size, replace=False)].tolist()
 
     templates = []
@@ -149,6 +171,9 @@ def prepare_population(population, products, rng):
                         "checkout_templates": templates}
         sizes, size_weights = _histogram(group["assortment_size_counts"])
         prices, price_weights = _histogram(group["preferred_price_counts"])
+        if spending is not None and spending.get("assortment_price_copula") is not None:
+            order = np.argsort(prices)
+            prices, price_weights = prices[order], price_weights[order]
         components = np.asarray(group["component_probabilities"], dtype=float)
         if (components.ndim != 1 or not len(components) or not np.isfinite(components).all()
                 or (components < 0).any() or not np.isclose(components.sum(), 1)
@@ -162,34 +187,72 @@ def prepare_population(population, products, rng):
         group = population["home_groups"][name]
         sizes, size_weights, prices, price_weights, components = parameters[name]
         size = int(rng.choice(sizes, p=size_weights))
-        price = int(rng.choice(prices, p=price_weights))
+        preference = None
+        copula = spending.get("assortment_price_copula") if spending is not None else None
+        if copula is not None:
+            preference = rng.multivariate_normal(spending["mean"], spending["between_covariance"], check_valid="raise").tolist()
+            standard_price = (preference[1] - spending["mean"][1]) / math.sqrt(spending["between_covariance"][1][1])
+            rho = copula["rho"]
+            price_rank = .5 * (1 + math.erf((rho * standard_price + math.sqrt(1 - rho ** 2) * rng.normal()) / math.sqrt(2)))
+            price = int(prices[min(len(prices) - 1, np.searchsorted(price_weights.cumsum(), price_rank, side="right"))])
+        else:
+            price = int(rng.choice(prices, p=price_weights))
         favorites = assortment(size, price)
         if len(favorites) > 1:
             head = max(1 / len(favorites), group["leading_preference_share"])
             weights = [head, *[(1 - head) / (len(favorites) - 1)] * (len(favorites) - 1)]
         else:
             weights = [1] * len(favorites)
-        return {"profile_id": f"SYN{candidate_index:09d}", "home_group": name, "preferred_price_minor": price,
+        profile = {"profile_id": f"SYN{candidate_index:09d}", "home_group": name, "preferred_price_minor": price,
                 "visit_probability_30d": group["visit_probability_30d"], "product_weights": dict(zip(favorites, weights)),
                 "checkout_preference_share": group["checkout_preference_share"],
                 "component_probabilities": components}
+        if spending is not None:
+            profile["checkout_spending_preference"] = preference if preference is not None else rng.multivariate_normal(
+                spending["mean"], spending["between_covariance"], check_valid="raise").tolist()
+        return profile
 
     return groups, draw_profile
 
 
-def align_checkout_basket(basket, profile, products_by_id, rng):
-    """Reuse preferred SKUs while preserving the selected checkout price."""
-    share = profile["checkout_preference_share"]
-    if not share:
-        return basket
+def _select_cart_lines(basket, held, profile, products_by_id):
+    """Select whole held lines against the sampled order's soft targets."""
+    target_units = sum(basket.values())
+    target_gross = sum(products_by_id[sku]["unit_price_minor"] * qty for sku, qty in basket.items())
+    target_price = target_gross / target_units
+    preference = profile.get("product_weights", {})
+    selected, units, gross = {}, 0, 0
+    amounts = {sku: products_by_id[sku]["unit_price_minor"] * qty for sku, qty in held.items()}
+    # shortcut: greedy SKU selection is not optimal; use subset search if exact budget matching is required.
+    while held and len(selected) < len(basket):
+        affordable = [sku for sku in held if amounts[sku] <= target_gross - gross]
+        sku = min(affordable or held, key=lambda pid: (
+            abs(target_gross - gross - amounts[pid]),
+            abs(target_units - units - held[pid]),
+            abs(products_by_id[pid]["unit_price_minor"] - target_price),
+            -preference.get(pid, 0), pid not in basket, pid))
+        if selected and abs(target_gross - gross - amounts[sku]) >= abs(target_gross - gross):
+            break
+        selected[sku] = held.pop(sku)
+        units += selected[sku]
+        gross += amounts[sku]
+    return selected
+
+
+def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None):
+    """Choose whole cart lines toward a personalized order target, or buy directly."""
+    held = {sku: quantity for sku, quantity in (cart or {}).items() if quantity > 0}
+    if held:
+        return _select_cart_lines(basket, held, profile, products_by_id)
+    share = profile.get("checkout_preference_share", 0)
     favorites_by_price = defaultdict(list)
-    for sku in reversed(profile["product_weights"]):
+    for sku in reversed(profile.get("product_weights", {})):
         if sku not in basket:
             favorites_by_price[products_by_id[sku]["unit_price_minor"]].append(sku)
-    result = {}
+    result = Counter()
     for sku, quantity in basket.items():
         favorites = favorites_by_price.get(products_by_id[sku]["unit_price_minor"])
-        if favorites and rng.random() < share:
+        if favorites and share and rng.random() < share:
             sku = favorites.pop()
-        result[sku] = quantity
-    return result
+        result[sku] += quantity
+    return dict(result)

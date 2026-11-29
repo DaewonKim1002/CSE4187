@@ -21,21 +21,24 @@ LEARNERS = {"tlearner": TLearner, "xlearner": XLearner, "hlearner": HLearner}
 MODEL_VERSION = "kit36-purchase28d-v1"
 
 
-def load_training_input(path, n, seed):
+def load_training_input(path, n, seed, *, ledger=None):
     """SQLite 피처 저장소, 기존 raw 실행 디렉터리 또는 합성 예제를 읽는다."""
     truth = None
     if path is None:
         print("합성 예제의 수치는 파이프라인 점검용입니다.")
         raw, truth = make_synthetic(n, seed)
         truth = truth.set_index(S.CUSTOMER_ID)["uplift"]
-    elif (path / "features.sqlite").is_file() or (path.is_file() and path.name != S.RAW_DATABASE):
-        return load_feature_dataset(path), truth
+    elif ((path / "features.sqlite").is_file() or (path / "feature_store.parquet").is_file()
+          or (path.is_file() and path.name != S.RAW_DATABASE)):
+        return load_feature_dataset(path, ledger=ledger), truth
     else:
         raw = load_raw(path.parent if path.is_file() else path)
     if not raw.assignments.assignment_probability.eq(0.5).all():
         raise ValueError("고정 1:1 실험의 배정 확률은 0.5여야 한다")
     data = build_dataset(raw)
     data["dataset_id"] = raw.metadata.get("dataset_id")
+    data.attrs = {"dataset_id": raw.metadata.get("dataset_id"), "assignment_probability": 0.5,
+                  "input_contract": {"feature_version": "kit39-review-cart-v3", "time_spec": "legacy_calendar"}}
     return data, truth
 
 
@@ -53,12 +56,19 @@ def train_and_export(data, out, seed, truth=None):
     mature = data.dropna(subset=[S.LABEL])
     if mature.empty:
         raise ValueError("28일간 성과가 관측된 적격 고객이 없다")
+    if set(mature[S.TREATMENT]) != {0, 1} or not mature[S.LABEL].isin([0, 1]).all():
+        raise ValueError("Mature randomized purchase training requires both treatment arms and binary outcomes")
+    propensity = data.attrs.get("assignment_probability", 0.5)
+    if propensity is None or not 0 < propensity < 1:
+        raise ValueError("Purchase Uplift fitting requires randomized overlap in (0,1)")
     train, test = train_test_split(mature, test_size=0.3, stratify=mature[S.TREATMENT],
                                    random_state=seed)
     test_ate = ate(test[S.TREATMENT], test[S.LABEL])
     print(f"train {len(train)}명, test {len(test)}명, test ATE {test_ate:+.4f}")
 
     out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"Uplift output must be new or empty: {out}")
     out.mkdir(parents=True, exist_ok=True)
     data.to_parquet(out / "dataset.parquet", index=False)
     keys = data[["dataset_id", S.CUSTOMER_ID, S.T0]].copy()
@@ -66,10 +76,13 @@ def train_and_export(data, out, seed, truth=None):
     keys.loc[train.index, "split"] = "train"
     keys.loc[test.index, "split"] = "test"
     rows, curves, decile_curves, predictions = [], [], [], []
+    features = S.features_for_version(data.attrs["input_contract"]["feature_version"])
     for key, cls in LEARNERS.items():
-        model = cls().fit(train[S.FEATURES], train[S.TREATMENT], train[S.LABEL])
+        model = cls().fit(train[features], train[S.TREATMENT], train[S.LABEL], propensity)
+        from .api import bind_training_contract
+        bind_training_contract(model, train)
         model.save(out / f"{key}.pkl")
-        pred = model.predict(data[S.FEATURES])
+        pred = model.predict(data[features])
         predictions.append(keys.join(pred).assign(model=model.name, model_version=MODEL_VERSION,
                                                   segment=response_segment(pred)))
         test_pred = pred.loc[test.index]
@@ -99,11 +112,12 @@ def train_and_export(data, out, seed, truth=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data", type=Path, help="features.sqlite 또는 시뮬레이터의 features/raw 출력 디렉터리")
+    ap.add_argument("--ledger", type=Path, help="별도 features 출력의 원본 raw.sqlite 또는 데이터 디렉터리")
     ap.add_argument("--n", type=int, default=2000, help="입력 생략 시 합성 예제의 고객 수")
     ap.add_argument("--out", type=Path, default=Path("uplift/artifacts"), help="모델 및 CSV 출력 디렉터리")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    data, truth = load_training_input(args.data, args.n, args.seed)
+    data, truth = load_training_input(args.data, args.n, args.seed, ledger=args.ledger)
     result = train_and_export(data, args.out, args.seed, truth)
     print(result.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 

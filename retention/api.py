@@ -1,5 +1,6 @@
 """Public Retention prediction and independent-run evaluation APIs."""
 from pathlib import Path
+from dataclasses import dataclass
 import json
 import time
 
@@ -13,7 +14,7 @@ from .monitoring import compare
 from .pipeline import infer, local_output, score, write_json, process_memory
 from .pipeline import train as train_retention
 from .simulator_input import (training_inputs, prediction_inputs, read_training_raw, aware_utc,
-                              CONTROL_POLICY, DAYS, DEFINITION)
+                              CONTROL_POLICY, DAYS, DEFINITION, KEYS)
 
 
 def predict_retention(bundle_path, input_dir, as_of, output_dir=None):
@@ -21,12 +22,46 @@ def predict_retention(bundle_path, input_dir, as_of, output_dir=None):
     return infer(bundle_path, input_dir, as_of, output_dir)
 
 
+@dataclass(frozen=True)
+class StrategyPredictions:
+    """Same snapshot and declaration fields as the CLV strategy handoff."""
+    frame: pd.DataFrame
+    metadata: dict
+    producer_metadata: dict
+
+
+def predict_for_strategy(bundle_path, input_dir, as_of):
+    """Expose the 4-week churn probability without changing the legacy prediction API."""
+    predictions = infer(bundle_path, input_dir, as_of)
+    if "prediction_metadata" not in predictions.attrs:
+        raise ValueError("Strategy handoff requires the simulator 28-day no-visit contract")
+    frame = predictions[["dataset_id", *KEYS, "raw_database_sha256", "currency", "amount_unit",
+                         "expanded_feature_set_version", "churn_probability", "status"]].copy()
+    frame = frame.rename(columns={"churn_probability": "churn_prob"})
+    frame["reference_week"] = frame["as_of_at"]
+    frame["input_cutoff_at"] = frame["as_of_at"]
+    frame["prediction_end_at"] = frame["as_of_at"] + pd.Timedelta(days=DAYS)
+    return StrategyPredictions(frame, predictions.attrs["prediction_metadata"],
+                               predictions.attrs["producer_metadata"])
+
+
 def _evaluation_inputs(bundle, input_dir, feature_dir, as_of):
     config = {**bundle["config"], "input_dir": input_dir, "feature_dir": feature_dir}
+    fitted_version = bundle["input_contract"]["expanded_feature_set_version"]
+    boundary = {"fitted_feature_version": fitted_version,
+                "fitted_time_contract": bundle.get("training_provenance")}
     if feature_dir is not None:
         meta, x, seqs, excluded, provenance = training_inputs(config)
         if as_of is not None and not meta.as_of_at.eq(aware_utc(as_of)).all():
             raise ValueError("Evaluation as_of differs from the official feature snapshot")
+        if len(meta) and not meta.expanded_feature_set_version.eq(fitted_version).all():
+            profile = {}
+            adapted_meta, adapted_x, adapted_sequences, _ = prediction_inputs(
+                input_dir, meta.as_of_at.iloc[0], config, profile, **boundary)
+            index = adapted_meta.reset_index().merge(meta[KEYS], on=KEYS, validate="one_to_one").set_index("customer_id")
+            indices = index.loc[meta.customer_id, "index"].to_numpy()
+            x, seqs = adapted_x.iloc[indices].reset_index(drop=True), [adapted_sequences[i] for i in indices]
+            provenance["feature_compatibility_adapter"] = profile["feature_compatibility_adapter"]
         return meta, x, seqs, excluded, provenance
     path = Path(input_dir)
     if path.is_dir():
@@ -34,7 +69,10 @@ def _evaluation_inputs(bundle, input_dir, feature_dir, as_of):
     declared = json.loads(path.with_suffix(".manifest.json").read_text(encoding="utf-8"))["metadata"]
     point = aware_utc(as_of if as_of is not None else declared["as_of_at"])
     tables, provenance = read_training_raw(input_dir, point)
-    meta, x, seqs, excluded = prediction_inputs(input_dir, point, config)
+    profile = {}
+    meta, x, seqs, excluded = prediction_inputs(input_dir, point, config, profile, **boundary)
+    if "feature_compatibility_adapter" in profile:
+        provenance["feature_compatibility_adapter"] = profile["feature_compatibility_adapter"]
     end = point + pd.Timedelta(days=DAYS)
     mature = end <= aware_utc(provenance["observation_end_at"])
     meta["label_status"] = "mature" if mature else "immature"
@@ -115,7 +153,8 @@ def evaluate_retention(bundle_path, input_dir, output_dir, feature_dir=None, as_
     for key in ("currency", "amount_unit"):
         if str(provenance[key]) != str(bundle["input_contract"][key]):
             raise ValueError(f"Evaluation {key} differs from the model")
-    if len(meta) and not meta.expanded_feature_set_version.eq(bundle["input_contract"]["expanded_feature_set_version"]).all():
+    if (len(meta) and not meta.expanded_feature_set_version.eq(bundle["input_contract"]["expanded_feature_set_version"]).all()
+            and provenance.get("feature_compatibility_adapter") != "retention-weekly-v2-to-fitted-v1-from-raw"):
         raise ValueError("Evaluation feature version differs from the model")
     loaded_at = time.monotonic()
     predictions = score(bundle, x, seqs) if len(meta) else {}

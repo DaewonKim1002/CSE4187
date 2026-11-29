@@ -90,9 +90,9 @@ def test_atomic_training_failure_can_be_retried(tmp_path, monkeypatch):
     assert joblib.load(output / "bundle.joblib")["config"]["output_dir"] == str(output)
 
 
-def test_direct_training_validates_the_same_28_day_contract():
+def test_direct_training_validates_the_four_week_contract():
     from retention.pipeline import train
-    with pytest.raises(ValueError, match="28-day"):
+    with pytest.raises(ValueError, match="4-week"):
         train({"input_mode": "simulator", "input_dir": "unused", "feature_dir": "unused",
                "output_dir": "unused", "horizon_days": 30})
 

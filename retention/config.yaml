@@ -4,7 +4,7 @@ input_dir: retention/input/dataset
 feature_dir: retention/input/features
 output_dir: retention/artifacts/simulator_run_001
 target: visit
-horizon_days: 28
+horizon_weeks: 4
 policy_condition: observed_experiment_mix
 calibration: auto
 ablation: true

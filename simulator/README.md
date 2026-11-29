@@ -38,7 +38,7 @@ Python 3.10 이상에서 저장소의 `simulator/` 디렉터리 기준으로 실
 cd simulator
 python -m pip install -r requirements.txt
 ecommerce-sim v4 generate --config src/simulate/v4/config/population.yaml --mode small \
-  --n-customers 500 --months 6 --seed 42 --output artifacts/small
+  --n-customers 500 --weeks 104 --seed 42 --output artifacts/small
 ecommerce-sim v4 validate --data artifacts/small/raw.sqlite
 ecommerce-sim v4 features --data artifacts/small --output artifacts/features
 ```
@@ -71,13 +71,58 @@ ecommerce-sim v4 features --data artifacts/small --output artifacts/features
 기존 학습 파일로 집계 모델을 다시 만들 때는 다음 명령을 사용한다.
 
 ```bash
+PYTHONPATH=src python -m simulate.v4.irl.fit_checkout_spending \
+  --source-model /path/to/assets/data/models/shopping_joint_latent_source_traits.json \
+  --source-cache artifacts/source_sample.parquet --output artifacts/checkout_spending.json
 PYTHONPATH=src python -m simulate.v4.irl.export_population \
   --models /path/to/assets/data/models --reward-gmm /path/to/fitted-gmm.json \
+  --checkout-spending artifacts/checkout_spending.json \
   --output artifacts/population/data/models
 ```
 
 이 파일들을 사용하려면 `generate --config src/simulate/v4/config/population.yaml`에
 `--assets-root artifacts/population/data/models`를 추가한다.
+
+현재 집계 설정(`source-shopping-v14`)은 구매 수량과 평균 단가의 개인 성향을 고객마다
+한 번 뽑아 유지한다. 같은 성향 안에서도 원천 집계에 있는 장바구니를 변동하며 뽑는다.
+학습 고객의 기준시각 이전 구매만으로 고객 간·고객 내 공분산을 분리하고, 공용
+장바구니 빈도에 조건부/주변 밀도 비율을 적용한다. 기존 직전 단가 커널은 함께 적용하지
+않는다. 원천의 5개월 기록은 104주 동안 같은 성향이 유지된다는 가정을 검증하지 않는다.
+상품 선호 가격과 결제 가격은 같은 학습 고객의 관측 순위 관계로 연결한다.
+각 그룹의 기존 선호 가격 분포와 구매 수량·단가 성향 분포는 유지한다. 관측된 고객 평균의
+관계를 잠재 성향에 적용하는 근사이며, 행동·방문 성향과의 상관관계는 별도로 추정하지 않았다.
+기존 생성 데이터와 CLV/Uplift 학습 결과는 자동으로 바뀌지 않으므로 새 데이터로 재학습한다.
+
+개인별로 뽑은 주문의 금액·수량·상품 종류 수를 구매 구성의 목표로 사용한다. 장바구니가 있으면
+그 안에서만 상품을 고르고, 선택된 상품의 보유 수량은 전부 구매한다. 상품 단가에 보유 수량을
+곱한 전체 상품 금액으로 목표 주문 금액과의 차이를 비교한다. 목표 금액 안의 상품을 먼저
+검토하고, 비슷한 후보는 수량·단가·기존 상품 선호로 구분한다. 다른 상품을 더했을 때 목표
+금액에 가까워지는 동안, 목표 상품 종류 수까지 추가한다. 장바구니의 모든 상품이 목표 금액을
+넘더라도 가장 가까운 상품 하나는 전량 구매한다. 이는 실제 잔고 제한이나 최적 조합 계산이
+아니다. A가 5개, B가 2개 담긴 상태에서 A만 선택하면 A 5개가 결제되고 B 2개는 남는다.
+장바구니가 비었을 때는 기존 개인별 직접구매 경로를 쓴다. 이 수량·우선순위 규칙은 사용자
+지정 가정이며 원천에서 추정한 전량 구매 확률이 아니다. 최종 수량·금액은 목표를 벗어날 수
+있고, 상품 단가는 카탈로그 값을 유지한다.
+이 규칙은 오프라인 생성기와 온라인 환경에 공통으로 적용한다. IRL/GMM 파라미터는 유지하지만
+변경된 구매 수량이 이후 상태에 반영되므로 생성 경로·금액 분포와 기존 학습 결과는 달라질 수 있다.
+`remove_from_cart`는 별도의 고객 삭제 행동으로 기록하며 관측 재고는 누락된 최초 장바구니를
+포함하지 않는 대리값이다.
+
+분석·피처 엔지니어링의 기준시점, 집계창, 예측기간 및 장바구니 만료는 모두 주 단위를 사용한다.
+주간 계약은 104주(과거 52주·미래 52주), 최근/비교/간격 집계창은 4/8/13주다.
+기본 설정은 같은 상품을 마지막으로 담은 뒤 4주가 되면 그 상품의 장바구니 잔량을 자동 만료한다
+(`source_simulation.cart_expiry_weeks`). 같은 상품을 다시 담으면 만료 기한을 갱신하며 조회·제거는
+갱신하지 않는다. 자동 만료는 사용자 행동이 아니므로 `remove_from_cart` 이벤트나 새 세션을
+생성하지 않는다. 런타임·피처·원시 검증은 메타데이터의 같은 만료 규칙으로 재고를 복원한다.
+직접 복원할 때는 `cart_at(tables, uid, at, metadata=metadata)`처럼 만료 메타데이터도 전달한다.
+이 규칙이 없는 과거 데이터는 기존처럼 만료 없이 읽고, 과거 일 단위 만료 메타데이터는 원래
+기간으로 읽는다. 새 실행은 주 단위 만료 설정만 받는다. 4주는 원천에서 추정한 값이 아닌
+시뮬레이션 가정이며 IRL/GMM 가중치는 바꾸지 않는다.
+새 주간 산출물의 피처 버전은 `kit39-weekly-4-8-13w-v2`다. 집계 이름은 `_4w`·`_13w`를 쓰며
+최근성·기간·이벤트 간격은 실제 주수로 출력한다. 기존 학습 모델에는 명시적인 호환 함수로
+원래 이름과 단위를 전달한다. 과거 달력 기준 모델과 새 주간 집계창을 섞으면 오류로 중단한다.
+쿠폰 보정 완료 여부는 가중치뿐 아니라 실행 설정과 동작 코드의 지문도 확인한다.
+기존 보정 파일은 새 환경에서 다시 보정하기 전까지 보정 미완료로 취급한다.
 
 ### 원천 고객별 프로필 기반 실행
 
@@ -117,23 +162,30 @@ Bellman 잔차가 기준을 충족하면 정책을 사용하고, 계산이 수�
 
 업무 기록은 `raw.sqlite`의 고객·상품·세션·이벤트·주문·주문상품·쿠폰 7개 관계에
 저장한다. `features.sqlite`는 공개 이력의 39개 피처와 배정·정답·주간/실험 테이블을
-분리한다. 피처 이름과 순서는 [features.py](src/simulate/v4/features.py)의
-`EXPANDED_FEATURES`와 파생 DB의 `feature_registry`를 따른다.
+분리한다. 주간 피처 이름과 순서는 [weekly_features.py](src/simulate/v4/weekly_features.py)의
+`WEEKLY_FEATURES`와 파생 DB의 `feature_registry`를 따른다.
+과거 자료는 등록된 기존 피처 버전을 유지한다.
 조회 예시는 [query_v4.sql](scripts/query_v4.sql)에 있다.
+새 산출물은 `raw.manifest.json`의 `session_completion`에 종료 기록+30분의 완료 확인
+규칙과 중단 세션 ID를 보관한다. 이 선언의 해시를 데이터셋 ID에 묶어, 비공개 진단
+파일 없이도 학습·추론의 완료 세션 기준을 재현한다. 선언이 없는 기존 산출물은
+기존 진단 파일 또는 기록된 종료시각의 판정 방식을 유지한다.
 
 기본 실험의 적격성은 배정 직전 28일 방문 여부이며, 쿠폰은 배정 때 한 번 발송해
 28일 동안 유효하다. 미래 28일 미방문은 기본 이탈 정답이고, 28일 미구매 정답은
-실험 출력에서 별도로 제공한다. KIT의 `_30d` 피처와 원천 방문 모형의 30일 학습 창은
-별도로 사용한다. 과거 30일 적격성·쿠폰 산출물은 해당 manifest 기준으로 읽는다.
-쿠폰은 고객별 1:1 고정 배정하며 실제 발송과 사용을 구분한다. 별점은
+실험 출력에서 별도로 제공한다. 주간 자료의 KIT `_30d`·`_90d` 열 이름은 호환용이며
+실제 집계 창은28/56/91일이다. 원천 방문 모형의30일 학습 창은 별도다.
+과거30일 적격성·쿠폰 산출물은 해당 manifest 기준으로 읽는다.
+기본 auto는 고객별 1:1 고정 무작위 배정이며 실제 발송과 사용을 구분한다. 별점은
 실제 구매한 상품별 최대 한 번이다. 금액은 원자료의 통화·단위를 유지한다.
 잠재 성향과 미래 정답은 예측 피처에 포함하지 않는다.
 
 ### 쿠폰 배정 전 최소 고객 이력
 
 두 YAML의 `source_simulation.min_customer_history_days`로 쿠폰 배정 전 최소 이력
-일수를 지정한다. 기본값 `0`은 제한 없음이며, `30`이면 첫 쇼핑 행동 기록부터 배정
-시각까지 30일 이상 지난 고객만 선정한다. 가입일이나 행동한 날짜 수가 아닌 경과
+일수를 지정한다. 주간104주 생성에서는 최소91일을 적용하고 더 큰 설정값은 그대로 쓴다.
+명시적 `--months` 호환 경로에서 `0`은 제한 없음이며, `30`이면 첫 쇼핑 행동 기록부터 배정
+시각까지30일 이상 지난 고객만 선정한다. 가입일이나 행동한 날짜 수가 아닌 경과
 기간이며, 정확히 설정 일수에 도달한 고객도 포함한다. 기존 `eligibility_window_days`의
 최근 방문 조건과 함께 처치·대조 1:1 배정 전에 적용한다.
 
@@ -206,11 +258,11 @@ snapshots, X, y = load_retention_inputs("artifacts/features")
 
 추가 분석은 [기준 시점 이전 세션·주문 조회](scripts/query_v4.sql)에서 시작한다.
 raw DB의 UTC 시각은 `2025-01-05T15:00:00.000000000+00:00` 형식으로 바인딩한다.
-조회 전용 장바구니 전환율은 최근 30일 완료 세션 중 담기가 있었던 세션을 분모로
+조회 전용 장바구니 전환율은 최근 4주 완료 세션 중 담기가 있었던 세션을 분모로
 하고, 첫 담기 뒤 같은 세션에서 주문한 비율이다. 관측 창이 불완전하거나 분모가
 0이면 NULL이다. 장바구니 이후 구매라는 구성개념은
 [Esmeli와 Gokce (2025)](https://www.mdpi.com/0718-1876/20/1/28)를 참고했다.
-30일 집계는 프로젝트의 산식이며 모델 피처 채택에는 별도 검증이 필요하다.
+4주 집계는 프로젝트의 산식이며 모델 피처 채택에는 별도 검증이 필요하다.
 
 ### Uplift 입력
 
@@ -222,14 +274,72 @@ from simulate.v4.data.loader import load_uplift_inputs
 customers, weekly, cart = load_uplift_inputs("artifacts/features")
 ```
 
-`w0`는 서울 월요일 00시의 배정 시점이다. 주간 `session_minutes`는 초를 분으로
-환산하고, `net_revenue`와 장바구니 금액은 원천 최소 단위로 유지한다. 각 입력의
+`w0`는 서울 월요일 00시의 배정 시점이다. 새 주간 입력의 체류 시간은 `session_weeks`로
+제공하고, `net_revenue`와 장바구니 금액은 원천 최소 단위로 유지한다. 과거 입력의
+`session_minutes`는 기존 계약대로 읽는다. 각 입력의
 `attrs`에는 dataset ID, seed, 통화와 금액 단위가 있다.
 Retention과 Uplift 로더는 피처 디렉터리의 manifest 체크섬으로 각 입력 파일을
 검증한다.
-`weekly_panel.session_seconds`는 관측을 마친 뒤의 주간 합계다. 배정 시점에
+`weekly_panel.session_weeks`는 관측을 마친 뒤의 주간 합계다. 배정 시점에
 열려 있던 세션이 있다면 종료 확인 여부가 과거 주간값에 영향을 줄 수 있다.
 검증한 v5 1,000명 자료에서 배정 시점을 가로지르는 세션은 0건이었다.
+
+## 보정한 원천 모형의 주간 실행
+
+기본 `population.yaml`은 Git에 포함된 집계 설정만으로 실행된다. 별도로 학습한
+Cosmetics/Electronics 모형과 Tianchi 일별 모형은 로컬 학습 파일과 보정된 설정을
+준비해 다음 API로 내보낸다. 이 원천별 학습 파일과 연구 결과는 Git에 포함하지 않는다.
+Tianchi는 날짜별 클릭/구매를 유지하며 미관측 주문·금액을 만들지 않는다.
+
+```bash
+cfg=/path/to/calibrated/config.json
+PYTHONPATH=src:. python scripts/export_main_campaign_dataset.py \
+  --config "$cfg" --domain cosmetics --customers 128 --seed 42 --output artifacts/campaign
+```
+
+`--domain`은 `cosmetics`, `electronics`, `tianchi` 중 하나다. 104주 내보내기는
+해당 환경의 쿠폰 보정 완료를 요구한다. RL 실행기는
+`scripts/run_main_world_benchmark.py`이며, source·coupon·104주 근거와 정확한
+입력 SHA를 묶은 manifest 없이는 학습하지 않는다. `--plan`은 학습하지 않는다.
+인자와 동결 조건은 각 스크립트의 `--help`에서 확인할 수 있다.
+
+정책 비용 민감도 실험에는 `--conversion-value 1000 --coupon-cost 500`처럼
+구매 가치와 단위 비용을 명시한다. S는 발송, D는 사용에 비용을 적용하며
+학습 보상·평가 점수·통제군 요약에 같은 계수를 사용한다. 기본값은1000/100이다.
+이 계수는 모의 사업 가치이며 쿠폰 할인율·반응 모형·원천의 현금 기록을 바꾸지 않는다.
+계수가 다른 정책은 별도 출력 경로와 동결 manifest에서 새로 학습한다.
+
+### 데이터 생성 시 쿠폰 발송 모드
+
+`v4 generate`와 `scripts/export_main_campaign_dataset.py`는 같은 세 모드를 지원한다.
+`auto`(기본값)는 기존 seed·1:1 무작위 배정을 유지한다. `none`은 전원 미발송,
+`assign`은 명시 고객 ID 또는 무작위 고객 수·비율로 고객 단위 고정 배정을 한다.
+배정된 고객에게 t0에 한 번 보내며 이후 재발송하지 않는다. 주간 RL 정책의
+매주 의사결정과는 별도다. 최소 이력13주, 적격성4주, 유효기간4주를 적용한다.
+
+```bash
+PYTHONPATH=src python -m cli v4 generate --config src/simulate/v4/config/population.yaml --n-customers 128 --weeks 104 --seed 42 --coupon-mode none --output artifacts/population_none
+PYTHONPATH=src python -m cli v4 generate --config src/simulate/v4/config/population.yaml --n-customers 128 --weeks 104 --seed 42 --coupon-mode assign --coupon-ratio .25 --coupon-assignment-seed 7 --output artifacts/population_quarter
+PYTHONPATH=src python -m cli v4 generate --config src/simulate/v4/config/population.yaml --n-customers 128 --weeks 104 --seed 42 --coupon-mode assign --coupon-customer-ids U0000002 U0000005 --output artifacts/population_selected
+```
+
+`--coupon-count`는 비율 대신 인원을 지정한다. ID·인원·비율은 하나만 사용한다.
+비율은 `floor(고객 수×비율)`명을 복원 없이 뽑고 실제 배정확률 k/n을 기록한다.
+지정 ID는 정확히 일치해야 하며 중복·없는 ID·잘못된 비율은 거절한다.
+campaign의 ID는 `env.customer_id_for_seed(_seed(seed, domain, index))` 형식이며,
+같은 seed의 기존 export에서 고객 ID를 골라 다시 지정할 수 있다.
+고객 선택은 행동 생성 RNG를 소모하지 않는 별도 seed를 사용한다.
+배정과 실행은 `treatments.parquet`·manifest에 기록하며39개 예측 특징에는 넣지 않는다.
+config에서는 `source_simulation.coupon_assignment: {mode: assign, ratio: 0.25, seed: 7}`로 지정한다.
+
+기본 생성 기간은 정확히104주(과거52주+미래52주)다. 과거 config의 시간대 없는
+`start_at`은 이 주간 모드에서 서울 시각으로 명시적으로 해석한다. 새 config에는
+월요일 자정의 `+09:00` 시각을 권장한다. `--months`를 명시한 기존 월간 실험은
+이전 관측 달력과30/60/90일 특징을 유지하는 호환 경로다. 주간 CLV는
+과거13주 입력과 미래52주(364일)의 쿠폰 할인 후 실결제액을 사용한다.
+`future_revenue_12m`은 이52주 정답의 기존 필드명이다. 전원 발송 자료에는
+미발송 CLV 학습 정답이 없으므로 loader가 명확히 거절한다. Tianchi의 금액은
+미관측으로 남기며 별도 구매일수 proxy를 화폐 CLV로 바꾸지 않는다.
 
 ## 검증
 

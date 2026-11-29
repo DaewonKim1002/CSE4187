@@ -10,19 +10,22 @@ def safe_ratio(a, b):
     return float(a / b) if b > 0 else np.nan
 
 
-def sequences(events, as_of, max_length=128):
+def sequences(events, as_of, max_length=128, *, time_unit="hours"):
     """Counts per timestamp -> learned embedding; ties never use file row order."""
+    if time_unit not in ("hours", "weeks"):
+        raise ValueError("Sequence time_unit must be hours or weeks")
+    seconds = 604800 if time_unit == "weeks" else 3600
     if events.empty:
         return np.zeros((1, 8), dtype=np.float32), 0
     grouped = events.groupby("event_at", sort=True)
     counts = pd.crosstab(events.event_at, events.event_type).reindex(columns=ACTIONS, fill_value=0)
     times = counts.index
-    dt = pd.Series(times, index=times).diff().dt.total_seconds().fillna(0).to_numpy() / 3600
+    dt = pd.Series(times, index=times).diff().dt.total_seconds().fillna(0).to_numpy() / seconds
     # Boundaries depend only on adjacent groups' session-ID sets, never row ordering.
     ids = [set(g.session_id.dropna()) for _, g in grouped]
     boundary = [0.] + [float(ids[i] != ids[i - 1]) for i in range(1, len(ids))]
     unknown = [float(g.session_id.isna().any()) for _, g in grouped]
-    since = np.full(len(counts), np.log1p((as_of - times[-1]).total_seconds() / 3600))
+    since = np.full(len(counts), np.log1p((as_of - times[-1]).total_seconds() / seconds))
     seq = np.column_stack([np.log1p(counts.to_numpy()), np.log1p(dt), boundary, unknown, since])
     return seq[-max_length:].astype(np.float32), max(0, len(seq) - max_length)
 

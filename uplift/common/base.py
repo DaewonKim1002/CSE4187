@@ -16,7 +16,7 @@ _GBM = dict(max_iter=200, learning_rate=0.05, max_leaf_nodes=15, min_samples_lea
 
 
 def make_classifier(**overrides):
-    """유지 확률 P(Y=1 | X) 모델."""
+    """4주 내 구매 확률 P(Y=1 | X) 모델."""
     return HistGradientBoostingClassifier(**{**_GBM, **overrides})
 
 
@@ -66,7 +66,7 @@ def purchase_probability(model, X):
 class BaseUpliftLearner(ABC):
     """fit(X, t, y) 후 predict(X)로 p0, p1, uplift_score를 낸다.
 
-    p0: 미발송 시 유지 확률, p1: 발송 시 유지 확률, uplift_score = p1 - p0.
+    p0: 미발송 시 4주 구매 확률, p1: 발송 시 4주 구매 확률, uplift_score = p1 - p0.
     """
 
     name: str

@@ -116,15 +116,35 @@ def test_optional_cart_conversion_sql_uses_completed_sessions_and_observed_windo
     sql = (Path(__file__).resolve().parents[1] / "scripts/query_v4.sql").read_text()
     query = sql[sql.index("WITH first_carts AS"):].strip()
     params = {"customer_id": "u", "as_of_at": T0.isoformat(timespec="nanoseconds"),
-              "window_start_at": (T0 - pd.Timedelta(days=30)).isoformat(timespec="nanoseconds"),
+              "window_start_at": (T0 - pd.Timedelta(weeks=4)).isoformat(timespec="nanoseconds"),
               "observation_start_at": "2024-01-01T00:00:00.000000000+00:00"}
     boundary = pd.Timestamp("2024-02-20T10:10:00Z")
     with sqlite3.connect(dataset / "raw.sqlite") as conn:
         assert conn.execute(query, params).fetchone() == (0.5,)
         assert conn.execute(query, {**params, "as_of_at": boundary.isoformat(timespec="nanoseconds"),
-                                   "window_start_at": (boundary - pd.Timedelta(days=30)).isoformat(timespec="nanoseconds")}).fetchone() == (1.0,)
+                                   "window_start_at": (boundary - pd.Timedelta(weeks=4)).isoformat(timespec="nanoseconds")}).fetchone() == (1.0,)
         assert conn.execute(query, {**params, "customer_id": "v"}).fetchone() == (None,)
         assert conn.execute(query, {**params, "observation_start_at": params["as_of_at"]}).fetchone() == (None,)
+
+
+def test_cart_conversion_sql_includes_exact_four_week_boundary_but_excludes_older_sessions(dataset):
+    sql = (Path(__file__).resolve().parents[1] / "scripts/query_v4.sql").read_text()
+    query = sql[sql.index("WITH first_carts AS"):].strip()
+    start = T0 - pd.Timedelta(weeks=4)
+    stamp = lambda value: value.isoformat(timespec="nanoseconds")
+    params = {"customer_id": "u", "as_of_at": stamp(T0), "window_start_at": stamp(start),
+              "observation_start_at": "2024-01-01T00:00:00.000000000+00:00"}
+    with sqlite3.connect(dataset / "raw.sqlite") as conn:
+        # Both sessions have a cart but no purchase. The older one is outside
+        # the four-week window even though the old 30-day query included it.
+        for index, began in enumerate((start, start-pd.Timedelta(nanoseconds=1)), 1):
+            sid = f"four-week-boundary-{index}"
+            conn.execute("INSERT INTO sessions(session_id,customer_id,started_at,ended_at) VALUES (?,?,?,?)",
+                         (sid, "u", stamp(began), stamp(began+pd.Timedelta(minutes=1))))
+            conn.execute("INSERT INTO events(event_id,customer_id,session_id,event_at,event_type,product_id,quantity,unit_price_minor) VALUES (?,?,?,?,?,?,?,?)",
+                         (100+index, "u", sid, stamp(began), "cart", "A", 1, 100))
+        assert conn.execute(query, params).fetchone() == (pytest.approx(1/3),)
+        assert conn.execute(query, {**params, "window_start_at": stamp(start-pd.Timedelta(nanoseconds=1))}).fetchone() == (0.25,)
 
 
 def test_bare_sqlite_materializes_only_known_facts_without_inventing_assignments(dataset, tmp_path):
@@ -145,6 +165,39 @@ def test_bare_sqlite_materializes_only_known_facts_without_inventing_assignments
     with pytest.raises(FileExistsError, match="new or empty"):
         materialize_features(dataset, output)
     assert before == hashlib.sha256((dataset / "raw.sqlite").read_bytes()).hexdigest()
+
+
+def test_weekly_materialization_registers_and_persists_week_units(dataset, tmp_path, monkeypatch):
+    from simulate.v4 import storage
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
+    from simulate.v4.weekly_features import WEEKLY_FEATURES
+
+    tables = load_tables(dataset)
+    tables["_metadata"].update(weekly_metadata())
+    monkeypatch.setattr(storage, "load_tables", lambda _: tables)
+    output = tmp_path / "weekly-features"
+    manifest = materialize_features(dataset, output, as_of_at=T0)
+    assert manifest["predictors"] == list(WEEKLY_FEATURES)
+    frame = pd.read_parquet(output / "feature_store.parquet").set_index("customer_id")
+    assert frame.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
+    assert frame.loc["u", "mean_session_duration_weeks_4w"] == pytest.approx(10 / (7 * 24 * 60))
+    assert not (set(EXPANDED_FEATURES) - set(WEEKLY_FEATURES)) & set(frame)
+    with sqlite3.connect(output / "features.sqlite") as connection:
+        names = [row[0] for row in connection.execute("SELECT feature_name FROM feature_registry ORDER BY ordinal")]
+    assert names == list(WEEKLY_FEATURES)
+
+
+def test_weekly_panel_durations_use_weeks(dataset):
+    from simulate.v4.data.weekly import build_weekly_panel
+    from simulate.v4.time_spec import weekly_metadata
+
+    add_sidecars(dataset)
+    tables = load_tables(dataset)
+    metadata = {**tables["_metadata"], **weekly_metadata()}
+    panel = build_weekly_panel(tables, metadata)
+    assert panel.session_weeks.sum() == pytest.approx(20 / 10080)
+    assert panel.coverage_weeks.between(0, 1).all()
+    assert not {"session_seconds", "coverage_seconds", "session_seconds_complete"} & set(panel)
 
 
 def test_sidecar_experiment_coverage_and_explicit_new_snapshot(dataset, tmp_path):
@@ -235,6 +288,35 @@ def test_retention_reads_kit39_and_mature_labels_at_exact_snapshot(dataset, tmp_
     labels.assign(churn=0).to_parquet(output / "labels.parquet", index=False)
     with pytest.raises(ValueError, match="differs from its manifest"):
         load_retention_inputs(output)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retention_loader_preserves_declared_weekly_feature_version(dataset, tmp_path, legacy):
+    from simulate.v4.data.loader import load_retention_inputs
+    from simulate.v4.time_spec import weekly_metadata
+    from simulate.v4.weekly_features import feature_names_for_version, legacy_model_feature_frame
+
+    tables = load_tables(dataset)
+    metadata = {**tables["_metadata"], **weekly_metadata()}
+    tables["_metadata"] = metadata
+    features = build_features(tables, as_of_at=T0)
+    if legacy:
+        features = legacy_model_feature_frame(features)
+    version = features.expanded_feature_set_version.iloc[0]
+    names = feature_names_for_version(version)
+    labels = features[["customer_id", "as_of_at", "snapshot_id"]].assign(
+        definition_id="future_no_session_28d_active28d", outcome_window_days=28, eligibility_window_days=28,
+        outcome_end_at=T0 + pd.Timedelta(weeks=4), observation_end_at=T0 + pd.Timedelta(weeks=5),
+        is_censored=False, policy_id="no_new_coupon", churn=1)
+    output = tmp_path / "weekly-retention"
+    output.mkdir()
+    for name, frame in (("feature_store.parquet", features), ("labels.parquet", labels)):
+        frame.to_parquet(output / name, index=False)
+    manifest = {**metadata, "feature_set_version": version, "predictors": list(names),
+                "file_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in output.iterdir()}}
+    (output / "manifest.json").write_text(json.dumps(manifest))
+    _, values, _ = load_retention_inputs(output)
+    pd.testing.assert_frame_equal(values, features[list(names)])
 
 
 def test_uplift_reader_aligns_assignment_inputs_and_preserves_censoring(dataset, tmp_path):
