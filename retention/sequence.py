@@ -67,9 +67,11 @@ class SequenceModel:
             if validation is not None:
                 val_seq, val_y = validation
                 p = self.predict_proba(val_seq)
-                # Early stopping uses unweighted probability log loss, never the outer fold/test.
-                val_loss = float(-np.mean(val_y * np.log(p) + (1 - val_y) * np.log(1 - p)))
-                item["validation_log_loss"] = val_loss
+                rows = -(val_y * np.log(p) + (1 - val_y) * np.log(1 - p))
+                item["validation_log_loss"] = float(np.mean(rows))
+                # Stop on the objective being trained: the same class weight, never the outer fold/test.
+                val_loss = float(np.average(rows, weights=np.where(val_y == 1, neg / pos, 1.)))
+                item["validation_weighted_log_loss"] = val_loss
                 if val_loss < best - 1e-5:
                     best, wait, state, self.best_epoch = val_loss, 0, copy.deepcopy(self.model.state_dict()), epoch
                 else:
