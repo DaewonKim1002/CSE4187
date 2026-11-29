@@ -30,6 +30,36 @@ FEATURE_NAMES = ["log_visit_recency_days", "log_sessions_30d", "log_sessions_pre
                  "log_observed_tenure_days", "log_days_since_purchase", "has_purchase_history",
                  "log_last_session_viewed_price_minor", "has_last_viewed_price",
                  "log_last_session_event_count", "eligible_active30d"]
+WEEKLY_CONTEXT_NAMES = ["visit_recency_weeks", "session_count_4w", "session_count_previous4w",
+                        "purchase_session_count_4w", "cart_count_4w", "remove_count_4w",
+                        "observed_tenure_weeks", "weeks_since_purchase", "last_session_viewed_price_minor",
+                        "last_session_event_count", "has_observed_session"]
+WEEKLY_FEATURE_NAMES = ["log_visit_recency_weeks", "log_sessions_4w", "log_sessions_previous4w",
+                        "log_purchase_sessions_4w", "log_carts_4w", "log_removes_4w",
+                        "log_observed_tenure_weeks", "log_weeks_since_purchase", "has_purchase_history",
+                        "log_last_session_viewed_price_minor", "has_last_viewed_price",
+                        "log_last_session_event_count", "eligible_active4w"]
+
+
+def _weekly_model(model):
+    if model is None:
+        return False
+    if model.get("schema_version", 1) == 1:
+        if model.get("horizon_weeks") is not None or model.get("horizon_days", 30) != 30:
+            raise ValueError("legacy return models retain their 30-day feature contract")
+        return False
+    if (model.get("schema_version") != 2 or type(model.get("horizon_weeks")) is not int
+            or model["horizon_weeks"] != 4 or model.get("horizon_days") != 28):
+        raise ValueError("weekly return models require schema 2 and a four-week horizon")
+    return True
+
+
+def _fit_contract(horizon_weeks):
+    if horizon_weeks is None:
+        return None
+    if type(horizon_weeks) is not int or horizon_weeks != 4:
+        raise ValueError("horizon_weeks must be four, or None for the legacy 30-day contract")
+    return {"schema_version": 2, "horizon_weeks": 4, "horizon_days": 28}
 
 
 def _utc(value) -> pd.Timestamp:
@@ -39,10 +69,13 @@ def _utc(value) -> pd.Timestamp:
     return value.tz_convert("UTC")
 
 
-def return_context(session_starts, events, as_of_at, purchase_item_units=None) -> dict:
+def return_context(session_starts, events, as_of_at, purchase_item_units=None, *, model=None) -> dict:
     """Summarize strictly past session starts and event dictionaries; never reads a persona."""
     t0 = _utc(as_of_at)
-    since30, since60 = t0 - pd.Timedelta(days=30), t0 - pd.Timedelta(days=60)
+    weekly = _weekly_model(model)
+    days = 28 if weekly else 30
+    seconds_per_unit = (7 if weekly else 1) * 86400
+    since_recent, since_previous = t0 - pd.Timedelta(days=days), t0 - pd.Timedelta(days=2 * days)
     starts = sorted(at for at in map(_utc, session_starts) if at < t0)
     history = []
     for index, event in enumerate(events):
@@ -52,7 +85,7 @@ def return_context(session_starts, events, as_of_at, purchase_item_units=None) -
         if at < t0:
             history.append((at, index, event))
     history.sort(key=lambda record: (record[0], record[1]))
-    recent = [record for record in history if record[0] >= since30]
+    recent = [record for record in history if record[0] >= since_recent]
     purchases = [record for record in history if record[2]["event_type"] == "purchase"]
     last_session = [record for record in history if starts and record[0] >= starts[-1]]
     last_session_id = last_session[-1][2].get("session_id") if last_session else None
@@ -75,43 +108,46 @@ def return_context(session_starts, events, as_of_at, purchase_item_units=None) -
             if isinstance(units, bool) or not isinstance(units, numbers.Integral) or units < 1:
                 raise ValueError("purchase_item_units requires a positive integer for each purchase event")
         last_session_units += units
-    return {
-        "visit_recency_days": (t0 - starts[-1]).total_seconds() / 86400 if starts else None,
-        "session_count_30d": sum(at >= since30 for at in starts),
-        "session_count_previous30d": sum(since60 <= at < since30 for at in starts),
-        "purchase_session_count_30d": len({record[2]["session_id"] for record in recent if record[2]["event_type"] == "purchase"}),
-        "cart_count_30d": counts["cart"], "remove_count_30d": counts["remove_from_cart"],
-        "observed_tenure_days": (t0 - starts[0]).total_seconds() / 86400 if starts else 0.0,
-        "days_since_purchase": (t0 - purchases[-1][0]).total_seconds() / 86400 if purchases else None,
-        "last_session_viewed_price_minor": float(np.median(viewed_prices)) if viewed_prices else None,
-        "last_session_event_count": last_session_units, "has_observed_session": bool(starts),
-    }
+    values = [
+        (t0 - starts[-1]).total_seconds() / seconds_per_unit if starts else None,
+        sum(at >= since_recent for at in starts),
+        sum(since_previous <= at < since_recent for at in starts),
+        len({record[2]["session_id"] for record in recent if record[2]["event_type"] == "purchase"}),
+        counts["cart"], counts["remove_from_cart"],
+        (t0 - starts[0]).total_seconds() / seconds_per_unit if starts else 0.0,
+        (t0 - purchases[-1][0]).total_seconds() / seconds_per_unit if purchases else None,
+        float(np.median(viewed_prices)) if viewed_prices else None, last_session_units, bool(starts)]
+    context = dict(zip(WEEKLY_CONTEXT_NAMES if weekly else CONTEXT_NAMES, values))
+    if weekly:
+        context.update(return_context_version=2, horizon_weeks=4)
+    return context
 
 
 def feature_support(available_actions=None) -> np.ndarray:
     """Unavailable source actions do not supply zero-valued feature evidence."""
     actions = canonical_available_actions(available_actions)
     support = np.ones(len(FEATURE_NAMES), dtype=bool)
-    for action, names in {
-        "cart": ("log_carts_30d",), "remove": ("log_removes_30d",),
-        "purchase": ("log_purchase_sessions_30d", "log_days_since_purchase", "has_purchase_history"),
-        "view": ("log_last_session_viewed_price_minor", "has_last_viewed_price"),
+    for action, indices in {
+        "cart": (4,), "remove": (5,), "purchase": (3, 7, 8), "view": (9, 10),
     }.items():
         if action not in actions:
-            support[[FEATURE_NAMES.index(name) for name in names]] = False
+            support[list(indices)] = False
     return support
 
 
 def context_features(context: dict, *, available_actions=None) -> list[float]:
+    weekly = context.get("return_context_version") == 2
+    if (weekly and context.get("horizon_weeks") != 4
+            or not weekly and ("return_context_version" in context or any(name in context for name in WEEKLY_CONTEXT_NAMES[:8]))):
+        raise ValueError("weekly return context requires its explicit four-week version")
+    names = WEEKLY_CONTEXT_NAMES if weekly else CONTEXT_NAMES
     actions = canonical_available_actions(available_actions)
     if actions != canonical_available_actions():
         context = context.copy()
-        for action, names in {"cart": ("cart_count_30d",), "remove": ("remove_count_30d",),
-                              "purchase": ("purchase_session_count_30d", "days_since_purchase"),
-                              "view": ("last_session_viewed_price_minor",)}.items():
+        for action, indices in {"cart": (4,), "remove": (5,), "purchase": (3, 7), "view": (8,)}.items():
             if action not in actions:
-                for name in names:
-                    context[name] = None
+                for index in indices:
+                    context[names[index]] = None
 
     def value(name):
         number = float(context[name]) if context.get(name) is not None else 0.0
@@ -119,20 +155,21 @@ def context_features(context: dict, *, available_actions=None) -> list[float]:
             raise ValueError(f"invalid nonnegative return context: {name}")
         return number
 
-    names = ("visit_recency_days", "session_count_30d", "session_count_previous30d",
-             "purchase_session_count_30d", "cart_count_30d", "remove_count_30d", "observed_tenure_days",
-             "days_since_purchase")
-    return [*[math.log1p(value(name)) for name in names],
-            float(context.get("days_since_purchase") is not None),
+    return [*[math.log1p(value(name)) for name in names[:8]],
+            float(context.get(names[7]) is not None),
             math.log1p(value("last_session_viewed_price_minor")),
             float(context.get("last_session_viewed_price_minor") is not None),
-            math.log1p(value("last_session_event_count")), float(value("session_count_30d") > 0)]
+            math.log1p(value("last_session_event_count")), float(value(names[1]) > 0)]
 
 
 def return_probability(model: dict, context: dict) -> float:
     """Evaluate the source-fitted MaxEnt logit from JSON, without changing its intercept."""
-    if model.get("schema_version") != 1 or model["feature_names"] != FEATURE_NAMES:
+    weekly = _weekly_model(model)
+    if model.get("schema_version") not in (1, 2) or model["feature_names"] != (WEEKLY_FEATURE_NAMES if weekly else FEATURE_NAMES):
         raise ValueError("incompatible return model")
+    if (weekly != (context.get("return_context_version") == 2)
+            or weekly and context.get("horizon_weeks") != 4):
+        raise ValueError("return model and context must use the same fitted time-unit contract")
     actions = canonical_available_actions(model.get("available_actions"))
     support = feature_support(actions)
     if ("feature_support" in model and (not isinstance(model["feature_support"], list)
@@ -162,18 +199,26 @@ def return_probability(model: dict, context: dict) -> float:
     return float(1 / (1 + math.exp(-max(-40, min(40, logit)))))
 
 
-def build_panel(rows: pd.DataFrame, seed: int = 42, *, available_actions=None, cutoff_at=None):
+def build_panel(rows: pd.DataFrame, seed: int = 42, *, available_actions=None, cutoff_at=None,
+                horizon_weeks=None):
+    contract = _fit_contract(horizon_weeks)
+    weekly = contract is not None
+    days = 28 if weekly else 30
+    active_name = "eligible_active4w" if weekly else "eligible_active30d"
     actions = canonical_available_actions(available_actions)
     if actions != canonical_available_actions() and not rows.event_type.map(ACTION_MAP).isin(actions).all():
         raise ValueError("return source contains an unsupported demonstrated action")
     start = rows["at"].min().floor("D")
     end = rows["at"].max().floor("D") + pd.Timedelta(days=1)
-    snapshots = list(pd.date_range(start + pd.Timedelta(days=30), end - pd.Timedelta(days=30), freq="15D"))
+    snapshots = list(pd.date_range(start + pd.Timedelta(days=days), end - pd.Timedelta(days=days),
+                                   freq="14D" if weekly else "15D"))
     if len(snapshots) < 3:
-        raise ValueError("return fitting requires at least three fully observed monthly horizons")
+        raise ValueError("return fitting requires at least three fully observed return horizons")
     cutoff = snapshots[-1] if cutoff_at is None else _utc(cutoff_at)
     if not start < cutoff < end:
         raise ValueError("return cutoff must be strictly inside source observation bounds")
+    if weekly and cutoff_at is not None and cutoff + pd.Timedelta(weeks=4) <= end:
+        snapshots = sorted(set(snapshots) | {cutoff})
     records, labels = [], []
     first_return_eligible = first_returned = 0
     first_return_support = Counter()
@@ -184,7 +229,7 @@ def build_panel(rows: pd.DataFrame, seed: int = 42, *, available_actions=None, c
                    "unit_price_minor": None if pd.isna(row.price_minor) else int(row.price_minor)}
                   for row in customer.itertuples(index=False)]
         train_user = hashlib.sha256(f"{seed}:{uid}".encode()).digest()[0] < 205
-        first_window_end = starts[0] + pd.Timedelta(days=30)
+        first_window_end = starts[0] + pd.Timedelta(days=days)
         first_return_support["source_users"] += 1
         first_return_support["training_users"] += train_user
         first_return_support["heldout_users_excluded"] += not train_user
@@ -198,22 +243,26 @@ def build_panel(rows: pd.DataFrame, seed: int = 42, *, available_actions=None, c
         for t0 in snapshots:
             if starts[0] >= t0:
                 continue
-            context = return_context(starts, events, t0)
+            context = return_context(starts, events, t0, model=contract)
             records.append(context_features(context, available_actions=actions))
-            returned = any(t0 <= at < t0 + pd.Timedelta(days=30) for at in starts)
-            labels.append({"user_id": uid, "as_of_at": t0, "outcome_end_at": t0 + pd.Timedelta(days=30),
+            returned = any(t0 <= at < t0 + pd.Timedelta(days=days) for at in starts)
+            labels.append({"user_id": uid, "as_of_at": t0, "outcome_end_at": t0 + pd.Timedelta(days=days),
                            "returned": int(returned), "train_user": train_user,
-                           "eligible_active30d": context["session_count_30d"] > 0})
+                           active_name: context["session_count_4w" if weekly else "session_count_30d"] > 0})
     if not first_return_eligible:
-        raise ValueError("cold-start return fitting requires train users with complete first-session 30-day windows strictly before cutoff")
+        raise ValueError("cold-start return fitting requires train users with complete first-session return windows strictly before cutoff")
     return np.asarray(records), pd.DataFrame(labels), {
         "observation_start": start.isoformat(), "observation_end": end.isoformat(),
+        **({"horizon_weeks": 4, "horizon_days": 28, "context_version": "weekly_return_context_v2",
+            "snapshot_step_weeks": 2, "time_holdout_anchor_at": cutoff.isoformat()
+            if cutoff in snapshots and cutoff_at is not None else None} if weekly else {}),
         "snapshots": [at.isoformat() for at in snapshots],
         "cold_start_probability": first_returned / first_return_eligible,
         "cold_start_eligible": first_return_eligible, "cold_start_returned": int(first_returned),
-        "cold_start_fit": {"cutoff_at": cutoff.isoformat(), "horizon_days": 30,
+        "cold_start_fit": {"cutoff_at": cutoff.isoformat(), "horizon_days": days,
+            **({"horizon_weeks": 4} if weekly else {}),
             "user_rule": f"sha256({seed}:user_id).digest()[0] < 205",
-            "label_available_rule": "first_observed_session_start + 30d < cutoff",
+            "label_available_rule": "first_observed_session_start + 4w < cutoff" if weekly else "first_observed_session_start + 30d < cutoff",
             "training_windows": first_return_eligible, "returned": int(first_returned),
             "max_outcome_end_at": last_first_return_window_end.isoformat(),
             **dict(first_return_support)},
@@ -239,20 +288,23 @@ def _metrics(y, probability, baseline, users):
 
 
 def fit_return(events: pd.DataFrame, provenance: dict | None = None, seed: int = 42, *,
-               available_actions=None, cutoff_at=None) -> dict:
+               available_actions=None, cutoff_at=None, horizon_weeks=None) -> dict:
     rows, _, source_quality = prepare_source(events)
     return _fit_prepared_return(rows, provenance, seed, source_quality=source_quality,
-                                available_actions=available_actions, cutoff_at=cutoff_at)
+                                available_actions=available_actions, cutoff_at=cutoff_at, horizon_weeks=horizon_weeks)
 
 
 def _fit_prepared_return(rows: pd.DataFrame, provenance: dict | None = None, seed: int = 42, *,
-                         source_quality: dict, available_actions=None, cutoff_at=None) -> dict:
+                         source_quality: dict, available_actions=None, cutoff_at=None, horizon_weeks=None) -> dict:
+    weekly = _fit_contract(horizon_weeks) is not None
+    active_name = "eligible_active4w" if weekly else "eligible_active30d"
     actions = canonical_available_actions(available_actions)
     support = feature_support(actions)
-    features, labels, observation = build_panel(rows, seed, available_actions=actions, cutoff_at=cutoff_at)
+    features, labels, observation = build_panel(rows, seed, available_actions=actions, cutoff_at=cutoff_at,
+                                               horizon_weeks=horizon_weeks)
     design = features if support.all() else features[:, support]
     cutoff = pd.Timestamp(observation["cold_start_fit"]["cutoff_at"])
-    early = (labels.outcome_end_at.le(cutoff) if cutoff_at is None
+    early = (labels.outcome_end_at.le(cutoff) if cutoff_at is None and not weekly
              else labels.outcome_end_at.lt(cutoff)).to_numpy()
     late = labels.as_of_at.ge(cutoff).to_numpy()
     train = labels.train_user.to_numpy() & early
@@ -273,17 +325,17 @@ def _fit_prepared_return(rows: pd.DataFrame, provenance: dict | None = None, see
     global_rate = float(y[train].mean())
     strata_rates = {}
     for active in (False, True):
-        selected = train & labels.eligible_active30d.eq(active).to_numpy()
+        selected = train & labels[active_name].eq(active).to_numpy()
         strata_rates[str(active)] = float(y[selected].mean()) if selected.any() else global_rate
-    baseline = np.array([strata_rates[str(bool(value))] for value in labels.eligible_active30d])
+    baseline = np.array([strata_rates[str(bool(value))] for value in labels[active_name]])
     validation = {"temporal_cutoff": cutoff.isoformat(),
                   "split": "hash-disjoint users; train outcomes end by temporal cutoff; final source snapshot is time holdout",
                   "purged_rows": int((~early & ~late).sum()), "training_return_frequency": global_rate,
                   "training_active_stratum_return_frequency": strata_rates,
-                  "baseline": "training return frequency conditional on past active30d flag; no outcome-defined strata",
+                  "baseline": f"training return frequency conditional on past {'active4w' if weekly else 'active30d'} flag; no outcome-defined strata",
                   "unclipped_evaluation": "Main metrics use original held-out source features; runtime clipped metrics are reported separately.",
                   "splits": {}}
-    if cutoff_at is not None:
+    if cutoff_at is not None or weekly:
         validation["split"] = "hash-disjoint users; train outcome_end_at strictly before cutoff; later windows start at/after cutoff"
         validation["fit_label_available_rule"] = "outcome_end_at < cutoff"
     masks = {"train": train, "user_holdout": ~labels.train_user.to_numpy() & early,
@@ -294,8 +346,9 @@ def _fit_prepared_return(rows: pd.DataFrame, provenance: dict | None = None, see
         result["runtime_clipped"] = _metrics(y[mask], bounded_probability[mask], baseline[mask], labels.loc[mask, "user_id"])
         result["strata"] = {}
         for active in (False, True):
-            selected = mask & labels.eligible_active30d.eq(active).to_numpy()
-            result["strata"]["active30d" if active else "inactive30d"] = _metrics(
+            selected = mask & labels[active_name].eq(active).to_numpy()
+            stratum = ("active4w" if active else "inactive4w") if weekly else ("active30d" if active else "inactive30d")
+            result["strata"][stratum] = _metrics(
                 y[selected], probability[selected], baseline[selected], labels.loc[selected, "user_id"])
         validation["splits"][name] = result
     coefficients, mean, scale = estimator.coef_[0], scaler.mean_, scaler.scale_
@@ -309,24 +362,25 @@ def _fit_prepared_return(rows: pd.DataFrame, provenance: dict | None = None, see
         mean, scale = embedded(mean, 0.), embedded(scale, 1.)
         feature_min, feature_max = embedded(feature_min, 0.), embedded(feature_max, 0.)
         metadata = {"available_actions": list(actions), "feature_support": support.tolist()}
-    return {"schema_version": 1, "model_type": "point_in_time_binary_maxent_return_logit", **metadata,
+    return {"schema_version": 2 if weekly else 1, "model_type": "point_in_time_binary_maxent_return_logit", **metadata,
             "seed": seed, "source": provenance or {"dataset": "explicit deterministic test fixture"},
-            **observation, "source_quality": source_quality, "context_names": CONTEXT_NAMES,
-            "feature_names": FEATURE_NAMES, "coef": coefficients.tolist(),
+            **observation, "source_quality": source_quality, "context_names": WEEKLY_CONTEXT_NAMES if weekly else CONTEXT_NAMES,
+            "feature_names": WEEKLY_FEATURE_NAMES if weekly else FEATURE_NAMES, "coef": coefficients.tolist(),
             "intercept": float(estimator.intercept_[0]), "scaler_mean": mean.tolist(),
             "scaler_scale": scale.tolist(), "n_iter": estimator.n_iter_.tolist(),
             "feature_min": feature_min.tolist(), "feature_max": feature_max.tolist(),
             "runtime_clipping": "Each log-transformed feature is clipped to train-only extrema before scaling; raw held-out metrics remain unmodified.",
-            "calibration_reference_probabilities": np.quantile(probability[train & labels.eligible_active30d.to_numpy()],
-                                                                 np.linspace(0, 1, min(2048, int((train & labels.eligible_active30d.to_numpy()).sum())))).tolist(),
+            "calibration_reference_probabilities": np.quantile(probability[train & labels[active_name].to_numpy()],
+                                                                 np.linspace(0, 1, min(2048, int((train & labels[active_name].to_numpy()).sum())))).tolist(),
             "regularization_C": estimator.C, "currency": "SOURCE_UNSPECIFIED", "minor_unit": "0.01",
             "validation": validation,
             "limitations": [
                 "Observational return association, not causal effects of activity, prices or coupons.",
                 "Observed tenure begins at first recorded session, not verified signup; earlier history is left-censored.",
-                "Active30d and previously observed inactive users are both source populations; their validation strata remain separate.",
+                f"{'Active4w' if weekly else 'Active30d'} and previously observed inactive users are both source populations; their validation strata remain separate.",
                 "Cold-start probability is a complete-followup first-observed-session return proxy, not signup-to-first-visit probability.",
-                "Snapshots every fifteen days have overlapping outcomes; purging separates train outcome windows from the final temporal test snapshot.",
+                ("Snapshots every two weeks have overlapping four-week outcomes; purging keeps training outcome_end strictly before cutoff; a complete cutoff anchor supplies time holdout."
+                 if weekly else "Snapshots every fifteen days have overlapping outcomes; purging separates train outcome windows from the final temporal test snapshot."),
                 "Source purchase rows lack true order and quantity; purchase-session features avoid treating item rows as separate orders.",
                 "Generated fixed prices and canonical checkout headers differ from source item events, especially last-session event counts.",
                 "Five observed months cannot validate twenty-four-month behavior or permanent account exit.",
@@ -344,6 +398,7 @@ def main() -> None:
     parser.add_argument("--prepared-source", type=Path)
     parser.add_argument("--domain", choices=("cosmetics", "electronics", "tianchi"))
     parser.add_argument("--cutoff-at")
+    parser.add_argument("--horizon-weeks", type=int, choices=(4,), default=4)
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(f"candidate must use a new artifact path: {args.output}")
@@ -358,13 +413,14 @@ def main() -> None:
             raise ValueError("return actions differ from the prepared source contract")
         artifact = _fit_prepared_return(rows, descriptor["source_provenance"], args.seed,
             source_quality=descriptor.get("source_quality", {"source_rows": len(rows)}),
-            available_actions=actions, cutoff_at=args.cutoff_at)
+            available_actions=actions, cutoff_at=args.cutoff_at, horizon_weeks=args.horizon_weeks)
         artifact["source_contract"] = contract
     else:
         if args.domain is not None:
             raise ValueError("--domain requires --prepared-source")
         events, provenance = load_source(args.cosmetics, args.sample_modulus)
-        artifact = fit_return(events, provenance, args.seed, available_actions=args.available_actions, cutoff_at=args.cutoff_at)
+        artifact = fit_return(events, provenance, args.seed, available_actions=args.available_actions,
+                              cutoff_at=args.cutoff_at, horizon_weeks=args.horizon_weeks)
     artifact["source"]["fitter_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=args.output.parent, prefix=f".{args.output.name}-",

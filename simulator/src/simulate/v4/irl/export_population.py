@@ -67,7 +67,7 @@ def export_population(models: Path, output: Path, reward_gmm: Path | None = None
 
     ref = _select(returning, "schema_version model_type cold_start_probability feature_names coef intercept "
                             "scaler_mean scaler_scale feature_min feature_max")
-    for name in ("cold_start_fit", "available_actions", "feature_support"):
+    for name in ("cold_start_fit", "available_actions", "feature_support", "horizon_weeks", "horizon_days", "context_names", "context_version", "return_context_version"):
         if name in returning:
             ref[name] = returning[name]
     # The population run uses the reference mean, without a target intercept shift.
@@ -86,6 +86,8 @@ def export_population(models: Path, output: Path, reward_gmm: Path | None = None
         activity,
         "schema_version type horizon_days component_logit_offsets cutoff_at fit_label_available_rule posterior_available_rule",
     )
+    if 'horizon_weeks' in activity:
+        latent['return_activity']['horizon_weeks'] = activity['horizon_weeks']
     latent["return_activity"]["base_model_sha256"] = hashlib.sha256(return_bytes).hexdigest()
 
     checkout = _select(shopping, "schema_version currency minor_unit reference_price_minor choice_unit checkout_episode_definition")

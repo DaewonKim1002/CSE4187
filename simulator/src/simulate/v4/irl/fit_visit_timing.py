@@ -34,8 +34,12 @@ def _pack(counter):
 
 
 def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=CUTOFF, *,
-                     domain="cosmetics"):
-    """Fit empirical conditional timing only; the existing activity model supplies p30."""
+                     domain="cosmetics", horizon_weeks=None):
+    """Fit conditional schedules on native four-week or historical 30-day windows."""
+    if horizon_weeks is not None and (type(horizon_weeks) is not int or horizon_weeks != 4):
+        raise ValueError("visit timing horizon_weeks must be 4")
+    days = 28 if horizon_weeks == 4 else 30
+    horizon = pd.Timedelta(days=days)
     start, end, cutoff = map(_utc, (observation_start, observation_end, cutoff))
     if domain not in {"cosmetics", "electronics"}:
         raise ValueError("retail visit timing requires an identified source domain")
@@ -47,9 +51,8 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
         raise ValueError("visit timing source IDs/clocks must be known inside observation")
     sessions = (rows.groupby(["user_id", "session"], sort=False)['at'].min().reset_index()
                 .sort_values(["user_id", "at", "session"], kind="stable"))
-    anchors = [at for at in pd.date_range(start.floor('D') + pd.Timedelta(days=30, hours=15),
-                end - pd.Timedelta(days=30), freq="30D")
-               if at + pd.Timedelta(days=30) < cutoff]
+    anchors = [at for at in pd.date_range(start.floor('D') + horizon + pd.Timedelta(hours=15),
+                end - horizon, freq=f"{days}D") if at + horizon < cutoff]
     entry_profiles, regular_profiles = defaultdict(Counter), defaultdict(lambda: defaultdict(Counter))
     entry_pool, regular_pool, strata = Counter(), Counter(), defaultdict(Counter)
     counts = Counter(); active_counts = {"entry": [], "regular": []}; firsts = {"entry": [], "regular": []}
@@ -63,7 +66,7 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
         profile_id = hashlib.sha256(f"{domain}:{uid}".encode()).hexdigest()[:16]
         windows = [(first.floor('D'), True), *((at, False) for at in anchors if first < at)]
         for at, entry in windows:
-            until = at + pd.Timedelta(days=30)
+            until = at + horizon
             if at < start or until > end or not until < cutoff:
                 continue
             kind = "entry" if entry else "regular"
@@ -71,7 +74,7 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
             offsets = tuple((time - at).total_seconds() for time in times if at <= time < until)
             if not offsets:
                 continue
-            previous = any(at - pd.Timedelta(days=30) <= time < at for time in times)
+            previous = any(at - horizon <= time < at for time in times)
             counts[f"{kind}_active_windows"] += 1
             counts[f"{kind}_session_starts"] += len(offsets)
             counts[f"{kind}_duplicate_start_clocks"] += len(offsets) - len(set(offsets))
@@ -83,10 +86,11 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
                 flag = str(int(previous))
                 regular_profiles[profile_id][flag][offsets] += 1
                 regular_pool[offsets] += 1; strata[flag][offsets] += 1
-                counts[f"regular_active_previous30_{flag}_windows"] += 1
+                counts[f"regular_active_previous{days}_{flag}_windows"] += 1
     if not entry_pool or not regular_pool:
         raise ValueError("visit timing requires observed complete entry and regular active windows")
-    model = {"schema_version": 1, "type": TYPE, "horizon_days": 30, "cutoff_at": cutoff.isoformat(),
+    model = {"schema_version": 2 if horizon_weeks else 1, "type": TYPE, "horizon_days": days, "cutoff_at": cutoff.isoformat(),
+        **({"horizon_weeks": 4} if horizon_weeks else {}),
         "fit_available_rule": "window_end < cutoff", "seed": int(seed),
         "observation_start_at": start.isoformat(), "observation_end_at": end.isoformat(),
         "entry_anchor": "first-observed UTC day; source time-of-day retained; not actual signup",
@@ -103,7 +107,7 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
             "active_window_count_summary": {kind: {"mean": float(np.mean(values)), "max": max(values),
                 "p99": float(np.quantile(values, .99))} for kind, values in active_counts.items()},
             "pooled_first_offset_lt_28d_share": {kind: float(np.mean(np.asarray(values) < 28 * 86400)) for kind, values in firsts.items()}},
-        "contract": "Draw a complete active30 template once; retain offsets inside actual exposure without time compression, jitter, retry or count forcing.",
+        "contract": f"Draw a complete active{days} template once; retain offsets inside actual exposure without time compression, jitter, retry or count forcing.",
         "limitations": ["Conditional empirical timing, not newly identified activity hazard or IRL reward.",
             "First-observed day is left-truncated observation entry, not verified registration.",
             "Only source training users and strict mature windows; missing profile support falls back to observed train pools.",
@@ -116,8 +120,11 @@ def fit_visit_timing(rows, observation_start, observation_end, seed=42, cutoff=C
 
 
 def validate_model(model):
-    if (type(model.get("schema_version")) is not int or model.get("schema_version") != 1
-            or model.get("type") != TYPE or type(model.get("horizon_days")) is not int or model.get("horizon_days") != 30
+    version, days = model.get("schema_version"), model.get("horizon_days")
+    if (type(version) is not int or version not in (1, 2)
+            or model.get("type") != TYPE or type(days) is not int
+            or (version == 1 and days != 30)
+            or (version == 2 and (days != 28 or type(model.get("horizon_weeks")) is not int or model['horizon_weeks'] != 4))
             or model.get("fit_available_rule") != "window_end < cutoff" or model.get("regular_anchor_hour_utc") != 15):
         raise ValueError("incompatible native visit-timing model")
     cutoff = _utc(model.get("cutoff_at"))
@@ -141,8 +148,8 @@ def validate_model(model):
             raise ValueError("visit timing empirical frequencies disagree")
         for values in offsets:
             if (not values or any(isinstance(t, bool) or not isinstance(t, numbers.Real) or not math.isfinite(t)
-                    or not 0 <= t < HORIZON_SECONDS for t in values) or values != sorted(values)):
-                raise ValueError("visit timing offsets must be ordered finite source starts in [0,30d)")
+                    or not 0 <= t < days * 86400 for t in values) or values != sorted(values)):
+                raise ValueError(f"visit timing offsets must be ordered finite source starts in [0,{days}d)")
 
 
 def _bank(model, profile_id, entry, active_previous30):
@@ -156,9 +163,9 @@ def _bank(model, profile_id, entry, active_previous30):
     flag = str(int(active_previous30))
     block = model['regular_profile_banks'].get(profile_id, {}).get(flag)
     if block:
-        return block, f"regular_profile_active30_{flag}"
+        return block, f"regular_profile_active{model['horizon_days']}_{flag}"
     if flag in model['regular_stratum_banks']:
-        return model['regular_stratum_banks'][flag], f"regular_active30_{flag}_pool"
+        return model['regular_stratum_banks'][flag], f"regular_active{model['horizon_days']}_{flag}_pool"
     return model['regular_pool'], "regular_pool"
 
 
@@ -171,8 +178,8 @@ def sample_session_offsets(model, profile_id, entry, active_previous30, rng):
 
 def first_session_share(model, profile_id, active_previous30, outcome_days):
     """Exact conditional CDF of the same regular bank used by the runtime sampler."""
-    if isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Real) or not math.isfinite(outcome_days) or not 0 <= outcome_days <= 30:
-        raise ValueError("visit timing outcome_days must be finite in [0,30]")
+    if isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Real) or not math.isfinite(outcome_days) or not 0 <= outcome_days <= model['horizon_days']:
+        raise ValueError(f"visit timing outcome_days must be finite in [0,{model['horizon_days']}]")
     bank, _ = _bank(model, profile_id, False, active_previous30)
     return sum(n for offsets, n in zip(bank['offsets_seconds'], bank['frequencies'])
                if offsets[0] < outcome_days * 86400) / bank['observed_windows']
@@ -184,6 +191,7 @@ def main():
     parser.add_argument('--source-cache', type=Path, default=Path('artifacts/v4/source_sample.parquet'))
     parser.add_argument('--cutoff-at')
     parser.add_argument('--domain', choices=('cosmetics', 'electronics'))
+    parser.add_argument('--horizon-weeks', type=int, default=4, choices=(4,))
     parser.add_argument('--output', type=Path, default=Path('data/models/visit_timing_v4.json'))
     parser.add_argument('--report', type=Path, default=Path('docs/audit/simulator/visit_timing_training_v4.json'))
     args = parser.parse_args()
@@ -202,7 +210,7 @@ def main():
             or contract.get('clock_resolution', 'second') != 'second'):
         raise ValueError("retail timing arguments differ from the prepared source contract")
     model = fit_visit_timing(rows, base['observation_start'], base['observation_end'],
-                             int(base.get('seed', 42)), cutoff, domain=domain)
+                             int(base.get('seed', 42)), cutoff, domain=domain, horizon_weeks=args.horizon_weeks)
     digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     model.update(source=base['source'], provenance={'base_path': str(args.base), 'base_sha256': digest(args.base),
         'source_cache': cache, 'source_cache_sha256': digest(args.source_cache), 'fitter_sha256': digest(__file__)})

@@ -120,11 +120,14 @@ def test_population_checkout_buys_held_sku_before_an_unmatched_price_target(tmp_
     from simulate.v4.irl import fit_latent_shopping as shopping
     from simulate.v4.simulator import population_profiles
     config = load_config(POPULATION_CONFIG)
+    config["simulation"]["start_at"] = "2024-01-01T00:00:00+00:00"
     model = json.loads(Path(config["source_simulation"]["model_path"]).read_text())
     path = tmp_path / "population.json"
     path.write_text(json.dumps(model))
     config["source_simulation"]["model_path"] = str(path)
     config["source_simulation"].pop("reward_gmm_model_path", None)
+    config["source_simulation"].pop("canonical_type_model_path", None)
+    config["source_simulation"].pop("coupon_effect_calibration", None)
     config["source_simulation"]["reward_gmm_return_only"] = False
     prepare = population_profiles.prepare_population
     template = [{"items": [{"product_id": "target", "quantity": 1}], "observed_count": 1}]
@@ -150,7 +153,9 @@ def test_population_checkout_buys_held_sku_before_an_unmatched_price_target(tmp_
     validate_raw_dataset(raw, result.metadata)
     assert len(raw["orders"]) > 0
     assert raw["orders"].checkout_source.eq("cart").all()
-    assert raw["orders"].gross_minor.eq(500).all() and raw["orders"].paid_minor.eq(500).all()
+    quantities = raw["order_items"].groupby("order_id").quantity.sum()
+    assert raw["orders"].gross_minor.eq(raw["orders"].order_id.map(quantities) * 500).all()
+    assert raw["orders"].paid_minor.eq(raw["orders"].gross_minor).all()
     assert raw["order_items"].product_id.eq("cheap").all()
     assert not raw["events"].event_type.eq("remove_from_cart").any()
     cutoff = pd.Timestamp(result.metadata["observation_end_at"])

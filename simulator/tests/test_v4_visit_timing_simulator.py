@@ -22,7 +22,7 @@ def test_joint_timing_keeps_visits_without_resampling_or_overlap(checkout_fixtur
         holder['choice_gap_seconds'] = [5.]
     path, bank = tmp_path/'actor.json', tmp_path/'timing.json'
     path.write_text(json.dumps(model))
-    bank.write_text(json.dumps({'source': model['source'], 'type': 'fixture'}))
+    bank.write_text(json.dumps({'source': model['source'], 'type': 'fixture', 'horizon_days': 30}))
     config['source_simulation'].update(model_path=str(path), visit_timing_model_path=str(bank), max_events_per_session=4)
     calls, contexts = [], []
     monkeypatch.setattr(latent, 'validate_model', lambda m: None)
@@ -59,7 +59,7 @@ def test_visit_timing_rejects_a_different_native_source(checkout_fixture, tmp_pa
     from simulate.v4.irl import fit_visit_timing as timing
     config, _ = copy.deepcopy(checkout_fixture)
     path = tmp_path/'wrong_timing.json'
-    path.write_text(json.dumps({'source': {'sample_modulus': -1}, 'type':'fixture'}))
+    path.write_text(json.dumps({'source': {'sample_modulus': -1}, 'type':'fixture', 'horizon_days':30}))
     config['source_simulation']['visit_timing_model_path'] = str(path)
     monkeypatch.setattr(timing, 'validate_model', lambda m: None)
     with pytest.raises(ValueError, match='exact native source sample'):
@@ -69,7 +69,7 @@ def test_visit_timing_rejects_a_different_native_source(checkout_fixture, tmp_pa
 def test_conditioned_first_observed_entry_preserves_first_start_and_ties_after_late_origin(checkout_fixture,tmp_path,monkeypatch):
     from simulate.v4.irl import fit_visit_timing as timing
     config,model=copy.deepcopy(checkout_fixture)
-    path=tmp_path/'entry_timing.json';path.write_text(json.dumps({'source':model['source'],'type':'fixture'}))
+    path=tmp_path/'entry_timing.json';path.write_text(json.dumps({'source':model['source'],'type':'fixture','horizon_days':30}))
     config['source_simulation'].update(visit_timing_model_path=str(path))
     monkeypatch.setattr(timing,'validate_model',lambda model:None)
     monkeypatch.setattr(timing,'sample_session_offsets',lambda *args:([18000.,18000.,18005.],'fixture'))

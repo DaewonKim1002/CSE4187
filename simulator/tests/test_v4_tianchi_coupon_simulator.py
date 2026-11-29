@@ -70,7 +70,7 @@ def test_calibrated_redemption_cannot_create_a_purchase(checkout_fixture, tmp_pa
     settings = config["source_simulation"]
     model = json.loads(Path(settings["model_path"]).read_text())
     clock_path = tmp_path / "timing.json"
-    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture"}))
+    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture", "horizon_days": 30}))
     settings.update(visit_timing_model_path=str(clock_path), coupon_effect_calibration={
         "contact_days": 14, "contact_visit_lift": .1, "induced_purchase_log_odds": 1.,
         "price_days": 12, "price_purchase_log_odds": 1., "redemption_odds_multiplier": 1.,
@@ -98,7 +98,7 @@ def test_price_odds_use_purchase_event_timestamp(checkout_fixture, tmp_path, mon
         profile["choice_gap_seconds"] = [gap]
     model_path.write_text(json.dumps(model))
     clock_path = tmp_path / "timing.json"
-    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture"}))
+    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture", "horizon_days": 30}))
     settings.update(visit_timing_model_path=str(clock_path), coupon_effect_calibration={
         "contact_days": 14, "contact_visit_lift": 0., "induced_purchase_log_odds": 0.,
         "price_days": 1, "price_purchase_log_odds": 40., "redemption_odds_multiplier": 0.,

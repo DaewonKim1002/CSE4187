@@ -34,6 +34,7 @@ from .raw_store import RAW_COLUMNS, discount_minor
 from .private_return import PrivateReturnState
 from .cart_expiry import cart_expiry_period, expire_cart
 from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY
+from . import population_response
 
 
 RUNTIME_LIFECYCLE_COLUMNS = ("customer_id", "as_of_at", "phase", "reason", "observed_session_number")
@@ -50,6 +51,20 @@ def _sigmoid(value):
     return 1 / (1 + math.exp(-max(-40., min(40., value))))
 
 
+def _population_coupon_response(env, sent_at):
+    from .coupon_response import sample_coupon_response
+    return sample_coupon_response(env.coupon_response_model, env.seed, env.uid, sent_at,
+        env.state["last_purchase"], odds_multiplier=env.coupon_effects["redemption_odds_multiplier"])
+
+
+def _population_coupon_offsets(env, at):
+    from .canonical_response import response_offsets
+    ages = [(at - row["sent_at"]).total_seconds() / 86400
+            for row in env._receipts if row["sent_at"] <= at]
+    offsets = response_offsets(env.state["canonical_type_response"], ages)
+    return {env.purchase_shift_name: offsets["purchase"], "return_logit_shift": offsets["return"]}
+
+
 class MainCampaignEnv:
     """A persistent source-profile customer with raw39 observations.
 
@@ -60,7 +75,8 @@ class MainCampaignEnv:
 
     ``response_sampler(env, sent_at)`` must return response_selected (bool) and
     response_ready_at (aware timestamp, or None when not selected). Without it,
-    sending a coupon is rejected. ``runtime_reward_offsets(env, decision_at)``
+    sending a coupon requires a configured canonical model or explicit sampler.
+    ``runtime_reward_offsets(env, decision_at)``
     returns purchase_reward_shift (reward GMM) or purchase_choice_logit_shift
     (choice GMM), plus return_logit_shift; default both zero.
     A pending action is fixed at its original decision time. Receipt readiness
@@ -177,9 +193,10 @@ class MainCampaignEnv:
             if pd.Timestamp(self.timing_model.get("cutoff_at")) != pd.Timestamp(contract["training_cutoff_at"]):
                 raise ValueError("visit-timing training cutoff differs from its actor")
         self.activity_days = self.return_model.get("horizon_days", 30)
-        if (self.activity_days != 30 or self.timing_model.get("horizon_days", 30) != 30
-                or self.latent.get("return_activity", {}).get("horizon_days", 30) != 30):
-            raise ValueError("Main requires the fitted native30d return/timing heads")
+        if (self.activity_days not in (28, 30) or self.timing_model.get("horizon_days", 30) != self.activity_days
+                or self.latent.get("return_activity", {}).get("horizon_days", 30) != self.activity_days):
+            raise ValueError("Main requires matching fitted four-week or legacy 30-day return/timing heads")
+        self.activity_period = "4w" if self.activity_days == 28 else "30d"
         if self.review_model is not None:
             review_events.validate_review_model(self.review_model)
         available = canonical_available_actions(self.latent["encoder"].get("available_actions"))
@@ -279,12 +296,30 @@ class MainCampaignEnv:
             raise ValueError("fixed IRL critic requires the old reward GMM to be return-only")
         if not self.choice_space and (self.gmm is not None and not self.return_only or runtime_reward_offsets is not None):
             self.solve_policy = reward_gmm.prepare_bellman(self.latent, shopping.unpack_matrices(self.latent))
+        self.canonical_type_model = self.coupon_response_model = self.coupon_effects = None
+        if self.settings.get("canonical_type_model_path"):
+            if self.population is None or not self.fixed_irl_critic or self.gmm is not None and not self.return_only:
+                raise ValueError("IRL canonical types require population profiles, the fixed IRL critic and return-only sampling when a GMM is configured")
+            if response_sampler is not None or runtime_reward_offsets is not None:
+                raise ValueError("configured canonical types cannot be combined with explicit coupon hooks")
+            from .coupon_response import validate_response_model
+            from .coupon_response import scale_redemption_probability
+            read("canonical_type_model_path")
+            self.canonical_type_model = population_response.load_response(
+                self.settings["canonical_type_model_path"], self.model, self.gmm)
+            self.coupon_response_model = read("coupon_response_model_path")
+            validate_response_model(self.coupon_response_model)
+            self.coupon_effects = self.settings.get("coupon_effect_calibration")
+            if not isinstance(self.coupon_effects, dict):
+                raise ValueError("canonical coupon accounting requires a redemption odds multiplier")
+            scale_redemption_probability(.5, self.coupon_effects.get("redemption_odds_multiplier"))
+            self.response_sampler, self.runtime_reward_offsets = _population_coupon_response, _population_coupon_offsets
         self._basket_banks = {}
         self.assumptions = [
-            "Source-specific catalog, prices, checkout and observational Main models; no cross-domain transport.",
+            "Baseline catalog, prices, checkout and IRL remain source-specific; coupon offsets use the declared scenario transport.",
             "Synthetic signup and warmup, not reconstruction of a source customer's missing past.",
             "Initial active-past28d and history eligibility uses only the predecision generated prefix.",
-            "Native30d gate uniform and complete potential-offset bank persist across weekly boundaries.",
+            f"Native{self.activity_period} gate uniform and complete potential-offset bank persist across weekly boundaries.",
             "Each customer's reward5 and lifetime session phase persist through warmup, inactivity and decisions.",
             "END is immediate; nonterminal choice is frozen before latency and later coupon arrivals.",
             "Coupon callbacks, if supplied, are explicit scenarios rather than identified causal effects.",
@@ -301,7 +336,7 @@ class MainCampaignEnv:
         # mutable, including active-row aliases, is copied together with one memo.
         for name in ("model", "latent", "return_model", "timing_model", "review_model", "return_state_model",
                      "gmm", "gmm_factors", "profiles", "profile", "history_bank", "_history_profiles", "product_rows", "products", "product_prices", "available_products",
-                     "population_catalog_index"):
+                     "population_catalog_index", "canonical_type_model", "coupon_response_model"):
             if name in self.__dict__:
                 asset = self.__dict__[name]
                 memo[id(asset)] = asset
@@ -424,7 +459,10 @@ class MainCampaignEnv:
             "coupon_validity_days": self.coupon_valid_days, "model_sha256": dict(self.model_shas),
             "warmup_days": self.warmup_days, "decision_days": self.horizon_days,
             "assumptions": list(self.assumptions), **weekly_metadata(),
-            "runtime_lifecycle_contract": "private generator NEW(first two STARTs)/HOME; natural END of purchase session PURCHASE_EXIT; failed cached30d gate CHURNING; elapsed last START+28d EXIT; actual START reentry with same persona/trait; not source labels or predictors",
+            "runtime_lifecycle_contract": f"private generator NEW(first two STARTs)/HOME; natural END of purchase session PURCHASE_EXIT; failed cached{self.activity_period} gate CHURNING; elapsed last START+28d EXIT; actual START reentry with same persona/trait; not source labels or predictors",
+            "activity_window_days": self.activity_days,
+            **({"activity_window_weeks": 4, "generation_window_days": 28,
+                "generation_time_spec": "native_4w_v1"} if self.activity_days == 28 else {}),
             "shopping_offset_units": "choice_logit_shift" if self.choice_space else "MDP_reward_shift",
             "choice_model": "fixed_irl_critic" if self.fixed_irl_critic else "choice_gmm" if self.choice_space else "reward",
             "profile_generation": "synthetic_population" if self.population is not None else "source_profiles",
@@ -439,6 +477,19 @@ class MainCampaignEnv:
             "first_event_at": None, "price_sum": 0, "price_count": 0, "observed_session_number": 0,
             "reference_price": self.model.get("reference_price_minor", self.profile["preferred_price_minor"]),
             "shopping_history": ShoppingHistory(self.origin), "checkout_remaining": {}}
+        if self.canonical_type_model is not None:
+            coefficients = self.theta.copy()
+            if self.fixed_irl_critic:
+                coefficients[:4] = self.latent["component_offsets"][self.component]
+            self.state["canonical_type_response"] = population_response.sample_response(
+                self.canonical_type_model, coefficients, self.profile["home_group"],
+                self._auxiliary_rng("canonical_type"))
+            self.state["canonical_type_response"].update(population_response.effect_response(
+                self.canonical_type_model, self.state["canonical_type_response"]["canonical_type"], self.component))
+            self.records["_metadata"]["canonical_response"] = {
+                "assignment": "one initial softmax(W theta + b) draw; fixed through the customer lifetime",
+                "latent_visibility": "private state only; not a public feature",
+                "effect_scope": "paper section 3.4 Eq4 receipt-age kernel, separate from coupon validity; new-world aggregate lift is not calibrated"}
         if self.return_state_model is not None:
             self.state["return_state"] = PrivateReturnState(self.return_state_model, self._auxiliary_rng("return_state"))
         self._receipts, self._reviews, self._prior_orders, self._review_queue = [], [], [], []
@@ -500,10 +551,11 @@ class MainCampaignEnv:
         lower = self._next_window
         self.now = lower
         starts = [r["started_at"] for r in self.records["sessions"]]
-        context = return_context(starts, self.records["events"], lower, purchase_item_units=self._purchase_units)
+        context = return_context(starts, self.records["events"], lower, purchase_item_units=self._purchase_units,
+                                 model=self.return_model)
         eta = self.state["return_state"].value_at(lower) if self.return_state_model is not None else 0.
         logit = _logit(return_probability(self.return_model, context)) + self.theta[4] + eta
-        prior = any(lower - pd.Timedelta(days=30) <= at < lower for at in starts)
+        prior = any(lower - pd.Timedelta(days=self.activity_days) <= at < lower for at in starts)
         entry = lower == self.origin
         timing_key = self.profile["home_group"] if self.population is not None else self.source_profile_id
         offsets, scope = sample_session_offsets(self.timing_model, timing_key, entry, prior, self.visit_rng)
@@ -514,7 +566,7 @@ class MainCampaignEnv:
             anchor = self.origin
         else:
             anchor = self.origin.normalize() if entry else lower
-        upper = lower + pd.Timedelta(days=30)
+        upper = lower + pd.Timedelta(days=self.activity_days)
         potential = sorted(anchor + pd.Timedelta(seconds=float(v)) for v in offsets)
         potential = [at for at in potential if max(lower, self.origin) <= at < upper]
         self._window = {"lower": lower, "upper": upper, "potential": potential, "index": 0,
@@ -527,7 +579,7 @@ class MainCampaignEnv:
         active = self._window["entry"] or self._window["draw"] < _sigmoid(
             self._window["logit"] + self._offsets(at)["return_logit_shift"])
         if not active and self._lifecycle_phase != "EXIT":
-            self._set_runtime_phase("CHURNING", at, "native30d_cached_gate_failed")
+            self._set_runtime_phase("CHURNING", at, f"native{self.activity_period}_cached_gate_failed")
         return active
 
     def _context(self, session):

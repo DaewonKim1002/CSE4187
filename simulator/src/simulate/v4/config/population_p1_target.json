@@ -1,0 +1,993 @@
+{
+  "schema_version": 1,
+  "type": "tianchi_matched_p1_canonical_target",
+  "persona": "P1",
+  "types": [
+    "ST",
+    "P",
+    "SD",
+    "LC"
+  ],
+  "purchase_probability_control": 0.056137012369172214,
+  "purchase_probability_receipt": 0.11512844909609896,
+  "return_probability_control": 0.3834443387250238,
+  "return_probability_receipt": 0.45290199809705045,
+  "return_outcome_weeks": 2,
+  "return_uncertainty": {
+    "pairs": 1051,
+    "treated_successes": 476,
+    "control_successes": 403,
+    "treated_rate": 0.45290199809705045,
+    "matched_control_rate": 0.3834443387250238,
+    "difference": 0.06945765937202664,
+    "treated_rate_ci95": [
+      0.42318387349700726,
+      0.4841513726679812
+    ],
+    "control_rate_ci95": [
+      0.35338920725883477,
+      0.4142248780822858
+    ],
+    "difference_ci95": [
+      0.026440037771482516,
+      0.11259574128088516
+    ],
+    "canonical_type_probabilities": {
+      "sure_thing": 0.17366270716756552,
+      "persuadable": 0.27923929092948496,
+      "sleeping_dog": 0.2097816315574583,
+      "lost_cause": 0.3373163703454912
+    },
+    "canonical_type_ci95": {
+      "sure_thing": [
+        0.15563034599127834,
+        0.1926242531130004
+      ],
+      "persuadable": [
+        0.2564041313390642,
+        0.3027002362600021
+      ],
+      "sleeping_dog": [
+        0.1897477184899598,
+        0.23063197276739633
+      ],
+      "lost_cause": [
+        0.3114743477998238,
+        0.36307534168173805
+      ]
+    },
+    "bootstrap": {
+      "seed": 42,
+      "replicates": 2000,
+      "unit": "matched-user graph connected component with replacement"
+    },
+    "canonical_assumption": "Independent Bernoulli potential outcomes (maximum entropy) for matched observed arm rates; not identified joint causal types."
+  },
+  "target_probabilities": [
+    0.006462967170951321,
+    0.10866548192514763,
+    0.04967404519822089,
+    0.8351975057056801
+  ],
+  "matched_pairs": 1051,
+  "max_abs_matched_smd": 0.012967262021062425,
+  "quality_gates": {
+    "matched_pairs_at_least100": true,
+    "matched_treated_fraction_at_least0.25": true,
+    "all_matched_smd_available_and_at_most0.1": true,
+    "both_arms_at_least10_recorded_2w_purchasers": true,
+    "at_least_two_connected_components": true
+  },
+  "usable_for_p1_scenario_target": true,
+  "evidence_scope": "Supported sparse browsing P1 with observed reference-compatible prior purchase history; partial observational transport, not all-P1 identity or causal effect.",
+  "transport": {
+    "method": "observed_supported_reference_purchase_history_compatibility",
+    "allowed_pre_purchase_any": [
+      0
+    ],
+    "supported_train_counts": {
+      "0": 1191,
+      "1": 0
+    },
+    "active_train_p1_counts": {
+      "0": 1818,
+      "1": 13
+    },
+    "active_train_p1_users": 1831,
+    "supported_train_p1_users": 1191,
+    "rule": "The prior-purchase flag must occur among actual frozen train P1 users passing the same RMS support; observed compatibility, not an assumed new persona.",
+    "scope": "Supported sparse browsing P1 only; no identified response for remaining P1."
+  },
+  "cross_domain_reference_smd": {
+    "before_matching": {
+      "purchase_share": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "log_total_events": {
+        "reference_mean": 0.7321876115955492,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          1.0986122886681098
+        ],
+        "treated": {
+          "mean": 0.820948834738871,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4926013608683561
+        },
+        "control": {
+          "mean": 0.8204170246922535,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4953948843369311
+        }
+      },
+      "log_active_days": {
+        "reference_mean": 0.7321876115955492,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          1.0986122886681098
+        ],
+        "treated": {
+          "mean": 0.820948834738871,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4926013608683561
+        },
+        "control": {
+          "mean": 0.8204170246922535,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4953948843369311
+        }
+      },
+      "log_events_per_day": {
+        "reference_mean": 0.6931471805599453,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453
+        ],
+        "treated": {
+          "mean": 0.6931471805599453,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.6931471805599453,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453
+          ],
+          "smd": 0.0
+        }
+      },
+      "purchase_day_share": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "log_median_gap_weeks": {
+        "reference_mean": 0.046993270009215944,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.35667494393873234
+        ],
+        "treated": {
+          "mean": 0.1805594816897329,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.13353139262452263,
+            1.0011263787514508
+          ],
+          "smd": 0.4699620860217566
+        },
+        "control": {
+          "mean": 0.18864810286578196,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.13353139262452263,
+            1.0498221244986774
+          ],
+          "smd": 0.48727130307991606
+        }
+      },
+      "first_day_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "last_day_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "explore_to_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "purchase_to_explore": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "explore_persistence": {
+        "reference_mean": 0.09151973131821999,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "treated": {
+          "mean": 0.26628895184135976,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.46811337072466136
+        },
+        "control": {
+          "mean": 0.2698599505707897,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.4764173142770578
+        }
+      },
+      "purchase_persistence": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "has_transition": {
+        "reference_mean": 0.09151973131821999,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "treated": {
+          "mean": 0.26628895184135976,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.46811337072466136
+        },
+        "control": {
+          "mean": 0.2698599505707897,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.4764173142770578
+        }
+      }
+    },
+    "after_matching": {
+      "purchase_share": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "log_total_events": {
+        "reference_mean": 0.7321876115955492,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          1.0986122886681098
+        ],
+        "treated": {
+          "mean": 0.8207642656704666,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4912844867892808
+        },
+        "control": {
+          "mean": 0.8181758044705609,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.47909126117323136
+        }
+      },
+      "log_active_days": {
+        "reference_mean": 0.7321876115955492,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          1.0986122886681098
+        ],
+        "treated": {
+          "mean": 0.8207642656704666,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.4912844867892808
+        },
+        "control": {
+          "mean": 0.8181758044705609,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            1.0986122886681098,
+            1.3862943611198906
+          ],
+          "smd": 0.47909126117323136
+        }
+      },
+      "log_events_per_day": {
+        "reference_mean": 0.6931471805599453,
+        "reference_quantiles_25_50_75_95": [
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453,
+          0.6931471805599453
+        ],
+        "treated": {
+          "mean": 0.6931471805599453,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.6931471805599453,
+          "quantiles_25_50_75_95": [
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453,
+            0.6931471805599453
+          ],
+          "smd": 0.0
+        }
+      },
+      "purchase_day_share": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "log_median_gap_weeks": {
+        "reference_mean": 0.046993270009215944,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.35667494393873234
+        ],
+        "treated": {
+          "mean": 0.17947206817705486,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.13353139262452263,
+            0.9985288301111271
+          ],
+          "smd": 0.46745224058030427
+        },
+        "control": {
+          "mean": 0.17640190291457158,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.13353139262452263,
+            0.9985288301111271
+          ],
+          "smd": 0.46128672754220384
+        }
+      },
+      "first_day_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "last_day_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "explore_to_purchase": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "purchase_to_explore": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "explore_persistence": {
+        "reference_mean": 0.09151973131821999,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "treated": {
+          "mean": 0.2654614652711703,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.46622021790233525
+        },
+        "control": {
+          "mean": 0.2597526165556613,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.4531320597641742
+        }
+      },
+      "purchase_persistence": {
+        "reference_mean": 0.0,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "treated": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        },
+        "control": {
+          "mean": 0.0,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "smd": 0.0
+        }
+      },
+      "has_transition": {
+        "reference_mean": 0.09151973131821999,
+        "reference_quantiles_25_50_75_95": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "treated": {
+          "mean": 0.2654614652711703,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.46622021790233525
+        },
+        "control": {
+          "mean": 0.2597526165556613,
+          "quantiles_25_50_75_95": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "smd": 0.4531320597641742
+        }
+      }
+    }
+  },
+  "matching": {
+    "supported_treated": 1059,
+    "supported_controls": 33988,
+    "pairs": 1051,
+    "effective_sample_size": 1051,
+    "matched_treated_fraction": 0.9924457034938622,
+    "smd_before": {
+      "purchase_share": 0.0,
+      "log_total_events": 0.002414094609922629,
+      "log_active_days": 0.002414094609922629,
+      "log_events_per_day": 0.0,
+      "purchase_day_share": 0.0,
+      "log_median_gap_weeks": -0.022367808705002188,
+      "first_day_purchase": 0.0,
+      "last_day_purchase": 0.0,
+      "explore_to_purchase": 0.0,
+      "purchase_to_explore": 0.0,
+      "explore_persistence": -0.008059844940534494,
+      "purchase_persistence": 0.0,
+      "has_transition": -0.008059844940534494,
+      "log_prior_receipts": 0.5699591285191645
+    },
+    "smd_after": {
+      "purchase_share": 0.0,
+      "log_total_events": 0.011686029677245266,
+      "log_active_days": 0.011686029677245266,
+      "log_events_per_day": 0.0,
+      "purchase_day_share": 0.0,
+      "log_median_gap_weeks": 0.00870104720426355,
+      "first_day_purchase": 0.0,
+      "last_day_purchase": 0.0,
+      "explore_to_purchase": 0.0,
+      "purchase_to_explore": 0.0,
+      "explore_persistence": 0.012967262021062425,
+      "purchase_persistence": 0.0,
+      "has_transition": 0.012967262021062425,
+      "log_prior_receipts": -0.0007865735011722365
+    },
+    "max_abs_matched_smd": 0.012967262021062425,
+    "covariates": [
+      "purchase_share",
+      "log_total_events",
+      "log_active_days",
+      "log_events_per_day",
+      "purchase_day_share",
+      "log_median_gap_weeks",
+      "first_day_purchase",
+      "last_day_purchase",
+      "explore_to_purchase",
+      "purchase_to_explore",
+      "explore_persistence",
+      "purchase_persistence",
+      "has_transition",
+      "log_prior_receipts"
+    ],
+    "rule": "Separate propensity fit and no-replacement pairing within every fixed calendar anchor; users may repeat across anchors.",
+    "user_graph": {
+      "components": 988,
+      "unique_users": 2039,
+      "pairs": 1051,
+      "max_component_pairs": 4,
+      "max_component_users": 5,
+      "pair_weighted_component_ess": 922.8078529657477
+    }
+  },
+  "outcome": {
+    "anchor_ats": [
+      "2016-05-01T00:00:00+00:00",
+      "2016-05-08T00:00:00+00:00",
+      "2016-05-15T00:00:00+00:00",
+      "2016-05-22T00:00:00+00:00"
+    ],
+    "weeks": 2,
+    "anchor_day_excluded": true,
+    "unit": "user-week with connected-component bootstrap"
+  },
+  "uncertainty": {
+    "pairs": 1051,
+    "treated_successes": 121,
+    "control_successes": 59,
+    "treated_rate": 0.11512844909609896,
+    "matched_control_rate": 0.056137012369172214,
+    "difference": 0.05899143672692674,
+    "treated_rate_ci95": [
+      0.0960989533777355,
+      0.13417102458926655
+    ],
+    "control_rate_ci95": [
+      0.04226502468770809,
+      0.07062457465080856
+    ],
+    "difference_ci95": [
+      0.036326274499796765,
+      0.0846968238691049
+    ],
+    "canonical_type_probabilities": {
+      "sure_thing": 0.006462967170951321,
+      "persuadable": 0.10866548192514763,
+      "sleeping_dog": 0.04967404519822089,
+      "lost_cause": 0.8351975057056801
+    },
+    "canonical_type_ci95": {
+      "sure_thing": [
+        0.004671772871229308,
+        0.008577456935541695
+      ],
+      "persuadable": [
+        0.09092410975805065,
+        0.12698476536733516
+      ],
+      "sleeping_dog": [
+        0.03721569976757691,
+        0.062459264743712564
+      ],
+      "lost_cause": [
+        0.8129866855438864,
+        0.8568765738872726
+      ]
+    },
+    "bootstrap": {
+      "seed": 42,
+      "replicates": 2000,
+      "unit": "matched-user graph connected component with replacement"
+    },
+    "canonical_assumption": "Independent Bernoulli potential outcomes (maximum entropy) for matched observed arm rates; not identified joint causal types."
+  },
+  "provenance": {
+    "cosmetics_assignments_sha256": "b0e54576be92402f21c627119224d818b3bb886240c6846433eb44d95063366c",
+    "cosmetics_source_sha256": "51d7e6a038981cb175690b1204742f2e3be7bd69c4e5e0909a2701fa63137502",
+    "tianchi_source_sha256": "9f0ac5e978db842a45d1ee1836ff609bf83c9b500429993ee6731b2622c3be0e",
+    "analysis_source_sha256": "d9a0051f16ef955439c6bff7b5f91fc6bccbfb19d6c76061a2c26316ea3528c9"
+  }
+}

@@ -1,3 +1,8 @@
+### Time units
+
+- Use weeks by default throughout the simulator and analysis; the activity/return window is four weeks (28 days).
+- Preserve historical model/data contracts explicitly; refit or version changed horizons instead of relabeling 30-day parameters.
+
 ### Data Preprocessing & EDA
 **Goal** 
 1) Using Electronics & Cosmetics, we extract different type of Persona using clustering.

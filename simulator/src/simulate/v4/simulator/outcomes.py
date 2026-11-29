@@ -7,13 +7,58 @@ import numbers
 
 import numpy as np
 import pandas as pd
+from scipy.special import expit, logit
 
 GENERATION_WINDOW_DAYS = 30
+NATIVE_TIME_SPEC = "native_4w_v1"
+
+
+def generation_window_days(metadata):
+    """Keep unmarked ledgers on their original 30-day generation contract."""
+    spec = metadata.get("generation_time_spec")
+    days = metadata.get("generation_window_days", GENERATION_WINDOW_DAYS)
+    if (isinstance(days, bool) or not isinstance(days, numbers.Integral) or days not in (28, 30)
+            or spec not in (None, NATIVE_TIME_SPEC)):
+        raise ValueError("unsupported generation window contract")
+    if spec == NATIVE_TIME_SPEC:
+        weeks = metadata.get("activity_window_weeks")
+        if days != 28 or isinstance(weeks, bool) or not isinstance(weeks, numbers.Integral) or weeks != 4:
+            raise ValueError("native four-week generation requires 28 days and activity_window_weeks=4")
+        if metadata.get("activity_window_days", days) != days:
+            raise ValueError("native activity and generation windows must agree")
+    elif days != GENERATION_WINDOW_DAYS:
+        raise ValueError("28-day generation requires the native_4w_v1 contract")
+    return int(days)
+
+
+def outcome_contract(metadata):
+    """Resolve native outcomes and shorter views without relabeling legacy clocks."""
+    generation_days = generation_window_days(metadata)
+    eligibility_days = experiment_window_days(metadata, "eligibility_window_days")
+    generated = f"future_no_session_{generation_days}d_active{eligibility_days}d"
+    definition = metadata.get("definition_id", generated)
+    horizons = {generated: generation_days}
+    if generation_days == 30:
+        horizons[f"future_no_session_28d_active{eligibility_days}d"] = 28
+    else:
+        horizons.update({f"future_no_session_{days}d_active{eligibility_days}d": days
+                         for days in range(1, generation_days)})
+    if not isinstance(definition, str) or definition not in horizons:
+        raise ValueError("unsupported outcome definition")
+    days = horizons[definition]
+    for field, expected in (("outcome_window_days", days), ("generation_window_days", generation_days)):
+        value = metadata.get(field, expected if days == generation_days else None)
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value != expected:
+            raise ValueError(f"{field} must match {expected}")
+    if days != generation_days and (metadata.get("generation_definition_id") != generated
+            or not isinstance(metadata.get("parent_dataset_id"), str) or not metadata["parent_dataset_id"].strip()):
+        raise ValueError("shorter outcomes require the original generation definition and parent dataset")
+    return definition, days, generation_days
 
 
 def experiment_window_days(metadata, key):
-    """Resolve a declared experiment window or the original 30-day default."""
-    value = metadata.get(key, GENERATION_WINDOW_DAYS)
+    """Resolve a declared experiment window under its explicit generation clock."""
+    value = metadata.get(key, generation_window_days(metadata))
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value not in (28, 30):
         raise ValueError(f"{key} must be 28 or 30")
     return int(value)
@@ -26,25 +71,55 @@ def _utc(value):
     return result
 
 
-def _first_session_share(profile, group, outcome_days):
-    """P(min(positive idle gap, 30d*U) < outcome_days), conditional on activity."""
+def _first_session_share(profile, group, outcome_days, generation_days=GENERATION_WINDOW_DAYS):
+    """P(min(positive idle gap, generation_days*U) < outcome_days), given activity."""
     gaps = profile.get("idle_gap_seconds") or group.get("idle_gap_seconds") or [1.0]
     positive = [float(value) for value in gaps if not isinstance(value, bool) and math.isfinite(float(value)) and float(value) > 0]
     positive = positive or [1.0]
     tail = sum(value >= outcome_days * 86400 for value in positive) / len(positive)
-    return 1 - (GENERATION_WINDOW_DAYS - outcome_days) / GENERATION_WINDOW_DAYS * tail
+    return 1 - (generation_days - outcome_days) / generation_days * tail
+
+
+def paper_return_probability(baseline, return_offset, strength, visit_timing_model, timing_key, outcome_days):
+    """Integrate one t0 receipt over joint START templates sharing a gate uniform."""
+    from ..irl.fit_visit_timing import _bank, first_session_share
+    from .canonical_response import response_offsets
+
+    horizon = visit_timing_model.get("horizon_days")
+    if (isinstance(horizon, bool) or not isinstance(horizon, numbers.Integral) or horizon not in (28, 30)
+            or isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Integral)
+            or not 1 <= outcome_days <= horizon):
+        raise ValueError("paper return outcome_days must be inside the fitted visit horizon")
+    if (any(isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)
+            or not math.isfinite(value) for value in (baseline, return_offset, strength))
+            or not 0 <= baseline <= 1 or strength < 0):
+        raise ValueError("paper return requires a baseline probability, finite offset and nonnegative strength")
+    share = first_session_share(visit_timing_model, str(timing_key), True, int(outcome_days))
+    probability = float(baseline * share)
+    if baseline in (0., 1.) or return_offset == 0 or strength == 0:
+        return probability
+    response = {"return_offset": return_offset, "purchase_offset": 0., "strength": strength}
+    bank, _ = _bank(visit_timing_model, str(timing_key), False, True)
+    probability = 0.
+    for offsets, frequency in zip(bank["offsets_seconds"], bank["frequencies"]):
+        eligible = [offset for offset in offsets if offset < outcome_days * 86400]
+        if not eligible:
+            continue
+        # Single-receipt decay is monotone: P's largest gate is first, SD's is last.
+        age = (eligible[0] if return_offset > 0 else eligible[-1]) / 86400
+        shift = response_offsets(response, [age])["return"]
+        probability += frequency * float(expit(logit(baseline) + shift))
+    probability /= bank["observed_windows"]
+    return min(1., max(0., probability))
 
 
 def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, visit_timing_model=None, *,
                       eligibility_days=None):
-    """Return new labels/diagnostics; share unchanged raw tables and assignments.
-
-    This is an analysis view of the existing 30-day generation law, not a new
-    fitted hazard, intervention or price model. Revenue30 and mature CLV targets
-    retain their original definitions.
-    """
-    if isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Integral) or not 1 <= outcome_days <= GENERATION_WINDOW_DAYS:
-        raise ValueError("outcome_days must be an integer from 1 through 30")
+    """Re-query the declared generation horizon without changing its fitted law."""
+    generation_days = generation_window_days(metadata)
+    native = metadata.get("generation_time_spec") == NATIVE_TIME_SPEC
+    if isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Integral) or not 1 <= outcome_days <= generation_days:
+        raise ValueError(f"outcome_days must be an integer from 1 through {generation_days}")
     eligibility_days = experiment_window_days(
         metadata if eligibility_days is None else {"eligibility_window_days": eligibility_days},
         "eligibility_window_days",
@@ -52,12 +127,18 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
     definition = f"future_no_session_{int(outcome_days)}d_active{eligibility_days}d"
     if "labels" not in tables or "treatments" not in tables:
         raise ValueError("Outcome redefinition requires original labels and factual assignments")
+    paper_kernel = (metadata.get("canonical_type_assignment") or {}).get("effect_kernel") == "paper_equation4"
+    if paper_kernel and (visit_timing_model is None or "diagnostics" not in tables):
+        raise ValueError("paper return probabilities require the fitted visit clock and private diagnostics")
     if visit_timing_model is not None:
         from simulate.v4.irl.fit_visit_timing import first_session_share, validate_model
         validate_model(visit_timing_model)
+        if visit_timing_model.get("horizon_days") != generation_days:
+            raise ValueError("visit timing horizon differs from the declared generation window")
     labels = tables["labels"].copy()
-    if not {"customer_id", "as_of_at", "future_revenue_30d"} <= set(labels):
-        raise ValueError("Original canonical labels must retain explicit future_revenue_30d")
+    generation_revenue = f"future_revenue_{generation_days}d"
+    if not {"customer_id", "as_of_at", generation_revenue} <= set(labels):
+        raise ValueError(f"Original canonical labels must retain explicit {generation_revenue}")
     labels["as_of_at"] = _utc(labels.as_of_at)
     if labels.duplicated(["customer_id", "as_of_at"]).any():
         raise ValueError("Duplicate customer/snapshot labels")
@@ -102,21 +183,26 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
         completion_exclusions(metadata, tables["sessions"].session_id)
         suffix = "-completion-" + completion_digest(metadata["session_completion"])
     generation_definition = metadata.get("generation_definition_id", metadata.get("definition_id"))
+    native_base = native and outcome_days == generation_days
     new_metadata.update({
-        "dataset_id": f"{parent.removesuffix(suffix)}-{int(outcome_days)}d{suffix}", "parent_dataset_id": parent,
+        "dataset_id": (f"{parent.removesuffix(suffix)}{suffix}" if native_base
+                       else f"{parent.removesuffix(suffix)}-{int(outcome_days)}d{suffix}"),
         "generation_definition_id": generation_definition,
         "generation_policy_id": metadata.get("generation_policy_id", metadata.get("policy_id")),
         "generation_target_churn_rate": metadata.get("generation_target_churn_rate", metadata.get("target_churn_rate")),
-        "generation_window_days": GENERATION_WINDOW_DAYS,
+        "generation_window_days": generation_days,
         "outcome_window_days": int(outcome_days), "eligibility_window_days": eligibility_days,
         "definition_id": definition,
         "outcome_revenue_column": revenue_column,
-        "analysis_view": "immutable 30d generation queried under a shorter observation window",
+        "analysis_view": ("native four-week generation reconciled with observed records" if native_base else
+                          f"immutable {generation_days}d generation queried under a shorter observation window"),
         "analysis_target_recalibrated": False,
         "observed_churn_rate": float(labels.churn.mean()) if labels.churn.notna().any() else None,
         "generation_observed_churn_rate": metadata.get("generation_observed_churn_rate", metadata.get("observed_churn_rate")),
         "generation_expected_control_churn_rate": metadata.get("generation_expected_control_churn_rate", metadata.get("expected_control_churn_rate")),
     })
+    if not native_base or "parent_dataset_id" in metadata:
+        new_metadata["parent_dataset_id"] = parent
     for field in ("expected_control_churn_rate", "expected_treatment_churn_rate", "expected_churn_rate"):
         new_metadata[f"generation_{field}"] = metadata.get(f"generation_{field}", metadata.get(field))
         new_metadata[field] = None
@@ -129,13 +215,19 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
 
     if "diagnostics" in tables:
         diagnostics = tables["diagnostics"].copy()
-        contact_days = (metadata.get("coupon_effect_calibration") or {}).get("contact_days")
+        baseline_column = f"no_coupon_return_probability_{generation_days}d"
+        if paper_kernel and not {baseline_column, f"coupon_return_probability_{generation_days}d",
+                                 "canonical_coupon_return_offset", "canonical_coupon_strength"} <= set(diagnostics):
+            raise ValueError("paper return diagnostics require the baseline, signed return offset and strength")
+        contact_days = None if paper_kernel else (metadata.get("coupon_effect_calibration") or {}).get("contact_days")
         if contact_days is not None and visit_timing_model is None:
             raise ValueError("calibrated return probabilities require the fitted visit clock")
         profiles = {str(profile["profile_id"]): profile for profile in (shopping_model or {}).get("profiles", [])}
         groups = (shopping_model or {}).get("home_groups", {})
         timing_key = ("home_persona" if (visit_timing_model or {}).get("profile_key_scope") == "synthetic_home_group"
                       else "source_profile_id")
+        if paper_kernel and timing_key not in diagnostics:
+            raise ValueError("paper return diagnostics require the fitted visit timing key")
         shares, short_contact_fractions, fallbacks = [], [], 0
         for row in diagnostics.itertuples():
             if visit_timing_model is not None:
@@ -151,17 +243,22 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
             group = groups.get(group_name, {})
             if not profile.get("idle_gap_seconds") and not group.get("idle_gap_seconds"):
                 fallbacks += 1
-            shares.append(_first_session_share(profile, group, int(outcome_days)))
+            shares.append(_first_session_share(profile, group, int(outcome_days), generation_days))
         diagnostics[f"first_session_within_{int(outcome_days)}d_share"] = shares
         for prefix in ("no_coupon", "coupon"):
-            original = f"{prefix}_return_probability_30d"
+            original = f"{prefix}_return_probability_{generation_days}d"
             if original in diagnostics:
                 probability = pd.to_numeric(diagnostics[original], errors="raise").astype(float)
                 if probability.isna().any() or not probability.between(0, 1).all():
                     raise ValueError("Original analytic return probabilities must be in [0,1]")
                 marginal = probability * np.asarray(shares)
-                if prefix == "coupon" and contact_days is not None:
-                    baseline = diagnostics["no_coupon_return_probability_30d"]
+                if prefix == "coupon" and paper_kernel:
+                    marginal = [paper_return_probability(
+                        getattr(row, baseline_column), row.canonical_coupon_return_offset,
+                        row.canonical_coupon_strength, visit_timing_model, getattr(row, timing_key), int(outcome_days))
+                        for row in diagnostics.itertuples()]
+                elif prefix == "coupon" and contact_days is not None:
+                    baseline = diagnostics[baseline_column]
                     fraction = np.asarray(short_contact_fractions) if outcome_days < contact_days else 1.
                     marginal = (baseline * np.asarray(shares) + (probability - baseline) * fraction).clip(0., 1.)
                 diagnostics[f"{prefix}_return_probability_{int(outcome_days)}d"] = marginal
@@ -178,23 +275,32 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
             new_metadata["expected_treatment_churn_rate"] = float(1 - treated.mean())
             new_metadata["expected_churn_rate"] = float(np.mean(1 - factual))
         new_metadata["analytic_outcome_view"] = ({
-            "formula": ("p(days)=p30*P(first_synthetic_session_offset<days | home_group,active_previous30=True)"
-                        if timing_key == "home_persona" else "p(days)=p30*P(first_native_session_offset<days | source_profile,active_previous30=True)"),
-            "generation_window_days": GENERATION_WINDOW_DAYS, "outcome_window_days": int(outcome_days),
-            "timing_source": ("the same synthetic home-group/active30 schedules as the runtime sampler"
-                              if timing_key == "home_persona" else "exact same profile/active30 source-frequency-weighted regular bank as runtime sampler"),
+            "formula": (f"p(days)=p{generation_days}*P(first_synthetic_session_offset<days | home_group,active_previous{generation_days}=True)"
+                        if timing_key == "home_persona" else f"p(days)=p{generation_days}*P(first_native_session_offset<days | source_profile,active_previous{generation_days}=True)"),
+            "generation_window_days": generation_days, "outcome_window_days": int(outcome_days),
+            "timing_source": (f"the same synthetic home-group/active{generation_days} schedules as the runtime sampler"
+                              if timing_key == "home_persona" else f"exact same profile/active{generation_days} source-frequency-weighted regular bank as runtime sampler"),
             "timing_model_type": visit_timing_model['type'],
-            "interpretation": "native conditional first-offset CDF of the actual30d timing law; not newly learned28d hazard coefficients",
+            "interpretation": f"conditional first-offset CDF of the fitted {generation_days}d timing law; the analysis view does not refit coefficients",
         } if visit_timing_model is not None else {
-            "formula": "p(days)=p30*[1-(30-days)/30*P(positive_idle_gap>=days)]",
-            "generation_window_days": GENERATION_WINDOW_DAYS, "outcome_window_days": int(outcome_days),
+            "formula": f"p(days)=p{generation_days}*[1-({generation_days}-days)/{generation_days}*P(positive_idle_gap>=days)]",
+            "generation_window_days": generation_days, "outcome_window_days": int(outcome_days),
             "gap_source": "profile idle gaps, else home-group gaps, else explicit one-second fallback",
             "one_second_fallback_customers": fallbacks,
-            "interpretation": "analytic query of original 30d activity law; not newly learned 28d coefficients",
+            "interpretation": f"analytic query of original {generation_days}d activity law; the analysis view does not refit coefficients",
         })
         if contact_days is not None:
             new_metadata["analytic_outcome_view"]["formula"] = (
-                "p0(days)=p0(30)*F(days); p1(days)=p0(days)+(p1(30)-p0(30))*F(min(days,contact_days))/F(contact_days)"
+                f"p0(days)=p0({generation_days})*F(days); p1(days)=p0(days)+(p1({generation_days})-p0({generation_days}))*F(min(days,contact_days))/F(contact_days)"
+            )
+        if paper_kernel:
+            new_metadata["analytic_outcome_view"]["formula"] = (
+                f"p0(h)=p0({generation_days})*F(h); p1(h)=sum_templates weight * "
+                f"max_{{offset<h}} sigmoid(logit(p0({generation_days}))+paper_return_offset(offset)); no candidate means zero"
+            )
+            new_metadata["analytic_outcome_view"]["effect_kernel"] = "paper_equation4"
+            new_metadata["analytic_outcome_view"]["interpretation"] = (
+                "one t0 receipt; exact joint timing-template marginal with the same cached uniform at each candidate START"
             )
     if "_metadata" in tables:
         result["_metadata"] = new_metadata

@@ -175,6 +175,14 @@ class EcommerceSimulator:
             raise ValueError("incompatible or empty shopping profiles artifact")
         causal_block = model.get("causal_shopping")
         latent_block = model.get("latent_shopping")
+        return_model_path = self.settings.get("return_model_path")
+        return_model_bytes = Path(return_model_path).read_bytes() if return_model_path else None
+        return_model = json.loads(return_model_bytes) if return_model_bytes else None
+        activity_days = return_model.get("horizon_days", 30) if return_model else 30
+        if type(activity_days) is not int or activity_days not in (28, 30):
+            raise ValueError("activity model requires a fitted 28-day or historical 30-day window")
+        native_four_week = activity_days == 28
+        activity_window = pd.Timedelta(days=activity_days)
         if population is not None and (not latent_block or not latent_block.get("return_activity")
                                       or not self.settings.get("visit_timing_model_path")):
             raise ValueError("population synthesis requires the joint latent policy and population visit calibration")
@@ -246,14 +254,14 @@ class EcommerceSimulator:
         coupon_expires_at = t0 + pd.Timedelta(days=coupon_validity_days)
         experiment_policy = f"coupon_once_highest_unit_{coupon_validity_days}d"
         coupon_policy = f"one_coupon_10pct_highest_unit_{coupon_validity_days}d"
-        generation_definition = f"future_no_session_30d_active{eligibility_days}d"
+        generation_definition = f"future_no_session_{activity_days}d_active{eligibility_days}d"
         if months is not None and months >= 24:
             # Explicit legacy containers retain their raw calendar history;
             # their CLV label below still ends at exactly52weeks.
             end = max(end, t0 + pd.DateOffset(months=12))
-        outcome_end = t0 + pd.Timedelta(days=30)
+        outcome_end = t0 + activity_window
         if outcome_end >= end:
-            raise ValueError("simulation must observe the full 30-day outcome")
+            raise ValueError(f"simulation must observe the full {activity_days}-day outcome")
         product_input = self._frame(products)
         if population is not None:
             from . import population_profiles, population_timing
@@ -319,19 +327,16 @@ class EcommerceSimulator:
             prior_path = Path(__file__).parents[1] / "irl" / "fit_donor_prior.py"
             runtime_hashes["fit_donor_prior"] = hashlib.sha256(prior_path.read_bytes()).hexdigest()
         logits = _logit(np.array([profile["visit_probability_30d"] for profile in profiles]))
-        return_model_path = self.settings.get("return_model_path")
-        return_model = None
-        return_model_bytes = None
         latent_return_offset = None
         if return_model_path:
             from simulate.v4.irl.fit_return import return_context, return_probability
-            return_model_bytes = Path(return_model_path).read_bytes()
-            return_model = json.loads(return_model_bytes)
         if latent_block is not None and latent_block.get("return_activity") is not None:
             from simulate.v4.irl.fit_joint_latent_shopping import return_logit_offset, validate_model
             if return_model_bytes is None:
                 raise ValueError("joint latent activity requires its fitted base return model")
             validate_model(model, return_model_sha256=hashlib.sha256(return_model_bytes).hexdigest())
+            if latent_block['return_activity']['horizon_days'] != activity_days:
+                raise ValueError("joint latent and base return activity horizons differ")
             latent_return_offset = return_logit_offset
             path = Path(__file__).parents[1] / "irl" / "fit_joint_latent_shopping.py"
             runtime_hashes["fit_joint_latent_shopping"] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -446,6 +451,8 @@ class EcommerceSimulator:
                     raise ValueError("population shopping and visit timing must share the same source sample")
                 visit_timing_model = population_timing.materialize_visit_timing(visit_timing_model, model["source"])
             validate_model(visit_timing_model)
+            if visit_timing_model['horizon_days'] != activity_days:
+                raise ValueError("visit timing and return model activity horizons differ")
             if any(visit_timing_model["source"].get(k) != model["source"].get(k) for k in ("files", "sample_modulus")):
                 raise ValueError("visit timing must use the shopping model's exact native source sample")
             path = Path(__file__).parents[1] / "irl" / "fit_visit_timing.py"
@@ -497,18 +504,35 @@ class EcommerceSimulator:
                 high = coefficient
         response_weights = weights
         coupon_effects = settings.get("coupon_effect_calibration")
+        canonical_path = settings.get("canonical_type_model_path")
         if coupon_effects is not None:
             from . import coupon_calibration
             from simulate.v4.irl.fit_visit_timing import first_session_share
 
             if purchase_response is None or visit_timing_model is None:
                 raise ValueError("coupon effect calibration requires coupon redemption and visit timing models")
-            coupon_calibration.validate_effect_calibration(coupon_effects, coupon_validity_days)
+            if canonical_path:
+                odds = coupon_effects.get("redemption_odds_multiplier")
+                if type(odds) not in (int, float) or not math.isfinite(odds) or odds < 0:
+                    raise ValueError("canonical redemption odds must be finite and nonnegative")
+            else:
+                coupon_calibration.validate_effect_calibration(coupon_effects, coupon_validity_days)
             runtime_hashes["coupon_calibration"] = hashlib.sha256(Path(coupon_calibration.__file__).read_bytes()).hexdigest()
-            contact_until = t0 + pd.Timedelta(days=coupon_effects["contact_days"])
-            price_until = t0 + pd.Timedelta(days=coupon_effects["price_days"])
-            induced_purchase_weight = math.exp(np.clip(coupon_effects["induced_purchase_log_odds"], -40, 40))
-            price_purchase_weight = math.exp(np.clip(coupon_effects["price_purchase_log_odds"], -40, 40))
+            if not canonical_path:
+                contact_until = t0 + pd.Timedelta(days=coupon_effects["contact_days"])
+                price_until = t0 + pd.Timedelta(days=coupon_effects["price_days"])
+                induced_purchase_weight = math.exp(np.clip(coupon_effects["induced_purchase_log_odds"], -40, 40))
+                price_purchase_weight = math.exp(np.clip(coupon_effects["price_purchase_log_odds"], -40, 40))
+        canonical_model = None
+        if canonical_path:
+            from . import population_response
+            from .canonical_response import response_offsets
+            from .outcomes import paper_return_probability
+            if population is None or not gmm_return_only or coupon_effects is None:
+                raise ValueError("IRL canonical types require population profiles, conditional-return GMM and coupon effects")
+            canonical_model = population_response.load_response(canonical_path, model, gaussian_block)
+            runtime_hashes["population_response"] = hashlib.sha256(Path(population_response.__file__).read_bytes()).hexdigest()
+            runtime_hashes["canonical_response"] = hashlib.sha256(Path(__file__).with_name("canonical_response.py").read_bytes()).hexdigest()
         coupon_use = float(coupon_model["groups"]["baseline"]["coupon_use_probability"]) if coupon_model else 0.0
         send_cost = int(settings.get("coupon_send_cost_minor", 100))
         if send_cost < 0:
@@ -658,7 +682,7 @@ class EcommerceSimulator:
                 item_units[item["order_id"]] += int(item["quantity"])
             quantities = {order["purchase_event_id"]: item_units[order["order_id"]] for order in local["orders"]}
             context = return_context([session["started_at"] for session in local["sessions"]], local["events"], as_of,
-                                     purchase_item_units=quantities if checkout_episodes else None)
+                                     purchase_item_units=quantities if checkout_episodes else None, model=return_model)
             value = float(_logit(return_probability(return_model, context)))
             if gmm_return_only:
                 value += state["conditional_return_offset"]
@@ -673,6 +697,11 @@ class EcommerceSimulator:
         def auxiliary_rng(uid, kind):
             key = json.dumps(["source-event-stream-v1", seed, uid, kind]).encode()
             return np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
+
+        def canonical_offsets(state, at):
+            sent = state.get("coupon_sent_at")
+            ages = [(at - sent).total_seconds() / 86400] if sent is not None and sent <= at else []
+            return response_offsets(state["canonical_type_response"], ages)
 
         def flush_reviews(uid, state, local, until):
             if "review" not in event_models:
@@ -717,7 +746,7 @@ class EcommerceSimulator:
 
         def user_segment(uid, profile, signed, lower, upper, probability, state, local, treatment=False,
                          baseline_probability=None, history_starts=None):
-            """Thirty-day activity with observed conditional session timing and choice."""
+            """Fitted activity-window probability, conditional timing and shopping choice."""
             flush_reviews(uid, state, local, lower)
             if history_starts is not None and (upper > t0 or treatment or baseline_probability is not None):
                 raise ValueError("conditioned source history clocks are strictly pre-intervention only")
@@ -739,7 +768,7 @@ class EcommerceSimulator:
                 count, when = len(scheduled), scheduled[0]
             elif visit_timing_model is not None:
                 entry = lower <= signed < upper
-                prior_active = any(lower - pd.Timedelta(days=30) <= row["started_at"] < lower for row in local["sessions"])
+                prior_active = any(lower - activity_window <= row["started_at"] < lower for row in local["sessions"])
                 timing_key = profile["home_group"] if population is not None else profile["profile_id"]
                 offsets, scope = sample_session_offsets(visit_timing_model, timing_key, entry, prior_active, rng)
                 timing_scopes[scope] += 1
@@ -753,8 +782,7 @@ class EcommerceSimulator:
                 scheduled = [anchor + pd.Timedelta(seconds=value) for value in offsets]
                 scheduled = [at for at in scheduled if max(lower, signed) <= at < upper]
                 count = len(scheduled)
-                # The contact changes the activity gate only for a potential first visit during the trial horizon.
-                if not count or (baseline_probability is not None and
+                if not count or (canonical_model is None and baseline_probability is not None and
                                  not (active if scheduled[0] < contact_until else baseline_active)):
                     expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
                     flush_reviews(uid, state, local, upper)
@@ -775,6 +803,12 @@ class EcommerceSimulator:
                 session_upper = upper
                 if scheduled is not None:
                     when = scheduled[session_index]
+                    if canonical_model is not None and baseline_probability is not None:
+                        shift = canonical_offsets(state, when)["return"]
+                        visit_probability = (baseline_probability if shift == 0 else
+                                             float(_sigmoid(_logit(baseline_probability) + shift)))
+                        if activity_draw >= visit_probability:
+                            continue
                     if session_index + 1 < count:
                         session_upper = scheduled[session_index + 1]
                     if state["last_end"] is not None and when < state["last_end"]:
@@ -883,19 +917,24 @@ class EcommerceSimulator:
                         break
                     gap_key = "choice_gap_seconds" if checkout_episodes else "event_gap_seconds"
                     next_time, gap_rng_state = None, None
-                    if (coupon_effects is not None and treatment and t0 <= when < coupon_expires_at
+                    paper_effect = canonical_model is not None and treatment and t0 <= when < t0 + pd.Timedelta(weeks=5)
+                    legacy_effect = (canonical_model is None and coupon_effects is not None and treatment and t0 <= when < coupon_expires_at
                             and (when < price_until or (induced_visit and when < contact_until))
-                            and (state["last_purchase"] is None or state["last_purchase"] < t0)):
+                            and (state["last_purchase"] is None or state["last_purchase"] < t0))
+                    if paper_effect or legacy_effect:
                         # Keep the seeded action draw before the gap while gating the odds at the emitted time.
                         action_draw = rng.random()
                         gap_rng_state = rng.bit_generator.state if decision and probabilities.get("end", 0.) else None
                         gap = float(sample(profile, gap_key, [0.0])) if decision else 0.0
                         next_time = when + pd.Timedelta(seconds=gap)
                         purchase_index = actions.index("purchase")
-                        if induced_visit and next_time < contact_until:
-                            p[purchase_index] *= induced_purchase_weight
-                        if next_time < price_until:
-                            p[purchase_index] *= price_purchase_weight
+                        if paper_effect:
+                            p[purchase_index] *= math.exp(np.clip(canonical_offsets(state, next_time)["purchase"], -40, 40))
+                        else:
+                            if induced_visit and next_time < contact_until:
+                                p[purchase_index] *= induced_purchase_weight
+                            if next_time < price_until:
+                                p[purchase_index] *= price_purchase_weight
                         cdf = (p / p.sum()).cumsum()
                         cdf /= cdf[-1]
                         action = actions[cdf.searchsorted(action_draw, side="right")]
@@ -1089,6 +1128,13 @@ class EcommerceSimulator:
                                                                         matrices=gaussian_matrices)
                 state.update(latent_reward_component=component, latent_assignment_scope=scope,
                              shopping_history=ShoppingHistory(start))
+            if canonical_model is not None:
+                coefficients = [*latent_block["component_offsets"][component], state["conditional_return_offset"]]
+                state["canonical_type_response"] = population_response.sample_response(
+                    canonical_model, coefficients, profile["home_group"],
+                    auxiliary_rng(f"{uid}:{candidates}", "canonical_type"))
+                state["canonical_type_response"].update(population_response.effect_response(
+                    canonical_model, state["canonical_type_response"]["canonical_type"], component))
             state.update(review_rng=auxiliary_rng(uid, "review"),
                          reviews=[], prior_orders=[], review_queue=[], review_diagnostics=[])
             if return_state_model is not None:
@@ -1102,8 +1148,8 @@ class EcommerceSimulator:
                 window = t0
                 windows = []
                 while window > signed:
-                    windows.append((max(window - pd.Timedelta(days=30), signed), window))
-                    window -= pd.Timedelta(days=30)
+                    windows.append((max(window - activity_window, signed), window))
+                    window -= activity_window
                 for lower, upper in reversed(windows):
                     probability = float(_sigmoid(source_return_logit(local, index, lower, state) + history_shift))
                     user_segment(uid, profile, signed, lower, upper, probability, state, local)
@@ -1126,7 +1172,7 @@ class EcommerceSimulator:
             for _, _, _, _, state, _ in donors:
                 state["return_eta_at_snapshot"] = state["return_dynamics"].value_at(t0)
         outcome_shift = _calibration(snapshot_logits, target) if target is not None else 0.
-        if coupon_effects is not None:
+        if coupon_effects is not None and canonical_model is None:
             contact_keys = [profile["home_group"] if population is not None else profile["profile_id"]
                             for _, _, profile, _, _, _ in donors]
             contact_shares = {key: first_session_share(visit_timing_model, key, True, coupon_effects["contact_days"])
@@ -1153,8 +1199,12 @@ class EcommerceSimulator:
                 record.update(treatment=int(treatment), coupon_id=f"{uid}:C1" if treatment else None)
                 state["coupon_response"] = record
                 coupon_response_rows.append(record)
-            response = int(rng.choice(3, p=response_weights))
-            shift = float(support[response])
+            if canonical_model is None:
+                response = int(rng.choice(3, p=response_weights))
+                shift = float(support[response])
+            else:
+                shift = response_offsets(state["canonical_type_response"], [0.])["return"]
+                state["coupon_sent_at"] = t0 if treatment else None
             coupon_id = f"{uid}:C1" if treatment else None
             if treatment:
                 frames["coupons"].append({"coupon_id": coupon_id, "customer_id": uid, "sent_at": t0,
@@ -1167,11 +1217,13 @@ class EcommerceSimulator:
                 "intervention_spec": f"one 10% coupon at t0 on the highest-unit-price purchased unit, valid {coupon_validity_days}d, no later sending"})
             window = t0
             while window < end:
-                upper = min(window + pd.Timedelta(days=30), end)
+                upper = min(window + activity_window, end)
                 baseline_logit = snapshot_logit if window == t0 else source_return_logit(local, index, window, state)
-                probability = float(_sigmoid(baseline_logit + outcome_shift + (shift if treatment and window == t0 else 0)))
+                current_shift = (canonical_offsets(state, window)["return"] if canonical_model is not None else
+                                 shift if treatment and window == t0 else 0.)
+                probability = float(_sigmoid(baseline_logit + outcome_shift + current_shift))
                 baseline_probability = (float(_sigmoid(baseline_logit + outcome_shift))
-                                        if coupon_effects is not None and treatment and window == t0 else None)
+                                        if coupon_effects is not None and treatment and (canonical_model is not None or window == t0) else None)
                 user_segment(uid, profile, signed, window, upper, probability, state, local, bool(treatment),
                              baseline_probability=baseline_probability)
                 window = upper
@@ -1180,18 +1232,39 @@ class EcommerceSimulator:
             for key in local:
                 frames[key].extend(local[key])
             review_diagnostic_rows.extend(state["review_diagnostics"])
-            response_type = response if coupon_effects is None else (0 if shift > 0 else 2 if shift < 0 else 1)
+            if canonical_model is not None:
+                response_type = state["canonical_type_response"]["canonical_type"]
+            else:
+                response_index = response if coupon_effects is None else (0 if shift > 0 else 2 if shift < 0 else 1)
+                response_type = ("P" if response_index == 0 else "SD" if response_index == 2 else
+                                 "ST" if snapshot_logit > np.median(snapshot_logits) else "LC")
             baseline_return = float(_sigmoid(snapshot_logit + outcome_shift))
             coupon_return = float(_sigmoid(snapshot_logit + outcome_shift + shift))
-            if coupon_effects is not None:
+            if canonical_model is not None:
+                key = profile["home_group"]
+                private = state["canonical_type_response"]
+                coupon_return = paper_return_probability(baseline_return, private["return_offset"], private["strength"],
+                                                         visit_timing_model, key, activity_days)
+            elif coupon_effects is not None:
                 key = profile["home_group"] if population is not None else profile["profile_id"]
                 coupon_return = baseline_return + (coupon_return - baseline_return) * contact_shares[key]
             diagnostic_rows.append({"customer_id": uid, "source_profile_id": profile["profile_id"],
                 "home_persona": profile["home_group"],
-                "response_type": ("P" if response_type == 0 else "SD" if response_type == 2 else "ST" if snapshot_logit > np.median(snapshot_logits) else "LC"),
-                "no_coupon_return_probability_30d": baseline_return,
-                "coupon_return_probability_30d": coupon_return,
+                "response_type": response_type,
+                f"no_coupon_return_probability_{activity_days}d": baseline_return,
+                f"coupon_return_probability_{activity_days}d": coupon_return,
                 "intervention_logit_shift": shift})
+            if canonical_model is not None:
+                private = state["canonical_type_response"]
+                diagnostic_rows[-1].update(canonical_coupon_return_offset=private["return_offset"],
+                                          canonical_coupon_purchase_offset=private["purchase_offset"],
+                                          canonical_coupon_strength=private["strength"])
+                diagnostic_rows[-1].update(
+                    {f"canonical_probability_{kind}": value for kind, value in
+                     zip(("ST", "P", "SD", "LC"), private["canonical_probabilities"])})
+                diagnostic_rows[-1].update(
+                    {f"canonical_irl_{name}": value for name, value in
+                     zip(("view", "cart", "remove", "purchase", "return_logit"), private["latent_coefficients"])})
             if return_state_model is not None:
                 dynamics = state["return_dynamics"]
                 diagnostic_rows[-1].update(return_eta_at_observation_end=float(dynamics.value_at(end)),
@@ -1237,7 +1310,7 @@ class EcommerceSimulator:
         order_details = tables["orders"].join(purchase_lookup, on="purchase_event_id")
         future_sessions = tables["sessions"].loc[(tables["sessions"].started_at >= t0) & (tables["sessions"].started_at < outcome_end)]
         active = set(future_sessions.customer_id)
-        revenue30 = order_details.loc[(order_details.event_at >= t0) & (order_details.event_at < outcome_end)].groupby("customer_id").paid_minor.sum()
+        window_revenue = order_details.loc[(order_details.event_at >= t0) & (order_details.event_at < outcome_end)].groupby("customer_id").paid_minor.sum()
         clv_end = t0 + pd.Timedelta(days=WEEKLY_TIME_SPEC["clv_label_days"])
         revenue12 = order_details.loc[(order_details.event_at >= t0) & (order_details.event_at < clv_end)].groupby("customer_id").paid_minor.sum()
         labels = []
@@ -1245,8 +1318,8 @@ class EcommerceSimulator:
             uid = row["customer_id"]
             labels.append({"customer_id": uid, "as_of_at": t0, "snapshot_at": t0, "snapshot_id": f"{uid}:{t0.isoformat()}",
                 "outcome_end_at": outcome_end, "observation_end_at": end, "churn": int(uid not in active), "retained": int(uid in active),
-                "future_retained": int(uid in active), "future_revenue_30d": int(revenue30.get(uid, 0)),
-                "future_revenue": int(revenue30.get(uid, 0)),
+                "future_retained": int(uid in active), f"future_revenue_{activity_days}d": int(window_revenue.get(uid, 0)),
+                "future_revenue": int(window_revenue.get(uid, 0)),
                 "future_revenue_12m": int(revenue12.get(uid, 0)) if end >= clv_end and not row["treatment"] else None,
                 "clv_outcome_end_at": clv_end, "definition_id": generation_definition,
                 "policy_id": coupon_policy if row["treatment"] else "no_new_coupon",
@@ -1270,6 +1343,8 @@ class EcommerceSimulator:
             unit_tag += "-joint-timing"
         if population is not None:
             unit_tag += "-population"
+        if canonical_model is not None:
+            unit_tag += "-irl-canonical"
         if checkout_spending is not None:
             unit_tag += "-persistent-spending"
         if gmm_return_only:
@@ -1281,13 +1356,17 @@ class EcommerceSimulator:
         elif continuous_shopping:
             unit_tag += "-gaussian"
         version = 14 if checkout_spending is not None else 13 if choice_gmm_path else 12 if gmm_path and continuous_shopping else 11 if continuous_shopping else 10 if latent_return_offset is not None else 9 if latent_block is not None else 8 if causal_policy is not None else 7 if "review" in event_models else 6 if donor_prior is not None or checkout_kernel is not None or retention_mode == "source" else 5
+        if native_four_week:
+            version = 15
         metadata = {"schema_version": 7, "raw_schema_version": 5 if "review" in event_models else 4,
             "dataset_id": f"cosmetics-source-v{version}-six-event-{unit_tag}-{mode}-{'104w' if weekly else str(months)+'m'}-seed{seed}",
             "seed": seed, "months": months, "clv_label_days": WEEKLY_TIME_SPEC["clv_label_days"],
             "currency": model["currency"], "amount_unit": model["minor_unit"],
             "distribution": ("source_conditioned_with_explicit_retention_calibration" if target is not None
                              else "source_conditioned_without_retention_intercept_shift"),
-            "retention_mode": retention_mode, "source_reference_activity_probability_30d": source_reference_activity,
+            "retention_mode": retention_mode, f"source_reference_activity_probability_{activity_days}d": source_reference_activity,
+            **({"generation_time_spec": "native_4w_v1", "generation_window_days": 28,
+                "activity_window_weeks": 4} if native_four_week else {}),
             "signup_clock": "supplied" if supplied is not None else signup_mode,
             "configured_target_churn_rate": self.config["churn"].get("target_rate"),
             "start_at": start.isoformat(), "end_at": end.isoformat(),
@@ -1349,8 +1428,9 @@ class EcommerceSimulator:
             "latent_return_activity": (latent_block["return_activity"] if latent_return_offset is not None else None),
             "visit_timing": ({"model_path": str(visit_timing_path), "model_sha256": hashlib.sha256(visit_timing_bytes).hexdigest(),
                 "type": visit_timing_model["type"], "scope_counts_all_attempts": dict(timing_scopes),
-                "clock": ("synthetic 30d schedules generated from population histograms; partial windows clipped without resampling"
-                          if population is not None else "native joint 30d start offsets; entry first-observed-day UTC anchor; regular windows KST midnight; partial windows clipped without resampling"),
+                "horizon_days": activity_days,
+                "clock": (f"synthetic {activity_days}d schedules generated from population histograms; partial windows clipped without resampling"
+                          if population is not None else f"native joint {activity_days}d start offsets; entry first-observed-day UTC anchor; regular windows KST midnight; partial windows clipped without resampling"),
                 "collision": "ties retained; later scheduled start right-censors earlier shopping choices; no time compression"}
                 if visit_timing_model is not None else None),
             "shopping_session_termination": {"mode": termination_mode,
@@ -1437,7 +1517,9 @@ class EcommerceSimulator:
                  if population is not None else
                  "active windows use source joint count/time templates; five-month patterns extrapolate to longer runs"
                  if visit_timing_model is not None else "active-window timing is bounded observed idle gaps; five-month patterns extrapolate to longer runs"),
-                ("experimental contact and price contrasts are transferred scenarios; direct effects end at the respective study horizons"
+                ("paper section3.4 Eq4 coupon memory changes purchase and return logits, with zero direct offset from35d; magnitudes are transported scenario initializers"
+                 if canonical_model is not None else
+                 "experimental contact and price contrasts are transferred scenarios; direct effects end at the respective study horizons"
                  if coupon_effects is not None else "email-to-coupon, 14d-to-30d and individual response decomposition are scenarios"),
                 "send cost is declared policy cost, not a measured source cost"],
             "table_rows": {name: len(frame) for name, frame in tables.items()}}
@@ -1459,6 +1541,26 @@ class EcommerceSimulator:
                 probability_scope="Tianchi purchase-history odds and delay shape, scaled to trial redemption among buyers",
                 response_type_scope="visit shifts remain a latent scenario; no identified purchase effect types",
             )
+        if canonical_model is not None:
+            metadata["canonical_type_assignment"] = {
+                "model_path": str(canonical_path),
+                "model_sha256": hashlib.sha256(Path(canonical_path).read_bytes()).hexdigest(),
+                "rule": "softmax of one L2-fitted linear transform of private IRL coefficients; one categorical draw before history generation",
+                "covariates": ["view", "cart", "remove", "purchase", "return_logit"],
+                "types": ["ST", "P", "SD", "LC"],
+                "effect_kernel": "paper_equation4",
+                "paper_sha256": canonical_model["coupon_effects"]["paper_sha256"],
+                "zero_effect_at_weeks": 5,
+                "visibility": "private state and diagnostics only",
+                "causal_effect_identified": False}
+            metadata["coupon_effect_calibration"]["aggregate_effects_recalibrated"] = False
+            metadata["coupon_effect_calibration"].pop("visit_logit_shifts")
+            metadata["coupon_effect_calibration"]["direction_rule"] = "P positive, SD negative, ST/LC zero; all past receipt memories decay via paper Eq4 independently of discount use/expiry"
+            metadata["coupon_memory"] = canonical_model["coupon_effects"]
+            metadata["coupon_purchase_response"].update(
+                mechanism="initial fixed IRL canonical type signs the purchase-choice odds; redemption remains a separate draw on actual purchases",
+                response_type_scope="initial four-type latent scenario, not a visit-sign label or an identified individual counterfactual")
+            metadata["marketing_effect_source"] = "paper section3.4 equations3-4; Tianchi matched proportions and IRL covariates, with paper-model strength initializer4"
         if purchase_response is not None:
             metadata["coupon_takeup_source"] = (
                 "Tianchi timing and recency odds scaled to a trial redemption share among purchasers"
@@ -1515,6 +1617,8 @@ class EcommerceSimulator:
             identity["return_state_model_sha256"] = metadata["private_return_state"]["model_sha256"]
         if history_bank is not None:
             identity["source_history_schedule_sha256"] = metadata["source_history_conditioning"]["sha256"]
+        if canonical_model is not None:
+            identity["canonical_type_model_sha256"] = metadata["canonical_type_assignment"]["model_sha256"]
         identity["n_customers"] = n_customers
         identity["coupon_assignment"] = assignment_metadata
         identity["time_spec"] = metadata.get("time_spec")
