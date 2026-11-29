@@ -19,6 +19,45 @@ TYPES=("sure_thing","persuadable","sleeping_dog","lost_cause")
 TYPE="frozen_canonical48_coupon_response_adapter"
 BACKENDS=("retail_choice_logit","tianchi_daily")
 STATE_KEY="canonical_coupon_response"
+CALIBRATION_RUNTIME_FILES=tuple('simulator/'+name+'.py' for name in (
+    'main_campaign','tianchi_campaign','canonical_campaign','canonical_response','canonical_actor_mapping',
+    'private_return','online_features','population_profiles','population_timing','coupon_response','raw_store',
+    'item_choice','review_events','cart_expiry','source_history'))+tuple('irl/'+name+'.py' for name in (
+    'tianchi_daily','fit_latent_shopping','fit_causal_shopping','shopping_history','fit_return','fit_joint_latent_shopping',
+    'fit_visit_timing','return_state','source_phases','feature_reward','source_contract',
+    'reward_gmm','choice_gmm','conditional_return'))+(
+    'configuration.py','time_spec.py','features.py','behavior_features.py','weekly_features.py','session_observations.py')
+
+
+def calibration_world(config,*,assets_root=None):
+    """Bind calibration to behavior settings, asset bytes and the executing runtime."""
+    settings=deepcopy(config['source_simulation'])
+    root=Path(assets_root or Path.cwd())
+    def asset_sha(value):
+        path=Path(value).expanduser()
+        return file_sha(path if path.is_absolute() else root/path)
+    # The calibrated output cannot bind its own bytes or publication directory.
+    settings.pop('canonical_response_model_path',None)
+    for key,value in settings.items():
+        if key.endswith('_path') and value:settings[key]={'sha256':asset_sha(value)}
+        elif key=='daily_actor_model_paths':
+            settings[key]={name:{'sha256':asset_sha(path)} for name,path in value.items()}
+    relevant={'simulation':config.get('simulation',{}),'source_simulation':settings}
+    digest=hashlib.sha256(json.dumps(relevant,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    source=Path(__file__).resolve().parents[1]
+    return {'schema_version':1,'config_sha256':digest,
+            'runtime_sha256':{name:file_sha(source/name) for name in CALIBRATION_RUNTIME_FILES}}
+
+
+def recorded_calibration_world(protocol_path,result,current):
+    """Only accept world evidence recorded before the calibration run started."""
+    path=Path(protocol_path)
+    protocol=json.loads(path.read_text()) if path.is_file() else {}
+    world=protocol.get('calibration_world')
+    if (world is None or world!=current or result.get('calibration_world')!=world
+            or result.get('protocol_sha256')!=file_sha(path)):
+        raise ValueError('fresh-world coupon calibration requires matching pre-run world evidence')
+    return world
 
 
 def response_offsets(response, receipt_ages_days, strength=1.):
@@ -209,6 +248,8 @@ class CanonicalResponseAdapter:
             raise ValueError('canonical coupon utility units differ from the native environment')
         if daily and env.model_shas.get('initial_entry_model_path')!=self._model['entry_model_sha256']:
             raise ValueError('canonical daily bank requires the exact new entry priors')
+        return (self._model['new_world_calibrated'] is True and self._model.get('calibration_world') is not None
+                and self._model['calibration_world']==getattr(env,'calibration_world',None))
 
     def initialize(self,env):
         self.bind(env)

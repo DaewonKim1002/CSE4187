@@ -21,9 +21,9 @@ def fixture():
     features = pd.DataFrame({"dataset_id": "engineering-fixture", "customer_id": [f"u{x}" for x in range(8)],
         "as_of_at": at, "snapshot_id": [f"u{x}:t0" for x in range(8)], "reference_week": at,
         "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01", "raw_database_sha256": "a"*64,
-        "observed_tenure_days": [30, 100, 200, 300, 400, 500, 600, 700],
+        "observed_tenure_weeks": np.array([30, 100, 200, 300, 400, 500, 600, 700]) / 7,
         "canonical_type": "must-not-be-used", "future_revenue_12m": 999999})
-    identity = features.drop(columns=["observed_tenure_days", "canonical_type", "future_revenue_12m"]).copy()
+    identity = features.drop(columns=["observed_tenure_weeks", "canonical_type", "future_revenue_12m"]).copy()
     identity["reference_week"] = "2025-01-06"
     identity["input_cutoff_at"] = at
 
@@ -37,7 +37,7 @@ def fixture():
         "uplift": batch("uplift", {"p0": [.1,.1,.2,.8,.2,.7,.6,.7], "p1": [.4,.5,.5,.81,.21,.71,.2,.5]}),
         "clv": batch("clv", {"predicted_clv_12m": [200,500,50,400,600,40,700,60]}),
         "gross_4w": batch("gross_4w", {"predicted_gross_4w_if_purchase": 1000.})}
-    config = DecisionConfig(60,10,"SOURCE_UNSPECIFIED","0.01",100,.5,.05,91,
+    config = DecisionConfig(60,10,"SOURCE_UNSPECIFIED","0.01",100,.5,.05,13,
                             ("newly_observed","high_value_persuadable","low_value_persuadable","high_value_sure_thing"),.5,20)
     return features, predictions, config, batch
 
@@ -59,7 +59,7 @@ def test_exact10_columns_six_business_rules_costs_and_budget_what_if(fixture):
     assert output.what_if.expected_cost.le(output.what_if.total_budget).all()
     assert output.customers.loc[[6,7],"send"].eq(0).all()
     assert output.segment_summary.customers.sum() == 8 and output.segment_summary.share.sum() == pytest.approx(1.)
-    assert not {"canonical_type","future_revenue_12m","observed_tenure_days"} & set(output.customers)
+    assert not {"canonical_type","future_revenue_12m","observed_tenure_weeks"} & set(output.customers)
 
 
 def test_missing4w_gross_does_not_use52w_clv_as_money(fixture):
@@ -118,7 +118,7 @@ def test_prediction_contract_rejects_leakage_and_semantic_mismatch(fixture,fault
 
 def test_missing_tenure_is_not_invented_new_or_mature_status(fixture):
     features,predictions,config,_=fixture
-    output=build_decisions(features.drop(columns="observed_tenure_days"),predictions,config)
+    output=build_decisions(features.drop(columns="observed_tenure_weeks"),predictions,config)
     assert output.customers.segment.isna().all() and output.customers.send.eq(0).all()
     assert output.metadata["unavailable_segment_customers"]==8
 

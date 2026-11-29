@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from simulate.v4 import storage
-from simulate.v4.features import EXPANDED_FEATURES
+from simulate.v4.weekly_features import WEEKLY_FEATURES
 from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_calendar, weekly_metadata
 
 
@@ -15,12 +15,12 @@ def test_open_session_clv_export_masks_future_duration_in_matching_timezone(tmp_
     weeks = pd.date_range(t0 - pd.Timedelta(days=91), t0, freq="7D", inclusive="left")
     panel = pd.DataFrame([{"customer_id": "u", "as_of_at": t0, "snapshot_id": "u:t0",
         "reference_week": week, "dataset_id": "fixture", "currency": "source", "amount_unit": ".01",
-        "sessions": 1, "purchases": 0, "net_revenue_minor": 0, "views": 1, "session_seconds": 60.}
+        "sessions": 1, "purchases": 0, "net_revenue_minor": 0, "views": 1, "session_weeks": 60. / 604800}
         for week in weeks])
     feature_row = dict.fromkeys(storage.FEATURE_KEYS, "fixture")
     feature_row.update(customer_id="u", as_of_at=t0, reference_week=t0,
                        expanded_feature_set_version=WEEKLY_FEATURE_VERSION)
-    feature_row.update(dict.fromkeys(EXPANDED_FEATURES, 1.))
+    feature_row.update(dict.fromkeys(WEEKLY_FEATURES, 1.))
     features = pd.DataFrame([feature_row])
     tables = {"_metadata": metadata, "labels": pd.DataFrame([{"customer_id": "u", "as_of_at": t0,
         "snapshot_id": "u:t0", "future_revenue_12m": 7., "clv_outcome_end_at": end, "observation_end_at": end}]),
@@ -36,8 +36,8 @@ def test_open_session_clv_export_masks_future_duration_in_matching_timezone(tmp_
     exported = pd.read_parquet(output / "clv_weekly_inputs.parquet")
     assert len(exported) == 13
     assert exported.reference_week.tolist() == weeks.tolist()
-    np.testing.assert_array_equal(exported.session_seconds.iloc[:-1], np.full(12, 60.))
-    assert pd.isna(exported.session_seconds.iloc[-1])
+    np.testing.assert_array_equal(exported.session_weeks.iloc[:-1], np.full(12, 60. / 604800))
+    assert pd.isna(exported.session_weeks.iloc[-1])
     pd.testing.assert_frame_equal(pd.read_parquet(output / "feature_store.parquet"), features)
 
 

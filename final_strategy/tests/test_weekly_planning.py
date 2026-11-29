@@ -24,7 +24,7 @@ from final_strategy.weekly_prediction_adapter import adapt_weekly_predictions
 
 DECLARATIONS = dict(version="fixture", threshold_source="synthetic", common=".2", risk_high=".1", risk_low=".3",
                     high_value=".2", standard_value=".4", h4_r=dict(a=0, b=".1", c=".3", d=".4"))
-REPORT = ReportingConfig(100, .5, .01, 7, .5)
+REPORT = ReportingConfig(100, .5, .01, 1, .5)
 
 
 @pytest.fixture
@@ -95,7 +95,7 @@ def test_canonical_decisions_and_economics(weekly, algorithm, monkeypatch):
     if algorithm == "hybrid":
         assert not summary["accepted_for_planning"] and "hybrid" in summary["allocation_metadata"]
     assert not audit.dispatch_authorized.any()
-    other = build_strategy_decisions(weekly, **(args | {"reporting":replace(REPORT,new_history_days=0, high_value_threshold=200)}))
+    other = build_strategy_decisions(weekly, **(args | {"reporting":replace(REPORT,new_history_weeks=0, high_value_threshold=200)}))
     assert not audit.business_segment.equals(other.decision_audit.set_index("customer_id").business_segment)
     assert other.budget_summary["decision_fingerprint"] == summary["decision_fingerprint"]
 

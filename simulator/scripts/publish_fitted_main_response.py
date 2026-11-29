@@ -5,17 +5,18 @@ import pandas as pd
 from simulate.v4.configuration import load_config
 from simulate.v4.irl.source_contract import file_sha
 from simulate.v4.simulator.canonical_campaign import make_campaign_env
-from simulate.v4.simulator.canonical_response import validate_adapter
+from simulate.v4.simulator.canonical_response import validate_adapter,calibration_world,recorded_calibration_world
 
 
 def publish(config_path,results,output,*,amendments=()):
     config=load_config(config_path);source=Path(config['source_simulation']['canonical_response_model_path'])
     model=json.loads(source.read_text());original=copy.deepcopy(model);results,output=Path(results),Path(output)
     if output.exists():raise FileExistsError(output)
-    reports={};strengths={};bindings={};changes={}
+    reports={};strengths={};bindings={};changes={};world=calibration_world(config)
     allowed={'main_campaign.py','population_profiles.py','canonical_campaign.py','calibrate_main_response_role.py'}
     for role,spec in sorted(model['personas'].items()):
         path=results/f'{role}_fit/result.json';fit=json.loads(path.read_text())
+        recorded_calibration_world(path.with_name('protocol.json'),fit,world)
         target=spec['purchase_14d_receipt']-spec['purchase_14d_control']
         selected=min(fit['trials'],key=lambda r:(abs(r['difference']-target),r['strength']))
         if selected!=fit['selected'] or abs(selected['difference']-target)>.02 or fit['zero_strength_exact'] is not True:
@@ -32,10 +33,11 @@ def publish(config_path,results,output,*,amendments=()):
                 changes[name]={'recorded_sha256':before,'current_sha256':after}
         strengths[role]=selected['strength'];reports[role]={'target_purchase14_gain':target,'selected':selected,
             'trials':fit['trials'],'zero_strength_exact':True,'validation_used_for_selection':False,'return7_used_for_selection':False}
-        for p in (path,results/f'{role}_fit/zero.parquet',results/f'{role}_fit/calibration.parquet'):bindings[str(p.resolve())]=file_sha(p)
+        for p in (path,path.with_name('protocol.json'),results/f'{role}_fit/zero.parquet',results/f'{role}_fit/calibration.parquet'):bindings[str(p.resolve())]=file_sha(p)
     amendment_binding={str(Path(p).resolve()):file_sha(p) for p in amendments}
     if changes and not amendment_binding:raise ValueError('actual code SHA differences require a bound exact-path amendment')
-    model.update(strength_by_persona=strengths,new_world_calibrated=True,strength_status='fresh_world_coefficients_selected_on_calibration_only')
+    model.update(strength_by_persona=strengths,new_world_calibrated=True,calibration_world=world,
+        strength_status='fresh_world_coefficients_selected_on_calibration_only')
     model['fresh_world_calibration']={'reports':reports,'all_purchase_calibration_errors_le_0_02':True,
         'all_zero20_pairs_exact':True,'coefficient_selection_complete':True,'validation_used_for_selection':False,
         'validation_evidence_policy':'independent512-pair reports are immutable sidecars bound to this already frozen model SHA; they never change model bytes or coefficients',

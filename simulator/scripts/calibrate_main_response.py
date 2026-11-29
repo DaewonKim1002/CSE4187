@@ -11,7 +11,7 @@ from threadpoolctl import threadpool_limits
 from simulate.v4.configuration import load_config
 from simulate.v4.irl.source_contract import file_sha
 from simulate.v4.simulator.canonical_campaign import make_campaign_env
-from simulate.v4.simulator.canonical_response import response_offsets
+from simulate.v4.simulator.canonical_response import response_offsets,calibration_world,CALIBRATION_RUNTIME_FILES
 from simulate.v4.simulator.coupon_response import sample_coupon_response
 from simulate.v4.simulator.tianchi_campaign import TianchiDailyCampaignEnv
 
@@ -160,12 +160,7 @@ def lock_inputs(config,extra=()):
         if key.endswith('_path') and value:paths.append(Path(value))
         if key=='daily_actor_model_paths':paths.extend(Path(p) for p in value.values())
     source=Path(__file__).resolve().parents[1]/'src/simulate/v4'
-    names=['simulator/'+x for x in ('main_campaign','tianchi_campaign','canonical_campaign','canonical_response','canonical_actor_mapping',
-        'private_return','online_features','population_profiles','population_timing','coupon_response','raw_store','item_choice','review_events')]
-    names+=['irl/'+x for x in ('tianchi_daily','fit_latent_shopping','shopping_history','fit_return','fit_joint_latent_shopping',
-        'reward_gmm','choice_gmm','conditional_return')]+['time_spec','features']
-    if config['source_simulation'].get('source_history_schedule_path'):names.append('simulator/source_history')
-    paths.extend(source/(name+'.py') for name in names)
+    paths.extend(source/name for name in CALIBRATION_RUNTIME_FILES)
     paths.append(Path(__file__))
     canonical=config['source_simulation'].get('canonical_response_model_path')
     if canonical:
@@ -185,7 +180,8 @@ def calibrate(args):
     active=Path(__file__).resolve().parents[1]
     helper=active/'../../v6-paper/simulator/scripts/calibrate_v6_paper_response.py'
     select_trial,next_strength=legacy_search(helper)
-    locks=lock_inputs(config,[args.config,helper]);write(output/'protocol.json',{'input_sha256':locks,
+    locks=lock_inputs(config,[args.config,helper]);world=calibration_world(config)
+    write(output/'protocol.json',{'input_sha256':locks,'calibration_world':world,
         'domain':args.domain,'calibration_users_per_persona':args.calibration_users,'validation_users_per_persona':args.validation_users,
         'calibration_seed':args.calibration_seed,'validation_seed':args.validation_seed,'maximum_iterations':8,
         'strength_bounds':[.01,128.],'gain_tolerance':.02,'selection':'original finite-MC bracket helper, minimum absolute14day purchase gain error',
@@ -233,10 +229,13 @@ def calibrate(args):
         reports[role]['validation']=summary
         write(output/f'{role}_result.json',reports[role])
     verify(locks)
+    if calibration_world(config)!=world:raise RuntimeError('frozen calibration world changed')
     completed=all(abs(row['selected']['error'])<=.02 for row in reports.values())
     model['strength_by_persona']=selected;model['new_world_calibrated']=completed
+    model['calibration_world']=world
     model['strength_status']='fresh_world_purchase_gain_calibrated' if completed else 'fresh_world_purchase_gain_calibration_incomplete'
-    model['fresh_world_calibration']={'reports':reports,'input_sha256':locks,'seconds':time.monotonic()-began,
+    model['fresh_world_calibration']={'reports':reports,'input_sha256':locks,'calibration_world':world,
+        'protocol_sha256':file_sha(output/'protocol.json'),'seconds':time.monotonic()-began,
         'validation_used_for_selection':False,'return7_used_for_selection':False,'source_model_sha256':file_sha(source)}
     for key in ('canonical_assignment','personas','original_matrix_json_base64','original_matrix_float64_sha256'):
         assert model[key]==original[key]

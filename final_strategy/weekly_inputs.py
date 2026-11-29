@@ -79,7 +79,7 @@ def join_weekly_predictions(features, predictions):
     """Require exact cohort coverage and endpoints; preserve unavailable values as missing."""
     base = keys(features).reset_index(drop=True)
     require(set(predictions) <= {"churn", "uplift", "clv", "gross_4w"}, "Unknown prediction role")
-    out = base[KEYS + [name for name in (*PROVENANCE, "observed_tenure_days") if name in base]].copy()
+    out = base[KEYS + [name for name in (*PROVENANCE, "observed_tenure_weeks") if name in base]].copy()
     provenance = {}
     for role in ("churn", "uplift", "clv", "gross_4w"):
         batch = predictions.get(role)

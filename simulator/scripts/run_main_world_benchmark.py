@@ -26,7 +26,7 @@ from threadpoolctl import threadpool_limits
 
 from models.agents import AGENTS
 from simulate.v4.configuration import load_config
-from simulate.v4.features import EXPANDED_FEATURES
+from simulate.v4.weekly_features import WEEKLY_FEATURES
 from simulate.v4.time_spec import weekly_metadata
 from scripts.main_world_benchmark_utils import (episode_seed,fit_calibration,gradient_counts,
     train_policy,evaluate_shared_policies,summarize,sha256,write_json,protocol_digest,score_parameters)
@@ -140,7 +140,7 @@ def train_job(job):
             raise ValueError('training omitted a scheduled customer or transition')
         if validate_freeze(job['frozen_manifest'],job['configs'])!=checked:raise ValueError('world changed during learning')
         summary={'stage':'trained','job':job,'training_started_at':started,'training':summarize(frame),'learning':learning,
-            'feature_names':list(EXPANDED_FEATURES),'feature_count':39,'model_sha256':env.model_shas,
+            'feature_names':list(WEEKLY_FEATURES),'feature_count':39,'model_sha256':env.model_shas,
             'runtime_versions':{'python':platform.python_version(),'numpy':np.__version__,'pandas':pd.__version__,'torch':torch.__version__},
             'config_sha256':sha256(job['config']),'checkpoint_sha256':sha256(output/'checkpoint_final.pkl'),
             'normalizer_sha256':sha256(output/'normalizer.json'),'frozen_world':checked,

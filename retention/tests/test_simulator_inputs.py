@@ -126,3 +126,56 @@ def test_projected_prediction_prefix_matches_full_validated_reader(simulator_rel
     pd.testing.assert_frame_equal(x, other)
     for left, right in zip(seqs, other_seqs):
         np.testing.assert_array_equal(left, right)
+
+
+def test_weekly_public_inputs_and_frozen_v1_boundary_preserve_exact_inputs(tmp_path, monkeypatch):
+    from retention import simulator_input as inputs
+    from simulate.v4.configuration import POPULATION_CONFIG
+    from simulate.v4.simulator.engine import EcommerceSimulator
+    from simulate.v4.features import build_legacy_model_features
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION, weekly_metadata
+    from simulate.v4.weekly_features import LEGACY_FEATURES
+    path = tmp_path / "weekly"
+    EcommerceSimulator(POPULATION_CONFIG).generate(n_customers=8, weeks=104, seed=17).save(path)
+    tables, metadata = inputs.read_raw(path)
+    point = inputs.aware_utc(metadata["as_of_at"])
+    config = {"history_features": True}
+    meta, public, _, _ = prediction_inputs(path, point, config)
+    profile = {}
+    adapted_meta, adapted, seqs, _ = prediction_inputs(path, point, config, profile,
+        fitted_feature_version=LEGACY_WEEKLY_FEATURE_VERSION, fitted_time_contract=weekly_metadata())
+    assert meta.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
+    pd.testing.assert_frame_equal(meta.drop(columns="history_group"), adapted_meta.drop(columns="history_group"))
+    assert "stage_tenure_weeks" in public and "history_active_weeks" in public
+    assert not any("_days" in name or "_30d" in name or "_90d" in name for name in public)
+    assert profile["feature_compatibility_adapter"] == "retention-weekly-v2-to-fitted-v1-from-raw"
+    original = build_legacy_model_features(tables, as_of_at=point)
+    original = original.loc[original.customer_id.isin(meta.customer_id)].reset_index(drop=True)
+    tables["_history"] = inputs.read_history_features(path, point, legacy_model=True)
+    _, exact, exact_sequences = inputs.enrich(tables, original[KEYS + inputs.PROVENANCE],
+        original[list(LEGACY_FEATURES)], {**config, "_legacy_model_boundary": True})
+    pd.testing.assert_frame_equal(adapted, exact)
+    for actual, expected in zip(seqs, exact_sequences):
+        np.testing.assert_array_equal(actual, expected)
+    assert (public.history_active_weeks.to_numpy() < adapted.history_active_days.to_numpy()).any()
+    import joblib
+    from retention import pipeline
+    bundle = {"config": {**config, "input_mode": "simulator"}, "winner": "fixture", "threshold": .5,
+              "input_contract": {"expanded_feature_set_version": LEGACY_WEEKLY_FEATURE_VERSION,
+                  "definition_id": inputs.DEFINITION, "currency": metadata["currency"],
+                  "amount_unit": str(metadata["amount_unit"])}, "training_provenance": weekly_metadata()}
+    file = tmp_path / "bundle.joblib"
+    joblib.dump(bundle, file)
+    def score(_bundle, matrix, _sequences, names):
+        pd.testing.assert_frame_equal(matrix, exact)
+        return {"fixture": np.full(len(matrix), .25)}
+    monkeypatch.setattr(pipeline, "score", score)
+    result = pipeline.infer(file, path, point)
+    producer = result.attrs["producer_metadata"]
+    assert producer["feature_compatibility_adapter"] == profile["feature_compatibility_adapter"]
+    assert producer["feature_version"] == WEEKLY_FEATURE_VERSION
+    assert producer["fitted_feature_version"] == LEGACY_WEEKLY_FEATURE_VERSION
+    assert result.horizon_weeks.eq(4).all() and "horizon_days" not in result
+    with pytest.raises(ValueError, match="feature/time contract"):
+        prediction_inputs(path, point, config, fitted_feature_version="kit39-review-cart-v3",
+                          fitted_time_contract=weekly_metadata())

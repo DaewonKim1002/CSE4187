@@ -39,6 +39,11 @@ HISTORY_FEATURES = (
     "history_order_count", "history_view_share", "history_cart_share", "history_remove_share", "history_purchase_share",
 )
 EXTRAS.update(dict.fromkeys(HISTORY_FEATURES, "Observed historical summary; see the feature dictionary."))
+WEEKLY_HISTORY_RENAMES = {"history_active_days": "history_active_weeks",
+                        "history_session_rate_30d": "history_session_rate_4w", "session_count_90d": "session_count_13w"}
+WEEKLY_HISTORY_FEATURES = tuple(WEEKLY_HISTORY_RENAMES.get(name, name) for name in HISTORY_FEATURES)
+WEEKLY_RELATIVE_RENAMES = {f"{name}_relative_change_30d": f"{name}_relative_change_4w"
+                          for name in RELATIVE_CHANGES}
 
 
 def simulator_imports():
@@ -180,7 +185,7 @@ def read_prediction_raw(path, point):
     return tables, metadata
 
 
-def read_history_features(path, point):
+def read_history_features(path, point, *, legacy_model=False):
     """Aggregate observed prefixes without exposing generator parameters or assignments."""
     cutoff = point.isoformat(timespec="nanoseconds")
     with _verified_database(path) as (connection, metadata):
@@ -188,7 +193,7 @@ def read_history_features(path, point):
         low90 = (point-pd.Timedelta(days=gap_days)).isoformat(timespec="nanoseconds")
         customers = pd.read_sql_query("SELECT customer_id, signed_up_at FROM customers", connection).set_index("customer_id")
         sessions = pd.read_sql_query(
-            "SELECT customer_id, COUNT(*) AS history_session_count, COUNT(DISTINCT substr(started_at,1,10)) AS history_active_days, SUM(started_at >= ?) AS session_count_90d FROM sessions WHERE started_at < ? GROUP BY customer_id",
+            "SELECT customer_id, COUNT(*) AS history_session_count, COUNT(DISTINCT substr(started_at,1,10)) AS history_active_days, COUNT(DISTINCT date(started_at,'+9 hours','weekday 0','-6 days')) AS history_active_weeks, SUM(started_at >= ?) AS session_count_90d FROM sessions WHERE started_at < ? GROUP BY customer_id",
             connection, params=(low90, cutoff)).set_index("customer_id")
         actions = pd.read_sql_query(
             "SELECT customer_id, COUNT(*) AS actions, SUM(event_type='view') AS views, SUM(event_type='cart') AS carts, SUM(event_type='remove_from_cart') AS removes, SUM(event_type='purchase') AS purchases FROM events WHERE event_at < ? AND event_type IN ('view','cart','remove_from_cart','purchase') GROUP BY customer_id",
@@ -197,7 +202,7 @@ def read_history_features(path, point):
             "SELECT e.customer_id, COUNT(*) AS history_order_count FROM orders o JOIN events e ON o.purchase_event_id=e.event_id WHERE e.event_at < ? GROUP BY e.customer_id",
             connection, params=(cutoff,)).set_index("customer_id")
     result = customers.join(sessions).join(orders)
-    counts = ["history_session_count", "history_active_days", "session_count_90d", "history_order_count"]
+    counts = ["history_session_count", "history_active_days", "history_active_weeks", "session_count_90d", "history_order_count"]
     result[counts] = result[counts].fillna(0)
     signed = pd.to_datetime(result.signed_up_at, utc=True)
     observed = aware_utc(metadata["observation_start_at"])
@@ -207,11 +212,22 @@ def read_history_features(path, point):
     result["session_count_90d"] = result.session_count_90d.where(covered90)
     for kind, column in (("view", "views"), ("cart", "carts"), ("remove", "removes"), ("purchase", "purchases")):
         result[f"history_{kind}_share"] = (actions[column]/actions.actions.where(actions.actions.gt(0))).reindex(result.index)
+    from simulate.v4.time_spec import is_weekly
+    if is_weekly(metadata) and not legacy_model:
+        # Active weeks count distinct calendar buckets; active days are not rescaled.
+        result = result.drop(columns="history_active_days").rename(columns={
+            key: value for key, value in WEEKLY_HISTORY_RENAMES.items() if key != "history_active_days"})
+        return result[list(WEEKLY_HISTORY_FEATURES)].astype(float).reset_index()
     return result[list(HISTORY_FEATURES)].astype(float).reset_index()
 
 
 def enrich(tables, meta, x, config):
     """Join only strict-past behavior to the shared predictor matrix."""
+    from simulate.v4.time_spec import is_weekly
+    from simulate.v4.weekly_features import legacy_model_feature_frame, weekly_feature_frame
+    weekly = is_weekly(tables["_metadata"]) and not config.get("_legacy_model_boundary", False)
+    if weekly:
+        x = legacy_model_feature_frame(x)
     events = tables["events"]
     _, (recent_days, _, _) = _feature_contract(tables["_metadata"])
     earliest, latest = meta.as_of_at.min() - pd.Timedelta(days=recent_days), meta.as_of_at.max()
@@ -231,7 +247,7 @@ def enrich(tables, meta, x, config):
         recent = ev.loc[ev.event_at.lt(point) & ev.event_at.ge(point - pd.Timedelta(days=recent_days))]
         cut = 0
         if config.get("_include_sequences", True):
-            seq, cut = sequences(recent, point, config.get("max_length", 128))
+            seq, cut = sequences(recent, point, config.get("max_length", 128), time_unit="weeks" if weekly else "hours")
             seqs.append(seq)
         truncated.append(cut)
         if not config.get("extra_features", True):
@@ -262,12 +278,16 @@ def enrich(tables, meta, x, config):
         for name, (current, delta) in RELATIVE_CHANGES.items():
             previous = x[current] - x[delta]
             x[f"{name}_relative_change_30d"] = x[delta] / previous.where(previous.gt(0))
+    if weekly:
+        x = weekly_feature_frame(x).rename(columns=WEEKLY_RELATIVE_RENAMES)
     if config.get("history_features", False):
         history = tables["_history"].set_index("customer_id").reindex(meta.customer_id).reset_index(drop=True)
-        x = pd.concat([x, history[list(HISTORY_FEATURES)]], axis=1)
+        x = pd.concat([x, history[list(WEEKLY_HISTORY_FEATURES if weekly else HISTORY_FEATURES)]], axis=1)
     meta = meta.assign(as_of=meta.as_of_at, truncated_groups=truncated)
-    meta["history_group"] = pd.cut(x.observed_tenure_days, [-np.inf, 30, 90, np.inf],
-                                    labels=["under_30d", "30_to_90d", "over_90d"]).astype(str)
+    tenure = x.observed_tenure_weeks if weekly else x.observed_tenure_days
+    meta["history_group"] = pd.cut(tenure, [-np.inf, 4, 13, np.inf] if weekly else [-np.inf, 30, 90, np.inf],
+                                    labels=["under_4w", "4_to_13w", "over_13w"] if weekly else
+                                    ["under_30d", "30_to_90d", "over_90d"]).astype(str)
     return meta, x.replace([np.inf, -np.inf], np.nan), seqs
 
 
@@ -325,20 +345,37 @@ def training_inputs(config):
                   "observation_start_at": metadata["observation_start_at"], "observation_end_at": metadata["observation_end_at"]}
     validation.update({key: metadata.get(key) for key in (
         "seed", "as_of_at", "definition_id", "outcome_window_days", "eligibility_window_days",
-        "policy_id", "retention_mode", "configured_target_churn_rate", "model_sha256", "time_spec", "time_windows_days")})
+        "policy_id", "retention_mode", "configured_target_churn_rate", "model_sha256", "time_spec", "time_windows_days",
+        "time_windows_weeks", "feature_time_unit")})
     validation["stage_seconds"] = {"official_features": features_loaded-started,
                                     "verified_raw_projection": raw_loaded-features_loaded,
                                     "contracts_extra_features_sequences": time.perf_counter()-raw_loaded}
     return meta, x, seqs, pd.DataFrame(columns=["customer_id", "as_of", "reason"]), validation
 
 
-def prediction_inputs(path, as_of, config, profile=None):
+def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_version=None, fitted_time_contract=None):
     started = time.perf_counter()
     profile = {} if profile is None else profile
     _, build_features, columns, version, _ = simulator_imports()
     point = aware_utc(as_of)
     tables, metadata = read_prediction_raw(path, point)
     version, _ = _feature_contract(metadata)
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION, WEEKLY_TIME_SPEC, WEEKLY_TIME_SPEC_VERSION
+    from simulate.v4.weekly_features import feature_names_for_version
+    legacy_boundary = False
+    if fitted_feature_version is not None and fitted_feature_version != version:
+        if (version != WEEKLY_FEATURE_VERSION or fitted_feature_version != LEGACY_WEEKLY_FEATURE_VERSION
+                or fitted_time_contract is None
+                or fitted_time_contract.get("time_spec") != WEEKLY_TIME_SPEC_VERSION
+                or fitted_time_contract.get("time_windows_days") != WEEKLY_TIME_SPEC):
+            raise ValueError("Prediction feature/time contract differs from the fitted model")
+        from simulate.v4.features import build_legacy_model_features
+        build_features = build_legacy_model_features
+        legacy_boundary = True
+        profile["feature_compatibility_adapter"] = "retention-weekly-v2-to-fitted-v1-from-raw"
+    model_version = fitted_feature_version if legacy_boundary else version
+    columns = feature_names_for_version(model_version)
+    config = {**config, "_legacy_model_boundary": legacy_boundary}
     raw_loaded = time.perf_counter()
     profile["verified_raw_prefix_seconds"] = raw_loaded-started
     customers = tables["customers"]
@@ -365,10 +402,12 @@ def prediction_inputs(path, as_of, config, profile=None):
     if experiment_cutoff:
         # Match the source experiment's stable snapshot ID convention.
         frame["snapshot_id"] = frame.customer_id + ":" + point.isoformat()
-    if not frame.expanded_feature_set_version.eq(version).all():
+    if not frame.expanded_feature_set_version.eq(model_version).all():
         raise ValueError("Unexpected simulator feature version")
     if config.get("history_features", False):
-        tables["_history"] = read_history_features(path, point)
-    meta, x, seqs = enrich(tables, frame[KEYS + PROVENANCE], frame[list(columns)], config)
+        tables["_history"] = read_history_features(path, point, legacy_model=legacy_boundary)
+    public_meta = frame[KEYS + PROVENANCE].copy()
+    public_meta["expanded_feature_set_version"] = version
+    meta, x, seqs = enrich(tables, public_meta, frame[list(columns)], config)
     profile["extra_features_sequences_seconds"] = time.perf_counter()-features_built
     return meta, x, seqs, excluded

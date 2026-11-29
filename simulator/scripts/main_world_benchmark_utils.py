@@ -25,8 +25,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from simulate.v4.features import EXPANDED_FEATURES
-from simulate.v4.time_spec import weekly_metadata
+from simulate.v4.weekly_features import WEEKLY_FEATURES
+from simulate.v4.time_spec import weekly_metadata,WEEKLY_FEATURE_VERSION
 
 TOTALS=("converted_sessions","orders","sends","redemptions","paid_minor","discount_minor","send_cost_minor")
 UNOBSERVED_T=("orders","paid_minor","discount_minor")
@@ -68,13 +68,14 @@ def protocol_digest(value):
 
 
 def fit_normalizer(frame):
-    values=frame[list(EXPANDED_FEATURES)].to_numpy(dtype=float)
+    values=frame[list(WEEKLY_FEATURES)].to_numpy(dtype=float)
     finite=np.isfinite(values)
-    median=np.array([np.median(values[finite[:,i],i]) if finite[:,i].any() else 0. for i in range(len(EXPANDED_FEATURES))])
+    median=np.array([np.median(values[finite[:,i],i]) if finite[:,i].any() else 0. for i in range(len(WEEKLY_FEATURES))])
     filled=np.where(finite,values,median)
     mean,scale=filled.mean(axis=0),filled.std(axis=0)
     scale[scale==0]=1.
-    return {'features':list(EXPANDED_FEATURES),'median':median.tolist(),'mean':mean.tolist(),
+    return {'features':list(WEEKLY_FEATURES),'feature_version':WEEKLY_FEATURE_VERSION,
+            'median':median.tolist(),'mean':mean.tolist(),
             'scale':scale.tolist(),'clip':10.,'scope':'synthetic training calibration only; existing39; unsupported Tianchi observations remain unobserved in source records'}
 
 
@@ -238,8 +239,11 @@ def episode_seed(phase, domain, seed, user):
 
 
 def scale_states(states, normalizer):
+    if (normalizer.get('features')!=list(WEEKLY_FEATURES)
+            or normalizer.get('feature_version')!=WEEKLY_FEATURE_VERSION):
+        raise ValueError('policy normalizer requires the current weekly feature schema; recalibrate it')
     values = np.asarray(states, dtype=float)
-    if values.shape[-1] != len(EXPANDED_FEATURES):
+    if values.shape[-1] != len(WEEKLY_FEATURES):
         raise ValueError("weekly policy observations must have exactly 39 features")
     filled = np.where(np.isfinite(values), values, normalizer["median"])
     with np.errstate(over="ignore"):
@@ -322,7 +326,7 @@ def _fit_calibration(template, users, weeks, domain, seed, cache_dir=None, progr
             write_json(progress, {'completed_users': user + 1, 'total_users': users,
                                   'transitions': len(states), 'weeks_per_user': weeks})
         if (user+1)%64==0:gc.collect()
-    result = fit_normalizer(pd.DataFrame(np.asarray(states), columns=EXPANDED_FEATURES))
+    result = fit_normalizer(pd.DataFrame(np.asarray(states), columns=WEEKLY_FEATURES))
     result.update(calibration_users=users, calibration_transitions=len(states), calibration_seed=seed,
                   policy_training_feedback=False)
     result.update(weekly_metadata())

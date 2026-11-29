@@ -9,24 +9,19 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .behavior_features import BEHAVIOR_FEATURES, BEHAVIOR_FEATURE_VERSION, build_behavior_features
+from .behavior_features import BEHAVIOR_FEATURES, BEHAVIOR_FEATURE_VERSION, build_legacy_model_behavior_features
 from .data.loader import _outcome_days, load_tables
-from .time_spec import WEEKLY_FEATURE_VERSION, feature_window_days, is_weekly
+from .time_spec import LEGACY_WEEKLY_FEATURE_VERSION, WEEKLY_FEATURE_VERSION, feature_window_days, is_weekly
+from .weekly_features import (
+    LEGACY_KIT_FEATURES, WEEKLY_FEATURES, WEEKLY_KIT_FEATURES, weekly_feature_frame,
+)
 from .session_observations import session_availability
+from .simulator.cart_expiry import cart_expiry_period, expire_cart
 
 EVENTS = ("view", "cart", "remove_from_cart", "purchase")
-KIT_FEATURES = (
-    "visit_recency_days", "purchase_recency_days", "observed_tenure_days", "session_count_30d",
-    "view_count_30d", "purchase_count_30d", "net_spend_30d", "mean_net_order_value_30d",
-    "mean_session_duration_minutes_30d", "views_per_session_30d", "orders_per_session_30d",
-    "mean_purchase_gap_days", "intervisit_start_gap_mean_days_90d", "intervisit_start_gap_cv_90d",
-    "unique_purchase_products_30d", "purchased_qty_30d", "mean_basket_qty_30d", "cart_qty_current",
-    "cart_sku_current", "cart_gross_value_current", "last_session_min_viewed_price",
-    "last_session_max_viewed_price", "last_session_start_hour", "last_session_start_weekday",
-    "coupon_uses_30d", "coupon_redemption_recency_days", "coupon_discount_amount_30d",
-    "orders_delta_30d", "net_spend_delta_30d", "mean_net_order_value_delta_30d",
-    "unique_purchase_products_delta_30d", "purchased_qty_delta_30d",
-)
+# Compatibility names imported by frozen IRL assets. Public weekly consumers use
+# WEEKLY_KIT_FEATURES / WEEKLY_FEATURES and the versioned build_features output.
+KIT_FEATURES = LEGACY_KIT_FEATURES
 EXPANDED_FEATURES = (*KIT_FEATURES, *BEHAVIOR_FEATURES)
 EXPANDED_FEATURE_VERSION = "kit39-review-cart-v3"
 
@@ -94,8 +89,8 @@ def _label_rows(tables, as_of_at=None):
     raise ValueError("Supply as_of_at or explicit labels sidecar")
 
 
-def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
-    """Compute KIT39 from strict past records; an explicit cutoff imports only matching snapshot IDs."""
+def build_legacy_model_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
+    """Compute the original numeric KIT39 inputs at an explicit fitted-model boundary."""
     if as_of_at is not None and (pd.isna(pd.Timestamp(as_of_at)) or pd.Timestamp(as_of_at).tzinfo is None):
         raise ValueError("Feature as_of_at must be a timezone-aware timestamp")
     if not _canonical(tables):
@@ -124,7 +119,7 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
         scoped["orders"] = tables["orders"].loc[tables["orders"].purchase_event_id.isin(scoped["events"].event_id)]
         scoped["order_items"] = tables["order_items"].loc[tables["order_items"].order_id.isin(scoped["orders"].order_id)]
     raw = _prepared(scoped)
-    behavior = build_behavior_features(scoped, labels[["customer_id", "as_of_at"]])
+    behavior = build_legacy_model_behavior_features(scoped, labels[["customer_id", "as_of_at"]])
     behavior_by_snapshot = behavior.set_index(["customer_id", "as_of_at"]).to_dict("index")
     products = raw["products"].set_index("product_id").unit_price_minor.to_dict()
     customers = raw["customers"].set_index("customer_id")
@@ -171,7 +166,7 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
             r["mean_basket_qty_30d"] = _divide(r["purchased_qty_30d"], len(o30))
             subset = {**tables, "customers": customers.loc[[uid]].reset_index(), "events": uev, "orders": uod,
                       "order_items": pd.concat([ig[k] for k in uod.order_id], ignore_index=True) if len(uod) else raw["order_items"].iloc[:0]}
-            cart = cart_at(subset, uid, t0)
+            cart = cart_at(subset, uid, t0, metadata=metadata)
             r["cart_qty_current"] = sum(cart.values())
             r["cart_sku_current"] = sum(qty > 0 for qty in cart.values())
             r["cart_gross_value_current"] = sum(qty * products[pid] for pid, qty in cart.items())
@@ -207,19 +202,24 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
             if "offer_unit_price_minor" in uev:
                 prices = uev.offer_unit_price_minor.combine_first(prices)
             r["event_price_sequence"] = prices.fillna(0).iloc[-40:].astype(float).tolist()
-            inventory, qty_context, value_context = {}, [], []
+            inventory, last_added, qty_context, value_context = {}, {}, [], []
+            expiry_period = cart_expiry_period(metadata)
             purchase_orders = uod.set_index("purchase_event_id").to_dict("index")
             for event in uev.itertuples():
+                expire_cart(inventory, last_added, event.event_at, expiry_period)
                 qty_context.append(sum(inventory.values()))
                 value_context.append(sum(q * products[p] for p, q in inventory.items()))
                 if event.event_type in ("cart", "remove_from_cart"):
                     inventory[event.product_id] = inventory.get(event.product_id, 0) + int(event.quantity) * (1 if event.event_type == "cart" else -1)
+                    if event.event_type == "cart":
+                        last_added[event.product_id] = event.event_at
                 elif event.event_type == "purchase":
                     order = purchase_orders[event.event_id]
                     if order["checkout_source"] in {"cart", "mixed"}:
                         for item in ig[order["order_id"]].itertuples():
                             held = inventory.get(item.product_id, 0)
                             inventory[item.product_id] = held - min(held, int(item.quantity))
+            expire_cart(inventory, last_added, t0, expiry_period)
             if {k: v for k, v in inventory.items() if v} != {k: v for k, v in cart.items() if v}:
                 raise ValueError("Sequence cart context disagrees with shared cart replay")
             r["event_cart_qty_sequence"] = qty_context[-40:]
@@ -232,7 +232,7 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
             r["source_model_sha256"] = metadata.get("model_sha256", "UNSPECIFIED")
             r["feature_set_version"] = "kit32-v1"
             r["behavior_feature_set_version"] = BEHAVIOR_FEATURE_VERSION
-            r["expanded_feature_set_version"] = WEEKLY_FEATURE_VERSION if is_weekly(metadata) else EXPANDED_FEATURE_VERSION
+            r["expanded_feature_set_version"] = LEGACY_WEEKLY_FEATURE_VERSION if is_weekly(metadata) else EXPANDED_FEATURE_VERSION
             r["intervention_policy_id"] = metadata.get("generation_policy_id", metadata.get("policy_id", "one_coupon_valid30d_no_further_send"))
 
             signup = customers.loc[uid].signed_up_at
@@ -260,3 +260,16 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
         keep = [c for c in ("customer_id", "as_of_at", "treatment", "assignment_probability", "experiment_id", "actual_sent", "send_cost_minor") if c in treatment]
         out = out.merge(treatment[keep], on=["customer_id", "as_of_at"], how="left", validate="one_to_one", suffixes=("", "_assignment"))
     return out
+
+
+def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
+    """Compute strict-past public predictors, using week names and units for weekly data.
+
+    Existing fitted models must explicitly use build_legacy_model_features or
+    the legacy_model_feature_frame adapter, never consume this version by alias.
+    """
+    result = build_legacy_model_features(tables, as_of_at=as_of_at)
+    if is_weekly(tables.get("_metadata", {})):
+        result = weekly_feature_frame(result)
+        result["expanded_feature_set_version"] = WEEKLY_FEATURE_VERSION
+    return result

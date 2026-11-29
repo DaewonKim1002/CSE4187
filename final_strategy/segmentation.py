@@ -14,6 +14,7 @@ import pandas as pd
 
 from simulate.v4.features import EXPANDED_FEATURES
 from simulate.v4.storage import FEATURE_KEYS
+from simulate.v4.weekly_features import WEEKLY_FEATURES, feature_names_for_version
 
 from .inputs import IntegratedInputs, PredictionBatch, integrate_inputs
 from .validation import (
@@ -127,7 +128,14 @@ def _revalidate(inputs):
     if not isinstance(inputs, IntegratedInputs):
         raise InputValidationError("segmentation: requires IntegratedInputs")
     _model_metadata(inputs.prediction_metadata)
-    frame = _columns(inputs.data, INPUT_COLUMNS, "segmentation.data")
+    if inputs.data.empty:
+        predictors = WEEKLY_FEATURES if set(WEEKLY_FEATURES) <= set(inputs.data) else EXPANDED_FEATURES
+    else:
+        try:
+            predictors = feature_names_for_version(inputs.data.expanded_feature_set_version.iloc[0])
+        except (AttributeError, ValueError) as error:
+            raise InputValidationError("segmentation: unsupported feature version") from error
+    frame = _columns(inputs.data, (*FEATURE_KEYS, *PREDICTION_COLUMNS.values(), *predictors), "segmentation.data")
     frame["as_of_at"] = _clock(frame.as_of_at, "segmentation.data.as_of_at")
     if not isinstance(inputs.prediction_context, dict) or set(inputs.prediction_context) != set(PREDICTION_COLUMNS):
         raise InputValidationError("segmentation: requires context for all three models")
@@ -147,9 +155,9 @@ def _revalidate(inputs):
     if frame.empty:
         # Empty slices retain the schema/metadata but generic input validation
         # deliberately rejects empty frames. No numeric values exist to validate.
-        return IntegratedInputs(frame.loc[:, [*FEATURE_KEYS, *EXPANDED_FEATURES, *PREDICTION_COLUMNS.values()]],
+        return IntegratedInputs(frame.loc[:, [*FEATURE_KEYS, *predictors, *PREDICTION_COLUMNS.values()]],
                                 deepcopy(inputs.prediction_metadata), contexts)
-    validated = integrate_inputs(frame[[*FEATURE_KEYS, *EXPANDED_FEATURES]], batches)
+    validated = integrate_inputs(frame[[*FEATURE_KEYS, *predictors]], batches)
     if validated.data.predicted_clv_12m.lt(0).any():
         raise InputValidationError("segmentation.predicted_clv_12m: future paid-revenue CLV must be nonnegative")
     return validated

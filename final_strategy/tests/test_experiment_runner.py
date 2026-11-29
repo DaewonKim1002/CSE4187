@@ -233,7 +233,14 @@ def test_rehashed_ledger_must_match_original_sources(experiment, tmp_path, table
     copytree(saved, root)
     name = f"ledgers/{table}.parquet"
     frame = pd.read_parquet(root / name)
-    frame.loc[frame.customer_id.eq(uid), column] = value
+    selected = frame.customer_id.eq(uid)
+    assert selected.sum() == 1
+    original = frame.loc[selected, column].iloc[0]
+    if isinstance(value, bool):
+        value = not bool(original)
+    assert value != original
+    frame.loc[selected, column] = value
+    assert frame.loc[selected, column].iloc[0] != original
     _update_bundle(root, name, frame=frame)
     with pytest.raises(ValueError, match=rf"{table}.*{column}.*{uid}"):
         verify_experiment_receipt(root)
@@ -335,7 +342,8 @@ def test_public_execution_does_not_publish_incomplete_result(saved_simulator, tm
             parts = generate(target, config, count, seed, assignment)
             if target.name == "replay":
                 if failure == "pre_state":
-                    parts[1].loc[parts[1].index[0], "visit_recency_days"] = 777
+                    assert "visit_recency_weeks" in parts[1]
+                    parts[1].loc[parts[1].index[0], "visit_recency_weeks"] = 777
                 else:
                     parts[5].loc[parts[5].customer_id.eq("U0000018"), "factual_outcome_net_revenue_minor"] = 1959
             return parts

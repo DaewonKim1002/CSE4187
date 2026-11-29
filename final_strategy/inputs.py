@@ -13,7 +13,8 @@ from simulate.v4.features import (
     BEHAVIOR_FEATURE_VERSION, EXPANDED_FEATURES, EXPANDED_FEATURE_VERSION,
 )
 from simulate.v4.storage import FEATURE_KEYS
-from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
+from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION, weekly_metadata
+from simulate.v4.weekly_features import feature_names_for_version
 
 from .validation import (
     CONTEXT_COLUMNS, JOIN_KEYS, PREDICTION_COLUMNS, InputValidationError,
@@ -66,17 +67,26 @@ def load_feature_store(path: str | Path) -> pd.DataFrame:
         raise InputValidationError("cannot read Feature Store manifest.json") from exc
     if not isinstance(manifest, dict):
         raise InputValidationError("Feature Store manifest must be an object")
-    weekly = manifest.get("feature_set_version") == WEEKLY_FEATURE_VERSION
+    version = manifest.get("feature_set_version")
+    weekly = version in (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION)
+    try:
+        predictors = feature_names_for_version(manifest.get("feature_set_version"))
+    except ValueError as error:
+        raise InputValidationError("Feature Store manifest: unsupported feature version") from error
     clock = weekly_metadata()
+    if version == LEGACY_WEEKLY_FEATURE_VERSION:
+        clock = {key: value for key, value in clock.items()
+                 if key in ("time_spec", "feature_version", "time_windows_days")}
+        clock["feature_version"] = version
     if weekly and any(manifest.get(key) != value for key, value in clock.items()):
         raise InputValidationError("Feature Store manifest: invalid weekly time contract")
     if not weekly and any(key in manifest for key in clock):
         raise InputValidationError("Feature Store manifest: unexpected weekly declaration on legacy data")
     expected = {
         "storage_schema_version": 1,
-        "feature_set_version": WEEKLY_FEATURE_VERSION if weekly else EXPANDED_FEATURE_VERSION,
+        "feature_set_version": version if weekly else EXPANDED_FEATURE_VERSION,
         "behavior_feature_set_version": BEHAVIOR_FEATURE_VERSION,
-        "predictors": list(EXPANDED_FEATURES),
+        "predictors": list(predictors),
         "keys_and_provenance": list(FEATURE_KEYS),
         "week_timezone": "Asia/Seoul",
         "sqlite_timestamp_timezone": "UTC",
@@ -91,7 +101,7 @@ def load_feature_store(path: str | Path) -> pd.DataFrame:
     if parquet_sha != bindings[path.name]:
         raise InputValidationError("Feature Store Parquet checksum mismatch")
     raw = pd.read_parquet(path)
-    if list(raw.columns) != [*FEATURE_KEYS, *EXPANDED_FEATURES]:
+    if list(raw.columns) != [*FEATURE_KEYS, *predictors]:
         raise InputValidationError("Feature Store manifest: Parquet key/predictor order differs")
     if weekly:
         raw.attrs["feature_contract"] = clock
@@ -144,7 +154,7 @@ def integrate_inputs(features: pd.DataFrame, predictions: Mapping[str, Predictio
         if declared_version != feature_version:
             raise InputValidationError(f"{model}: prediction feature version differs from Feature Store")
         frame = validate_prediction_frame(batch.frame, batch.metadata, model)
-        if result.expanded_feature_set_version.iloc[0] == WEEKLY_FEATURE_VERSION:
+        if feature_version in (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
             horizon = 52 if model == "clv" else 4
             if (not frame.input_cutoff_at.eq(frame.as_of_at).all()
                     or not frame.prediction_end_at.eq(frame.as_of_at + pd.Timedelta(weeks=horizon)).all()):
@@ -163,6 +173,6 @@ def integrate_inputs(features: pd.DataFrame, predictions: Mapping[str, Predictio
         result[value_column] = aligned[value_column].to_numpy()
         metadata[model] = batch.metadata
         contexts[model] = frame[[*JOIN_KEYS, "input_cutoff_at", "prediction_end_at"]].copy()
-        if feature_version == WEEKLY_FEATURE_VERSION:
+        if feature_version in (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
             contexts[model].attrs["prediction_feature_version"] = feature_version
     return IntegratedInputs(result, metadata, contexts)

@@ -10,6 +10,8 @@ import pytest
 
 from simulate.v4 import storage
 from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
+from simulate.v4.weekly_features import weekly_feature_frame
+from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION
 from final_strategy.inputs import load_feature_store
 from final_strategy.segmentation import segment_customers
 from final_strategy.validation import CONTEXT_COLUMNS, JOIN_KEYS
@@ -23,7 +25,8 @@ def published(features, tmp_path, monkeypatch):
     raw = tmp_path / "raw.sqlite"
     raw.write_bytes(b"source checksum fixture")
     features["raw_database_sha256"] = hashlib.sha256(raw.read_bytes()).hexdigest()
-    features["expanded_feature_set_version"] = WEEKLY_FEATURE_VERSION
+    features["expanded_feature_set_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    features = weekly_feature_frame(features)
     metadata = dict(dataset_id="dummy", raw_database_sha256=features.raw_database_sha256.iloc[0],
                     model_sha256="b" * 64, **weekly_metadata())
     monkeypatch.setattr(storage, "load_tables", lambda path: {"_metadata": metadata})
@@ -79,7 +82,7 @@ def test_projection_and_exclusion_use_keys_and_preserve_inputs(cases):
     assert result.excluded.exclusion_reason.tolist() == ["not_signed_up_at_cutoff", "no_recent_session"]
     assert result.evidence["feature_store"]["raw_file_verified"]
     assert segment_customers(result.integrated).customers.priority_score.tolist() == [36]
-    assert features.mean_net_order_value_30d.isna().all()
+    assert features.mean_net_order_value_4w.isna().all()
     result.producer_metadata["uplift"]["training"]["training_customers"].clear()
     result.roster.loc[0, "p0"] = 0
     for role, obj in batches.items():
@@ -234,8 +237,8 @@ def test_real_raw_sqlite_to_published_store(dataset, tmp_path, weekly):
     assert result.expanded_feature_set_version.eq(
         WEEKLY_FEATURE_VERSION if weekly else "kit39-review-cart-v3").all()
     assert result.attrs["feature_store_evidence"]["raw_file_verified"] is True
-    assert result.net_spend_30d.sum() == 300
-    assert result.loc[result.customer_id.eq("v"), "mean_net_order_value_30d"].isna().all()
+    assert result["net_spend_4w" if weekly else "net_spend_30d"].sum() == 300
+    assert result.loc[result.customer_id.eq("v"), "mean_net_order_value_4w" if weekly else "mean_net_order_value_30d"].isna().all()
 
 
 @pytest.mark.parametrize("age,recent,delta", [
@@ -258,9 +261,9 @@ def test_observed_purchase_on_exact_lower_boundaries(dataset, age, recent, delta
         tables["_metadata"].update(clock)
         row = build_features(tables, as_of_at=T0).set_index("customer_id").loc["u"]
         values.append(row)
-    assert tuple(r.purchase_count_30d for r in values) == recent
-    assert tuple(r.orders_delta_30d for r in values) == delta
-    assert values[0].purchase_recency_days == values[1].purchase_recency_days == age
+    assert (values[0].purchase_count_30d, values[1].purchase_count_4w) == recent
+    assert (values[0].orders_delta_30d, values[1].orders_delta_4w) == delta
+    assert values[0].purchase_recency_days == values[1].purchase_recency_weeks * 7 == age
 
 
 def test_gap_ending_on_day91_is_weekly_only(dataset):
@@ -277,7 +280,8 @@ def test_gap_ending_on_day91_is_weekly_only(dataset):
     for days, clock in ((90, {}), (91, weekly_metadata())):
         tables["_metadata"].update(clock)
         row = build_features(tables, as_of_at=T0).set_index("customer_id").loc["u"]
-        assert row.intervisit_start_gap_mean_days_90d == pytest.approx(gaps[expected.ge(T0-pd.Timedelta(days=days))].mean())
+        actual = row.intervisit_start_gap_mean_weeks_13w * 7 if clock else row.intervisit_start_gap_mean_days_90d
+        assert actual == pytest.approx(gaps[expected.ge(T0-pd.Timedelta(days=days))].mean())
 
 
 def test_engine_rejects_legacy_predictions_on_weekly_features(cases):

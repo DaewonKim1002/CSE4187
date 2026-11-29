@@ -6,7 +6,7 @@ import pandas as pd
 from simulate.v4.configuration import load_config
 from simulate.v4.irl.source_contract import file_sha
 from simulate.v4.simulator.canonical_campaign import make_campaign_env
-from simulate.v4.simulator.canonical_response import validate_adapter
+from simulate.v4.simulator.canonical_response import validate_adapter,calibration_world,recorded_calibration_world
 
 
 def write(path,value):
@@ -18,11 +18,13 @@ def finalize(config_path,results,output,*,amendments=(),engineering_adoption=Fal
     original=json.loads(source.read_text());model=copy.deepcopy(original)
     results,output=Path(results),Path(output)
     if output.exists():raise FileExistsError(output)
-    reports={};strengths={};differences={};binding={}
+    reports={};strengths={};differences={};binding={};world=calibration_world(config)
     allowed={'main_campaign.py','population_profiles.py','canonical_campaign.py','calibrate_main_response_role.py'}
     for role,spec in sorted(model['personas'].items()):
         fit_path=results/f'{role}_fit/result.json';val_path=results/f'{role}_validation/result.json'
         fit=json.loads(fit_path.read_text());checked=json.loads(val_path.read_text())
+        recorded_calibration_world(fit_path.with_name('protocol.json'),fit,world)
+        recorded_calibration_world(val_path.with_name('protocol.json'),checked,world)
         target=spec['purchase_14d_receipt']-spec['purchase_14d_control'];chosen=fit['selected']
         if (chosen['strength']!=checked['selected_strength'] or target!=fit['target_purchase14_gain']
                 or fit.get('validation_used_for_selection',False) or checked.get('validation_used_for_selection',False)):
@@ -54,7 +56,8 @@ def finalize(config_path,results,output,*,amendments=(),engineering_adoption=Fal
             'return7_prior_contrast':spec['return_7d_receipt']-spec['return_7d_control'],
             'return7_used_for_selection':False,'validation_used_for_selection':False,
             'source_fit_result':str(fit_path.resolve()),'source_validation_result':str(val_path.resolve())}
-        for path in (fit_path,val_path,results/f'{role}_fit/zero.parquet',results/f'{role}_fit/calibration.parquet',results/f'{role}_validation/validation.parquet'):
+        for path in (fit_path,val_path,fit_path.with_name('protocol.json'),val_path.with_name('protocol.json'),
+                results/f'{role}_fit/zero.parquet',results/f'{role}_fit/calibration.parquet',results/f'{role}_validation/validation.parquet'):
             binding[str(path.resolve())]=file_sha(path)
     amendment_binding={}
     for path in map(Path,amendments):
@@ -66,6 +69,7 @@ def finalize(config_path,results,output,*,amendments=(),engineering_adoption=Fal
     if not fit_pass and not engineering_adoption:raise ValueError('bounded fit has residuals; explicit engineering adoption required')
     model['strength_by_persona']=strengths
     model['new_world_calibrated']=True
+    model['calibration_world']=world
     model['strength_status']=('fresh_world_purchase_gain_calibrated' if fit_pass and validation_pass else
         'fresh_world_bounded_calibration_engineering_selected_with_residual')
     model['fresh_world_calibration']={'reports':reports,'all_purchase_calibration_errors_le_0_02':fit_pass,

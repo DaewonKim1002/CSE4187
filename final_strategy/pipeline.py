@@ -29,7 +29,7 @@ class DecisionConfig:
     high_value_threshold: float
     churn_threshold: float
     uplift_tolerance: float
-    new_history_days: int
+    new_history_weeks: int
     eligible_segments: tuple[str, ...]
     baseline_purchase_threshold: float
     expected_discount_per_send: float | None = None
@@ -42,8 +42,8 @@ class DecisionConfig:
         require(self.uplift_tolerance < 1, "uplift_tolerance must be <1")
         require(0 < finite_number(self.baseline_purchase_threshold, "baseline_purchase_threshold") < 1,
                 "baseline_purchase_threshold must be in (0,1)")
-        require(type(self.new_history_days) is int and self.new_history_days >= 0,
-                "new_history_days must be a nonnegative observed-history threshold")
+        require(type(self.new_history_weeks) is int and self.new_history_weeks >= 0,
+                "new_history_weeks must be a nonnegative observed-history threshold")
         require(bool(self.currency) and bool(self.amount_unit), "Currency and amount unit must be explicit")
         require(len(set(self.eligible_segments)) == len(self.eligible_segments)
                 and set(self.eligible_segments) <= set(SEGMENTS), "Unknown/duplicate eligible business segments")
@@ -77,9 +77,9 @@ def _response_group(frame, config):
 
 def _segments(frame, response, config):
     result = pd.Series(pd.NA, index=frame.index, dtype="string")
-    tenure = pd.to_numeric(frame.get("observed_tenure_days", pd.Series(np.nan, index=frame.index)), errors="raise")
+    tenure = pd.to_numeric(frame.get("observed_tenure_weeks", pd.Series(np.nan, index=frame.index)), errors="raise")
     require(tenure.dropna().ge(0).all() and np.isfinite(tenure.dropna()).all(), "Observed tenure must be finite/nonnegative")
-    new = tenure.lt(config.new_history_days)
+    new = tenure.lt(config.new_history_weeks)
     result.loc[new] = "newly_observed"
     known = tenure.notna() & ~new & frame.clv.notna() & frame.churn_prob.notna() & response.notna()
     high = frame.clv.ge(config.high_value_threshold)

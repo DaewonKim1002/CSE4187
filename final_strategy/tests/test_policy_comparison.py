@@ -109,7 +109,8 @@ def test_estimator_handoff_with_separate_budget_scenarios(cost_ledger, profiles)
                                   pareto_directions={METRICS[0]: "max"})
         reports.append(result)
         assert result.to_dict()["audit"]["scenario_id"] == scenario_id
-        decisions = result.table("decisions").query("representative_id == 'P0' and budget_candidate")
+        decisions = result.table("decisions")
+        decisions = decisions.loc[decisions.representative_id.eq("P0") & decisions.budget_candidate.eq(True)]
         costs = estimate.cost_inputs.set_index("customer_id")
         for row in decisions.itertuples():
             components = costs.loc[row.customer_id]

@@ -9,6 +9,8 @@ import pytest
 from scipy import sparse
 
 from simulate.v4.features import EXPANDED_FEATURES, build_features
+from simulate.v4.time_spec import is_weekly
+from simulate.v4.weekly_features import WEEKLY_FEATURES,legacy_model_feature_vector
 from simulate.v4.irl.fit_return import FEATURE_NAMES
 from simulate.v4.irl.return_state import make_model
 from simulate.v4.simulator import main_campaign as main
@@ -77,8 +79,129 @@ def factory(tmp_path, monkeypatch):
 
 
 def oracle(env):
-    values=build_features(env.tables,as_of_at=env.now).iloc[0][list(EXPANDED_FEATURES)].to_numpy(float)
+    names=WEEKLY_FEATURES if is_weekly(env.records['_metadata']) else EXPANDED_FEATURES
+    values=build_features(env.tables,as_of_at=env.now).iloc[0][list(names)].to_numpy(float)
     np.testing.assert_allclose(env._features(),values,equal_nan=True)
+
+
+def test_weekly_public_observation_preserves_frozen_model_input_boundary(factory):
+    from simulate.v4.simulator.online_features import observed_model_snapshot
+    env=factory(horizon_days=14)
+    env.reset(11)
+    model_input=observed_model_snapshot(env.records,env.now,product_prices=env.product_prices)
+    public=env._features()
+    np.testing.assert_allclose(legacy_model_feature_vector(public),model_input,equal_nan=True)
+    assert public[WEEKLY_FEATURES.index('visit_recency_weeks')]==pytest.approx(
+        model_input[EXPANDED_FEATURES.index('visit_recency_days')]/7)
+    theta=env.theta.copy()
+    env.advance(0,14)
+    np.testing.assert_array_equal(env.theta,theta)
+    oracle(env)
+
+
+@pytest.mark.parametrize("held,quantity,expected,source,remaining,coupon", [
+    ({"A": 2, "B": 1}, 1, {"A": 2}, "cart", {"B": 1}, False),
+    ({"A": 1, "B": 1}, 2, {"A": 1}, "cart", {"B": 1}, False),
+    ({"B": 1}, 1, {"B": 1}, "cart", {}, False),
+    ({}, 2, {"template": 2}, "buy_now", {}, False),
+    ({"A": 5, "B": 1}, 1, {"A": 5}, "cart", {"B": 1}, True),
+])
+def test_checkout_uses_held_sku_and_preserves_unbought_cart(factory, monkeypatch, held, quantity, expected, source, remaining, coupon):
+    from simulate.v4.simulator.raw_store import cart_at
+    from uplift.common.features import build_features as uplift_features
+    def edit(model):
+        model["catalog"] += [{"product_id": "template", "category_id": "a", "unit_price_minor": 1009},
+                             {"product_id": "B", "category_id": "b", "unit_price_minor": 6000}]
+        model["profiles"][0]["checkout_templates"] = [{
+            "items": [{"product_id": "template", "quantity": quantity}], "observed_count": 1}]
+    env = factory(horizon_days=7, edit=edit,
+                  response_sampler=lambda env, at: {"response_selected": True, "response_ready_at": at})
+    env.reset(17)
+    if coupon:
+        env.advance(1, 1)
+    monkeypatch.setattr(env, "_plan", lambda: None)
+    at = env.now
+    env._start_session(at, env.episode_end)
+    session = env._active
+    tick = 0
+    for pid, count in held.items():
+        monkeypatch.setattr(env, "_item", lambda *args, selected=pid: selected)
+        for _ in range(count):
+            session["planned"] = (at + pd.Timedelta(seconds=tick), "cart", 1.)
+            env._emit_action()
+            tick += 1
+    bought_at = at + pd.Timedelta(seconds=tick)
+    session["planned"] = (bought_at, "purchase", 1.)
+    env._emit_action()
+    env._close_session("causal_policy_end")
+    env.now = bought_at + pd.Timedelta(minutes=31)
+    tables = env.tables
+    assert tables["orders"].iloc[-1].checkout_source == source
+    purchased = tables["order_items"].groupby("product_id").quantity.sum().to_dict()
+    assert purchased == expected
+    if coupon:
+        order = tables["orders"].iloc[-1]
+        assert (order.gross_minor, order.discount_minor, order.paid_minor) == (5000, 100, 4900)
+        usage = tables["events"].loc[tables["events"].event_type.eq("coupon_usage")]
+        assert len(usage) == 1 and usage.quantity.iloc[0] == 1 and usage.discount_minor.iloc[0] == 100
+    assert dict(+env.state["cart"]) == cart_at(tables, env.uid, env.now) == remaining
+    assert not tables["events"].event_type.eq("remove_from_cart").any()
+    validate_raw_dataset({name: tables[name] for name in RAW_COLUMNS}, env.records["_metadata"])
+    kit = build_features(tables, as_of_at=env.now).iloc[0]
+    peer = uplift_features(tables, pd.DataFrame({"customer_id": [env.uid], "t0": [env.now]}), env.origin).iloc[0]
+    for feature in ("cart_qty_current", "cart_sku_current", "cart_gross_value_current"):
+        assert kit[feature] == peer[feature]
+    oracle(env)
+    if "B" in remaining:
+        # A later remove is a separate action against the unpurchased inventory.
+        env._start_session(env.now, env.episode_end)
+        monkeypatch.setattr(env, "_item", lambda *args: "B")
+        env._active["planned"] = (env.now, "remove", 0.)
+        env._emit_action()
+        env.now += pd.Timedelta(nanoseconds=1)
+        remaining = {pid: count for pid, count in remaining.items() if pid != "B"}
+        assert dict(+env.state["cart"]) == cart_at(env.tables, env.uid, env.now) == remaining
+        assert env.records["events"][-1]["event_type"] == "remove_from_cart"
+
+
+@pytest.mark.parametrize("prices,target,held,expected,remaining,gross", [
+    ({"target": 600, "cheap": 500, "dear": 700, "unbought": 5000},
+     {"target": 4}, {"cheap": 4, "dear": 2, "unbought": 1}, {"cheap": 4}, {"dear": 2, "unbought": 1}, 2000),
+    ({"target": 1000, "bulk": 1000, "single": 1100},
+     {"target": 1}, {"bulk": 100, "single": 1}, {"single": 1}, {"bulk": 100}, 1100),
+    ({"target-low": 1500, "target-high": 2500, "cheap": 750, "dear": 2500, "unbought": 5000},
+     {"target-low": 1, "target-high": 1}, {"cheap": 2, "dear": 1, "unbought": 1},
+     {"cheap": 2, "dear": 1}, {"unbought": 1}, 4000),
+], ids=["single-sku-target", "full-line-cost", "two-sku-target"])
+def test_checkout_uses_cart_line_totals_with_full_quantities(factory, monkeypatch, prices, target, held, expected, remaining, gross):
+    from simulate.v4.simulator.raw_store import cart_at
+    def edit(model):
+        model["catalog"] += [dict(product_id=pid, category_id="fixture", unit_price_minor=price)
+                             for pid, price in prices.items()]
+        model["profiles"][0]["checkout_templates"] = [{
+            "items": [{"product_id": pid, "quantity": count} for pid, count in target.items()], "observed_count": 1}]
+    env = factory(horizon_days=7, edit=edit)
+    env.reset(17)
+    monkeypatch.setattr(env, "_plan", lambda: None)
+    at = env.now
+    env._start_session(at, env.episode_end)
+    session = env._active
+    for tick, pid in enumerate(pid for pid, count in held.items() for _ in range(count)):
+        monkeypatch.setattr(env, "_item", lambda *args, selected=pid: selected)
+        session["planned"] = (at + pd.Timedelta(seconds=tick), "cart", 1.)
+        env._emit_action()
+    session["planned"] = (at + pd.Timedelta(seconds=sum(held.values())), "purchase", 1.)
+    env._emit_action()
+    env._close_session("causal_policy_end")
+    env.now = at + pd.Timedelta(minutes=31)
+    tables = env.tables
+    assert tables["orders"].iloc[-1].checkout_source == "cart"
+    assert tables["orders"].iloc[-1].gross_minor == tables["orders"].iloc[-1].paid_minor == gross
+    assert tables["order_items"].groupby("product_id").quantity.sum().to_dict() == expected
+    assert dict(+env.state["cart"]) == cart_at(tables, env.uid, env.now) == remaining
+    assert not tables["events"].event_type.eq("remove_from_cart").any()
+    validate_raw_dataset({name: tables[name] for name in RAW_COLUMNS}, env.records["_metadata"])
+    oracle(env)
 
 
 def test_native_banks_and_raw_history_identical_for_whole_weekly_daily_advances(factory,monkeypatch):
@@ -400,7 +523,8 @@ def test_reward_hook_observes_actual_decision_clock_and_strict_raw39(factory):
     seen=[]
     def shifts(env,at):
         assert env.now==at
-        expected=build_features(env.tables,as_of_at=at).iloc[0][list(EXPANDED_FEATURES)].to_numpy(float)
+        names=WEEKLY_FEATURES if is_weekly(env.records['_metadata']) else EXPANDED_FEATURES
+        expected=build_features(env.tables,as_of_at=at).iloc[0][list(names)].to_numpy(float)
         np.testing.assert_allclose(env._features(),expected,equal_nan=True)
         seen.append(at)
         return {'purchase_reward_shift':0.,'return_logit_shift':0.}

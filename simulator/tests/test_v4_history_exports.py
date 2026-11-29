@@ -1,4 +1,7 @@
 """Minimum history eligibility follows observed shopping time through factual exports."""
+import copy
+import json
+
 import pandas as pd
 import pytest
 
@@ -87,3 +90,64 @@ def test_exports_record_history_and_share_factual_eligibility(history_data, tmp_
     labels = pd.read_parquet(output / "no_purchase_labels.parquet").set_index("customer_id")
     assert log.loc["u1", "eligible_at_assignment"] and not log.loc["u2", "eligible_at_assignment"]
     assert labels.eligible_at_assignment.equals(log.eligible_at_assignment)
+
+
+@pytest.fixture
+def legacy_weekly_history(history_data):
+    from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION, WEEKLY_TIME_SPEC
+
+    tables, metadata = history_data
+    at = pd.Timestamp(metadata["as_of_at"])
+    tables["labels"] = tables["labels"].assign(outcome_end_at=at+pd.Timedelta(weeks=4),
+                                                definition_id="future_no_session_28d_active28d")
+    tables["coupons"]["expires_at"] = at+pd.Timedelta(weeks=4)
+    tables["diagnostics"] = tables["diagnostics"].rename(columns={
+        "no_coupon_return_probability_30d": "no_coupon_return_probability_28d",
+        "coupon_return_probability_30d": "coupon_return_probability_28d"})
+    metadata.update(outcome_window_days=28, eligibility_window_days=28, coupon_validity_days=28,
+                    generation_window_days=30, definition_id="future_no_session_28d_active28d",
+                    generation_definition_id="future_no_session_30d_active28d", parent_dataset_id="original-fixture",
+                    time_spec="weekly_104w_v1", feature_version=LEGACY_WEEKLY_FEATURE_VERSION,
+                    time_windows_days=dict(WEEKLY_TIME_SPEC))
+    return tables, metadata
+
+
+def test_reexported_weekly_v1_facts_declare_v2_units_without_changing_source(legacy_weekly_history, tmp_path):
+    from simulate.v4.time_spec import weekly_metadata
+
+    tables, metadata = legacy_weekly_history
+    before_metadata = copy.deepcopy(metadata)
+    before_tables = {name: frame.copy(deep=True) for name, frame in tables.items()}
+    output, private = tmp_path / "facts", tmp_path / "evaluation_only" / "facts"
+    report = exports.export_tables(tables, metadata, output, private, repetitions=1)
+    panel = pd.read_parquet(output / "weekly_panel.parquet")
+    assert {"session_weeks", "coverage_weeks"} <= set(panel)
+    assert not {"session_seconds", "coverage_seconds"} & set(panel)
+    for key, value in weekly_metadata().items():
+        assert report["analysis_metadata"][key] == value
+    assert report["fingerprint"]["weekly_output_contract"] == weekly_metadata()
+    assert metadata == before_metadata
+    for name, frame in tables.items():
+        pd.testing.assert_frame_equal(frame, before_tables[name])
+    assert exports.export_tables(tables, metadata, output, private, repetitions=1)["reused"]
+
+
+def test_weekly_reexport_preserves_an_old_seconds_cache_and_refuses_reuse(legacy_weekly_history, tmp_path):
+    tables, metadata = legacy_weekly_history
+    output, private = tmp_path / "facts", tmp_path / "evaluation_only" / "facts"
+    report = exports.export_tables(tables, metadata, output, private, repetitions=1)
+    path = output / "weekly_panel.parquet"
+    panel = pd.read_parquet(path)
+    panel["session_weeks"] *= 604800
+    panel["coverage_weeks"] *= 604800
+    panel.rename(columns={"session_weeks": "session_seconds", "coverage_weeks": "coverage_seconds",
+                          "session_duration_complete": "session_seconds_complete"}).to_parquet(path, index=False)
+    report["fingerprint"].pop("weekly_output_contract")
+    report["analysis_metadata"] = metadata
+    report["file_sha256"]["weekly_panel"] = exports._checksum(path)
+    manifest = output / "experiment_export_manifest.json"
+    manifest.write_text(json.dumps(report))
+    before = {file: file.read_bytes() for file in (*output.iterdir(), *private.iterdir())}
+    with pytest.raises(FileExistsError, match="another dataset"):
+        exports.export_tables(tables, metadata, output, private, repetitions=1)
+    assert {file: file.read_bytes() for file in before} == before

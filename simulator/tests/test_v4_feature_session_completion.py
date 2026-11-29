@@ -93,7 +93,8 @@ def test_raw_only_completion_preserves_censoring_and_thirty_minute_clock(dataset
             load_tables(raw_only)
 
 
-def test_weekly_windows_preserve_names_and_exclude_day29(dataset):
+def test_weekly_windows_use_public_week_names_and_exclude_the_fifth_week(dataset):
+    from simulate.v4.weekly_features import WEEKLY_FEATURES
     tables = load_tables(dataset)
     old = T0 - pd.Timedelta(days=29)
     sessions = tables["sessions"]
@@ -105,8 +106,8 @@ def test_weekly_windows_preserve_names_and_exclude_day29(dataset):
     legacy = build_features(tables, as_of_at=T0).set_index("customer_id").loc["u"]
     tables["_metadata"].update(weekly_metadata())
     weekly = build_features(tables, as_of_at=T0).set_index("customer_id").loc["u"]
-    assert legacy.view_count_30d == weekly.view_count_30d + 1
-    assert list(weekly[list(EXPANDED_FEATURES)].index) == list(EXPANDED_FEATURES)
+    assert legacy.view_count_30d == weekly.view_count_4w + 1
+    assert list(weekly[list(WEEKLY_FEATURES)].index) == list(WEEKLY_FEATURES)
     assert feature_window_days({}) == (30, 60, 90)
     assert feature_window_days(tables["_metadata"]) == (28, 56, 91)
     first, middle, last = weekly_calendar("2024-01-01T00:00:00+09:00")

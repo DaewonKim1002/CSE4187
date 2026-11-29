@@ -14,7 +14,9 @@ from simulate.v4.features import (
     BEHAVIOR_FEATURE_VERSION, EXPANDED_FEATURES, EXPANDED_FEATURE_VERSION,
 )
 from simulate.v4.storage import FEATURE_KEYS
-from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, WEEKLY_TIME_SPEC, WEEKLY_TIME_SPEC_VERSION
+from simulate.v4.time_spec import (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION,
+                                  WEEKLY_TIME_SPEC, WEEKLY_TIME_SPEC_VERSION, weekly_metadata)
+from simulate.v4.weekly_features import feature_names_for_version
 
 
 JOIN_KEYS = ("dataset_id", "customer_id", "as_of_at")
@@ -167,18 +169,30 @@ def _numeric(values, name, allow_null=False):
 
 def validate_feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Copy/normalize the current KIT39 store; preserve legitimate feature NULLs."""
-    columns = (*FEATURE_KEYS, *EXPANDED_FEATURES)
+    _frame(frame, (), frame.columns if isinstance(frame, pd.DataFrame) else (), "features")
+    try:
+        versions = frame.expanded_feature_set_version.unique().tolist()
+        if len(versions) != 1:
+            raise ValueError("mixed feature versions")
+        predictors = feature_names_for_version(versions[0])
+    except (AttributeError, ValueError) as error:
+        raise InputValidationError("features: unsupported version or mixed feature versions") from error
+    columns = (*FEATURE_KEYS, *predictors)
     result = _context(_frame(frame, columns, columns, "features"), "features")
     provenance = set(FEATURE_KEYS) - set(CONTEXT_COLUMNS)
     _strings(result, provenance, "features")
     observed_versions = result.expanded_feature_set_version.unique().tolist()
-    weekly = observed_versions == [WEEKLY_FEATURE_VERSION]
+    weekly = observed_versions in ([WEEKLY_FEATURE_VERSION], [LEGACY_WEEKLY_FEATURE_VERSION])
+    observed_version = observed_versions[0]
     contract = frame.attrs.get("feature_contract", {})
     if weekly:
         if (not isinstance(contract, dict) or contract.get("time_spec") != WEEKLY_TIME_SPEC_VERSION
-                or contract.get("feature_version") != WEEKLY_FEATURE_VERSION
+                or contract.get("feature_version") != observed_version
                 or contract.get("time_windows_days") != WEEKLY_TIME_SPEC):
             raise InputValidationError("features: weekly rows require the explicit weekly time contract")
+        if observed_version == WEEKLY_FEATURE_VERSION and any(contract.get(key) != value
+                                                              for key, value in weekly_metadata().items()):
+            raise InputValidationError("features: weekly v2 requires week names and magnitudes")
         local = result.as_of_at.dt.tz_convert("Asia/Seoul")
         if not (local.dt.weekday.eq(0) & local.eq(local.dt.normalize())).all():
             raise InputValidationError("features: weekly cutoff must be Seoul Monday midnight")
@@ -187,7 +201,7 @@ def validate_feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
     versions = {
         "feature_set_version": "kit32-v1",
         "behavior_feature_set_version": BEHAVIOR_FEATURE_VERSION,
-        "expanded_feature_set_version": WEEKLY_FEATURE_VERSION if weekly else EXPANDED_FEATURE_VERSION,
+        "expanded_feature_set_version": observed_version if weekly else EXPANDED_FEATURE_VERSION,
     }
     for column, expected in versions.items():
         if not result[column].eq(expected).all():
@@ -196,7 +210,7 @@ def validate_feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
         raise InputValidationError("features.source_model_sha256: requires a lowercase SHA256 digest")
     if result.source_model_sha256.nunique() != 1:
         raise InputValidationError("features: mixed source_model_sha256 values")
-    for column in EXPANDED_FEATURES:
+    for column in predictors:
         result[column] = _numeric(result[column], f"features.{column}", allow_null=True)
     result.attrs = deepcopy(frame.attrs)
     return result.loc[:, list(columns)]

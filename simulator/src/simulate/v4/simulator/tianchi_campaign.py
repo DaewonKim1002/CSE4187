@@ -20,6 +20,7 @@ from ..configuration import load_config
 from ..features import EXPANDED_FEATURES
 from ..irl import tianchi_daily as daily
 from ..time_spec import weekly_calendar, weekly_metadata
+from ..weekly_features import legacy_model_feature_vector, weekly_feature_vector
 
 
 ACTIVE = [0, 3, 4]
@@ -338,9 +339,10 @@ class TianchiDailyCampaignEnv:
         self.now=until
         self.records["_metadata"]["recorded_through_at"]=until.isoformat()
 
-    def _features(self):
+    def _model_features(self):
+        """Explicit boundary preserving the daily actors' frozen numeric inputs."""
         if self.feature_builder is not None:
-            values=np.asarray(self.feature_builder(self),float)
+            values=legacy_model_feature_vector(self.feature_builder(self))
         else:
             # The incremental engine may already hold a private pending day.
             # Cache its observation only when the corresponding label is released.
@@ -348,6 +350,16 @@ class TianchiDailyCampaignEnv:
             values=np.asarray([np.nan if observation[name] is None else observation[name] for name in EXPANDED_FEATURES])
         if values.shape!=(39,) or np.isinf(values).any():
             raise ValueError("daily public observation must preserve nullable raw39")
+        return values
+
+    def _features(self):
+        """Public weekly observation; private daily source/model state stays unchanged."""
+        if self.feature_builder is not None:
+            values=np.asarray(self.feature_builder(self),float)
+        else:
+            values=weekly_feature_vector(self._model_features())
+        if values.shape!=(39,) or np.isinf(values).any():
+            raise ValueError("daily public observation must preserve nullable weekly39")
         return values
 
     @property

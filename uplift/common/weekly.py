@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, WEEKLY_TIME_SPEC, is_weekly
+from simulate.v4.time_spec import (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION,
+                                  WEEKLY_TIME_SPEC, is_weekly, weekly_metadata)
+from simulate.v4.weekly_features import feature_names_for_version
 from . import schema as S
 
 KEYS = ["dataset_id", "customer_id", "as_of_at"]
@@ -45,8 +47,11 @@ def read_table(path, metadata, name):
 def load_features(path, *, ledger=None):
     """Return all decision customers, provenance and KIT39; do not read future labels."""
     meta = manifest(path)
+    version = meta.get("feature_version")
+    names = list(feature_names_for_version(version))
     if (not is_weekly(meta) or meta.get("time_windows_days") != WEEKLY_TIME_SPEC
-            or meta.get("predictors") != S.KIT39):
+            or version not in (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION)
+            or meta.get("predictors") != names):
         raise ValueError("Uplift requires the canonical KIT39 and explicit weekly 4/8/13-week windows")
     base = directory(path)
     source = {}
@@ -72,7 +77,7 @@ def load_features(path, *, ledger=None):
     features = read_table(path, meta, "feature_store.parquet")
     if "dataset_id" not in features:
         features["dataset_id"] = source.get("dataset_id", meta.get("dataset_id"))
-    required = [*KEYS, "snapshot_id", *S.KIT39]
+    required = [*KEYS, "snapshot_id", *names]
     if not set(required) <= set(features) or features[KEYS + ["snapshot_id"]].isna().any().any():
         raise ValueError("Uplift requires complete customer/snapshot identity and KIT39")
     if (features.empty or features.duplicated(KEYS).any() or features.customer_id.duplicated().any()
@@ -106,10 +111,14 @@ def load_features(path, *, ledger=None):
     for name in ("currency", "amount_unit"):
         if name not in features and name in source:
             features[name] = source[name]
-    if "expanded_feature_set_version" in features and not features.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all():
+    if "expanded_feature_set_version" in features and not features.expanded_feature_set_version.eq(version).all():
         raise ValueError("Feature rows disagree with the weekly feature version")
-    features.attrs = {"input_contract": {"time_spec": meta["time_spec"],
-        "feature_version": WEEKLY_FEATURE_VERSION, "time_windows_days": meta["time_windows_days"]},
+    contract = weekly_metadata() if version == WEEKLY_FEATURE_VERSION else {
+        "time_spec": meta["time_spec"], "feature_version": version,
+        "time_windows_days": meta["time_windows_days"]}
+    if version == WEEKLY_FEATURE_VERSION and any(meta.get(key) != value for key, value in contract.items()):
+        raise ValueError("Uplift requires the weekly v2 feature units contract")
+    features.attrs = {"input_contract": contract,
         "feature_manifest": meta, "source_metadata": source,
         "raw_database_sha256_verified": ledger is not None,
         "feature_directory": str(base.resolve())}
@@ -170,8 +179,11 @@ def load_dataset(path, *, for_training=True, ledger=None):
     mature = ~rows.is_censored.astype(bool) & rows.outcome_end_at.le(rows.observation_end_at)
     if "purchased_28d" in rows:
         target = pd.to_numeric(rows.purchased_28d, errors="raise")
-        eligible = (rows.visit_recency_days.ge(0) & rows.visit_recency_days.le(28)
-                    & rows.observed_tenure_days.ge(WEEKLY_TIME_SPEC["min_history_days"]))
+        weekly = attrs["input_contract"]["feature_version"] == WEEKLY_FEATURE_VERSION
+        recency = rows["visit_recency_weeks" if weekly else "visit_recency_days"]
+        tenure = rows["observed_tenure_weeks" if weekly else "observed_tenure_days"]
+        eligible = (recency.ge(0) & recency.le(4 if weekly else 28)
+                    & tenure.ge(13 if weekly else WEEKLY_TIME_SPEC["min_history_days"]))
     else:
         experiment = read_table(path, meta, "experiment_log.parquet")
         experiment["as_of_at"] = pd.to_datetime(experiment.as_of_at, utc=True)

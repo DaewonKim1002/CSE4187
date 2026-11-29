@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from simulate.v4.time_spec import weekly_metadata
+from simulate.v4.time_spec import weekly_metadata, WEEKLY_FEATURE_VERSION
+from simulate.v4.weekly_features import WEEKLY_FEATURES
 from uplift.common import schema as S
 from uplift.common.weekly import load_features, sha256
 from uplift.common.simulator import load_feature_dataset
@@ -15,6 +16,40 @@ from uplift.Tlearner import TLearner
 from uplift.Xlearner import XLearner
 from uplift.Hlearner import HLearner
 from uplift.api import bind_training_contract, predict_for_strategy
+
+WEEKLY_KIT39 = list(WEEKLY_FEATURES)
+WEEKLY_MODEL_FEATURES = S.features_for_version(WEEKLY_FEATURE_VERSION)
+
+
+@pytest.mark.parametrize("version", ["kit39-weekly-4-8-13w-v1", WEEKLY_FEATURE_VERSION])
+def test_weekly_version_cannot_fall_back_to_legacy_calendar_raw_features(version):
+    from types import SimpleNamespace
+    from uplift.common.features import build_dataset
+    with pytest.raises(ValueError, match="Weekly data requires load_feature_dataset"):
+        build_dataset(SimpleNamespace(metadata={"feature_version": version}))
+
+
+def test_shared_sqlite_reader_validates_weekly_names_units_and_registry_order():
+    import sqlite3
+    from common.simulator_features import read_kit_features
+    with sqlite3.connect(":memory:") as connection:
+        pd.DataFrame({"ordinal": range(39), "feature_name": WEEKLY_KIT39,
+                      "feature_set_version": WEEKLY_FEATURE_VERSION}).to_sql("feature_registry", connection, index=False)
+        frame = pd.DataFrame([{**dict.fromkeys(WEEKLY_KIT39, 2.), "dataset_id": "d",
+            "customer_id": "u", "as_of_at": "2025-01-06T00:00:00+09:00", "snapshot_id": "u:t0"}])
+        frame.to_sql("features", connection, index=False)
+        pd.DataFrame({"key": list(weekly_metadata()), "value_json":
+            [json.dumps(value) for value in weekly_metadata().values()]}).to_sql("metadata", connection, index=False)
+        result = read_kit_features(connection, WEEKLY_KIT39)
+        assert result.visit_recency_weeks.iloc[0] == 2.
+        assert list(result)[4:] == WEEKLY_KIT39
+        connection.execute("UPDATE feature_registry SET ordinal=-ordinal")
+        with pytest.raises(ValueError, match="names and order"):
+            read_kit_features(connection, WEEKLY_KIT39)
+        connection.execute("UPDATE feature_registry SET ordinal=-ordinal")
+        connection.execute("UPDATE metadata SET value_json='\"days\"' WHERE key='feature_time_unit'")
+        with pytest.raises(ValueError, match="week names and magnitudes"):
+            read_kit_features(connection, WEEKLY_KIT39)
 
 
 def make_export(root, *, dataset="train", probability=.25, randomized=True, daily=False, incomplete=False):
@@ -26,12 +61,12 @@ def make_export(root, *, dataset="train", probability=.25, randomized=True, dail
     features = pd.DataFrame({"customer_id": ids, "dataset_id": dataset, "as_of_at": at,
         "snapshot_id": [f"{uid}:{at.isoformat()}" for uid in ids], "reference_week": at,
         "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01"})
-    for name in S.KIT39:
+    for name in WEEKLY_KIT39:
         features[name] = np.arange(16, dtype=float) / 16
-    features["visit_recency_days"] = 2.
-    features["observed_tenure_days"] = 100.
+    features["visit_recency_weeks"] = 2. / 7
+    features["observed_tenure_weeks"] = 100. / 7
     if daily:
-        features[["net_spend_30d", "cart_qty_current", "mean_net_order_value_30d"]] = np.nan
+        features[["net_spend_4w", "cart_qty_current", "mean_net_order_value_4w"]] = np.nan
     ledger = root / "raw.sqlite"
     ledger.write_bytes(("engineering fixture " + dataset).encode())
     checksum = sha256(ledger)
@@ -50,7 +85,7 @@ def make_export(root, *, dataset="train", probability=.25, randomized=True, dail
         treatment=[int(i < round(16 * probability)) for i in range(16)],
         assignment_probability=probability)
     assignments.to_parquet(folder / "treatments.parquet", index=False)
-    meta = {**weekly_metadata(), "predictors": S.KIT39, "raw_database_sha256": checksum,
+    meta = {**weekly_metadata(), "predictors": WEEKLY_KIT39, "raw_database_sha256": checksum,
             "file_sha256": {p.name: sha256(p) for p in folder.iterdir()}}
     (folder / "manifest.json").write_text(json.dumps(meta))
     source = {**weekly_metadata(), "dataset_id": dataset, "randomized_assignment": randomized}
@@ -71,9 +106,9 @@ def test_weekly_quarter_assignment_retains_missing_predictors_and_outcomes(tmp_p
     data = load_feature_dataset(path, ledger=ledger)
     assert len(data) == 16 and data.attrs["assignment_probability"] == .25
     assert data.attrs["dataset_id"] == "train"
-    assert data.net_spend_30d.isna().all() and pd.isna(data.y.iloc[0])
+    assert data.net_spend_4w.isna().all() and pd.isna(data.y.iloc[0])
     assert data.y.iloc[1:].tolist() == [1., 0.] * 7 + [1.]
-    assert list(data[S.KIT39]) == S.KIT39
+    assert list(data[WEEKLY_KIT39]) == WEEKLY_KIT39
 
 
 def test_none_predicts_but_cannot_fit(tmp_path):
@@ -103,7 +138,7 @@ def test_feature_clock_and_ledger_tampering_are_rejected(tmp_path):
 def test_actual_learners_save_reload_and_strategy_handoff_without_future_files(tmp_path, learner):
     path, _ = make_export(tmp_path / "train", daily=True)
     data = load_feature_dataset(path)
-    model = learner().fit(data[S.FEATURES], data.treatment, data.y, .25)
+    model = learner().fit(data[WEEKLY_MODEL_FEATURES], data.treatment, data.y, .25)
     bind_training_contract(model, data)
     file = tmp_path / "model.pkl"
     model.save(file)
@@ -135,6 +170,31 @@ def test_explicit_assignment_can_be_read_without_causal_training(tmp_path):
     with pytest.raises(ValueError, match="randomized"):
         load_feature_dataset(path)
     assert len(load_feature_dataset(path, for_training=False)) == 16
+
+
+def test_saved_weekly_v1_fit_uses_an_explicit_value_preserving_adapter(tmp_path):
+    from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION
+    from simulate.v4.weekly_features import legacy_model_feature_frame
+    path, _ = make_export(tmp_path / "train")
+    public = load_feature_dataset(path)
+    legacy = legacy_model_feature_frame(public)
+    legacy.attrs = {**public.attrs, "input_contract": {
+        key: value for key, value in weekly_metadata().items()
+        if key in ("time_spec", "feature_version", "time_windows_days")}}
+    legacy.attrs["input_contract"]["feature_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    model = TLearner(make_model=classifier).fit(legacy[S.FEATURES], legacy.treatment, legacy.y, .25)
+    bind_training_contract(model, legacy)
+    file = tmp_path / "legacy.pkl"
+    model.save(file)
+    target, _ = make_export(tmp_path / "target", dataset="new", randomized=False)
+    current = load_features(target)
+    expected = model.predict(legacy_model_feature_frame(current)[S.FEATURES])
+    result = predict_for_strategy(file, target)
+    pd.testing.assert_frame_equal(result.frame[["p0", "p1", "uplift_score"]], expected)
+    assert result.producer_metadata["feature_compatibility_adapter"] == "kit39-weekly-v2-to-fitted-v1"
+    assert result.producer_metadata["fitted_input_contract"]["feature_version"] == LEGACY_WEEKLY_FEATURE_VERSION
+    assert result.producer_metadata["input_contract"]["feature_version"] == WEEKLY_FEATURE_VERSION
+    assert legacy.visit_recency_days.equals(public.visit_recency_weeks * 7)
 
 
 def test_retention_peer_caller_uses_maintained_t_x_h_models(tmp_path, monkeypatch):

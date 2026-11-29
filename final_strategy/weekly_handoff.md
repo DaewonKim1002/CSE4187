@@ -40,7 +40,7 @@ main에는 전략 실행 코드가 없고 `docs/request.md`의 6개 분류 예�
 
 | segment | 규칙 |
 |---|---|
-| newly_observed | 관측 이력이 `new_history_days`보다 짧음. 실제 가입일·잠재 lifecycle을 추측하지 않음 |
+| newly_observed | 관측 이력이 `new_history_weeks`보다 짧음. 실제 가입일·잠재 lifecycle을 추측하지 않음 |
 | high_value_persuadable | 신규가 아니며 양의 구매 Uplift·설정한 이탈 위험 이상·고가치 |
 | low_value_persuadable | 위 조건의 저가치 |
 | high_value_sure_thing | 신규가 아니며 구매 Uplift가 0 근처·미발송 구매 확률 높음·고가치 |
@@ -208,7 +208,7 @@ snapshot·원장 SHA, 배정 시각·전략군과 원래 배정 확률이 필요
   "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01",
   "high_value_threshold": 100, "churn_threshold": 0.5,
   "uplift_tolerance": 0.05, "baseline_purchase_threshold": 0.5,
-  "new_history_days": 91,
+  "new_history_weeks": 13,
   "eligible_segments": ["newly_observed", "high_value_persuadable", "low_value_persuadable"]
 }
 ```

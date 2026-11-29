@@ -11,12 +11,12 @@ import time
 import numpy as np
 import pandas as pd
 
-from ..features import EXPANDED_FEATURES
+from ..weekly_features import WEEKLY_FEATURES, feature_names_for_version, weekly_feature_frame
 from ..irl.source_contract import file_sha
 from ..simulator.engine import SimulationResult
 from ..simulator.raw_store import RAW_COLUMNS, load_raw_dataset
 from ..storage import _sql_frame, materialize_features
-from ..time_spec import weekly_metadata
+from ..time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
 from ..simulator.coupon_assignment import resolve_coupon_assignment, assign_coupons
 
 
@@ -35,7 +35,7 @@ def _daily_weekly(days,uid,t0):
         selected=days.loc[days.day_start.ge(lower)&days.day_start.lt(lower+pd.Timedelta(days=7))]
         rows.append(dict(customer_id=uid,as_of_at=t0,snapshot_id=f'{uid}:{t0.isoformat()}',reference_week=lower,
             sessions=int((selected.view|selected.purchase).sum()),purchases=int(selected.purchase.sum()),
-            net_revenue_minor=np.nan,views=int(selected.view.sum()),session_seconds=np.nan))
+            net_revenue_minor=np.nan,views=int(selected.view.sum()),session_weeks=np.nan))
     return rows
 
 
@@ -67,8 +67,8 @@ def _daily_snapshots(days, snapshots):
             'purchase':past.purchase.astype(bool)})
         values=public_observation(history,model_date(at),source_contract={'feature_windows_days':[28,56,91]})
         rows.append({'customer_id':uid,'as_of_at':at,'snapshot_id':f'{uid}:{at.isoformat()}',**values})
-    result=pd.DataFrame(rows)
-    result[list(EXPANDED_FEATURES)]=result[list(EXPANDED_FEATURES)].astype(float)
+    result=weekly_feature_frame(pd.DataFrame(rows))
+    result[list(WEEKLY_FEATURES)]=result[list(WEEKLY_FEATURES)].astype(float)
     return result
 
 
@@ -100,7 +100,7 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
         raise ValueError('export domain differs from the canonical campaign')
     if env.warmup_days!=364 or env.horizon_days!=364:raise ValueError('exports require52past+52future weeks')
     response=env.canonical_adapter._model
-    if response.get('new_world_calibrated') is not True:raise ValueError('fresh-world coupon calibration is required')
+    if getattr(env,'canonical_calibration_current',False) is not True:raise ValueError('fresh-world coupon calibration is required')
     legacy=None
     if spec['mode']=='auto':
         legacy=np.r_[np.zeros(customers//2,dtype=int),np.ones(customers//2,dtype=int)]
@@ -118,15 +118,15 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             reset_started=time.monotonic()
             values=np.asarray(env.reset(_seed(seed,domain,user)),float)
             if values.shape!=(39,) or np.isinf(values).any():raise ValueError('campaign reset requires exactly39 finite-or-unavailable predictors')
-            tenure=values[EXPANDED_FEATURES.index('observed_tenure_days')]
-            recency=values[EXPANDED_FEATURES.index('visit_recency_days')]
-            if np.isfinite(tenure) and tenure<91:raise ValueError('campaign exports require at least13weeks of observed history')
-            if np.isfinite(recency) and recency>28:raise ValueError('campaign exports require activity in the preceding4weeks')
+            tenure=values[WEEKLY_FEATURES.index('observed_tenure_weeks')]
+            recency=values[WEEKLY_FEATURES.index('visit_recency_weeks')]
+            if np.isfinite(tenure) and tenure<13:raise ValueError('campaign exports require at least13weeks of observed history')
+            if np.isfinite(recency) and recency>4:raise ValueError('campaign exports require activity in the preceding4weeks')
             reset_seconds=time.monotonic()-reset_started
             uid,t0=env.uid,env.now
             if identity is not None and str(uid)!=cohort[user]:raise ValueError('campaign customer ID differs from its declared seed identity')
             customer_start[uid]=env.origin.isoformat()
-            snapshots.append({'customer_id':uid,'as_of_at':t0,'snapshot_id':f'{uid}:{t0.isoformat()}',**dict(zip(EXPANDED_FEATURES,values))})
+            snapshots.append({'customer_id':uid,'as_of_at':t0,'snapshot_id':f'{uid}:{t0.isoformat()}',**dict(zip(WEEKLY_FEATURES,values))})
             assignments.append(dict(customer_id=uid,as_of_at=t0,assigned_at=t0,treatment=int(action),
                 assignment_probability=float(propensity),coupon_action=int(action),policy_id='no_new_coupon'))
             future_started=time.monotonic()
@@ -232,7 +232,7 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             combined['treatments'].to_parquet(feature_dir/'treatments.parquet',index=False)
             pd.DataFrame(daily_weeks).to_parquet(feature_dir/'clv_weekly_inputs.parquet',index=False)
             _json(output/'manifest.json',metadata)
-            feature_manifest={**weekly_metadata(),'predictors':list(EXPANDED_FEATURES),
+            feature_manifest={**weekly_metadata(),'feature_set_version':WEEKLY_FEATURE_VERSION,'predictors':list(WEEKLY_FEATURES),
                 'data_contract':'tianchi_daily_campaign','clv_target':'future_purchase_days_52w',
                 'clv_units':'purchase-presence dates; not monetary CLV','source_monetary_values_observed':False,
                 'file_sha256':{p.name:file_sha(p) for p in feature_dir.iterdir()}}
@@ -246,11 +246,11 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             feature_dir=output/'features'
         actual=pd.read_parquet(feature_dir/'feature_store.parquet').set_index('customer_id')
         expected=expected.set_index('customer_id')
-        np.testing.assert_allclose(actual.loc[expected.index,list(EXPANDED_FEATURES)],expected[list(EXPANDED_FEATURES)],equal_nan=True,rtol=1e-10,atol=1e-10)
+        np.testing.assert_allclose(actual.loc[expected.index,list(WEEKLY_FEATURES)],expected[list(WEEKLY_FEATURES)],equal_nan=True,rtol=1e-10,atol=1e-10)
         result={'status':'actual104week_factual_export_verified','domain':domain,'customers':customers,
             'production_export':not bool(response.get('engineering_fixture_only')),
             'assignment_counts':{'0':int((treatment==0).sum()),'1':int(treatment.sum())},
-            'coupon_assignment':assignment_metadata,'weeks':[52,52],'predictors':list(EXPANDED_FEATURES),
+            'coupon_assignment':assignment_metadata,'weeks':[52,52],'predictors':list(WEEKLY_FEATURES),
             'public_predictor_count':39,'snapshot_raw_recalculation_matches':True,'sqlite_reload_verified':True,
             'control_only52week_clv':True,'clv_target':'future_purchase_days_52w' if daily else 'future_revenue_12m',
             'clv_target_units':'purchase-presence dates proxy' if daily else 'declared native minor units',
@@ -268,7 +268,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
 def load_campaign_inputs(directory,task):
     """Read factual labels separately from exactly39 preassignment predictors."""
     directory=Path(directory);manifest=json.loads((directory/'features/manifest.json').read_text())
-    if manifest.get('predictors')!=list(EXPANDED_FEATURES):raise ValueError('campaign predictor contract changed')
+    predictors=feature_names_for_version(manifest.get('feature_set_version',manifest.get('feature_version')))
+    if manifest.get('predictors')!=list(predictors):raise ValueError('campaign predictor contract changed')
     for name,sha in manifest['file_sha256'].items():
         if file_sha(directory/'features'/name)!=sha:raise ValueError('campaign materialization changed')
     features=pd.read_parquet(directory/'features/feature_store.parquet')
@@ -282,4 +283,4 @@ def load_campaign_inputs(directory,task):
     else:raise ValueError('task must be retention, uplift or clv')
     if rows.empty or rows[target].isna().any():
         raise ValueError('campaign task lacks mature factual targets; CLV requires untreated customers with52weeks of followup')
-    return rows[keys+['treatment']],rows[list(EXPANDED_FEATURES)],rows[target]
+    return rows[keys+['treatment']],rows[list(predictors)],rows[target]

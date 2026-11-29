@@ -7,9 +7,9 @@ import pandas as pd
 
 from simulate.v4.storage import FEATURE_KEYS
 from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
+from simulate.v4.weekly_features import WEEKLY_FEATURES
 from .inputs import IntegratedInputs, PredictionBatch, integrate_inputs, load_feature_store
 from .retention_prediction_adapter import DEFINITION, STATUSES
-from .uplift_prediction_adapter import UPLIFT_FEATURES
 from .validation import (CONTEXT_COLUMNS, JOIN_KEYS, PredictionMetadata, InputValidationError,
                          _context, _numeric, _times, validate_feature_frame)
 from .weekly_validation import PredictionMetadata as WeeklyMetadata
@@ -106,12 +106,14 @@ def adapt_weekly_predictions(features, *, retention, uplift, clv,
                              expected_retention_policy="observed_experiment_mix",
                              allow_mixed_clv_for_development=False):
     """Adapt previously computed batches. Only explicit Retention statuses exclude rows."""
-    from uplift.common.schema import FEATURES
+    from uplift.common.schema import features_for_version
 
     source = validate_feature_frame(features)
     _require(source.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
              and source.as_of_at.nunique() == 1, "weekly adapter requires one weekly cutoff")
-    _require(tuple(FEATURES) == UPLIFT_FEATURES and len(FEATURES) == 36, "KIT36 registry mismatch")
+    uplift_features = features_for_version(WEEKLY_FEATURE_VERSION)
+    _require(tuple(uplift_features) == tuple(name for name in WEEKLY_FEATURES
+             if name not in WEEKLY_FEATURES[24:27]) and len(uplift_features) == 36, "KIT36 registry mismatch")
     objects = {"churn": retention, "uplift": uplift, "clv": clv}
     producers = {role: deepcopy(obj.producer_metadata) for role, obj in objects.items()}
     declarations = {
@@ -121,7 +123,7 @@ def adapt_weekly_predictions(features, *, retention, uplift, clv,
     }
     rows = {role: _align(source, obj.frame, role, declarations[role].horizon_value)
             for role, obj in objects.items()}
-    roster = source[[*FEATURE_KEYS, "observed_tenure_days"]].copy()
+    roster = source[[*FEATURE_KEYS, "observed_tenure_weeks"]].copy()
     r = rows["churn"]
     rp = producers["churn"]
     clock = weekly_metadata()

@@ -149,7 +149,9 @@ def analyze_uplift(inputs: IntegratedInputs, experiment_log, *, evidence: Experi
     churn_cuts = _sequence(churn_cuts, "churn_cuts")
     _check(all(isinstance(f, str) for f in extra_features), "KIT39 feature names must be strings")
     features = [*BASE_FEATURES, *extra_features]
-    _check(len(set(features)) == len(features) and set(extra_features) <= set(EXPANDED_FEATURES),
+    from simulate.v4.weekly_features import feature_names_for_version
+    version = inputs.data.expanded_feature_set_version.iloc[0]
+    _check(len(set(features)) == len(features) and set(extra_features) <= set(feature_names_for_version(version)),
            "extra_features must be unique pre-assignment KIT39 features")
     _check(model_config is None or isinstance(model_config, ResidualConfig), "invalid residual model config")
     validated = _revalidate(inputs)
