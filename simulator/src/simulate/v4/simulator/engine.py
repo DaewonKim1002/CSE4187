@@ -299,6 +299,10 @@ class EcommerceSimulator:
         if checkout_spending is not None:
             from ..irl import fit_checkout_spending
             fit_checkout_spending.validate_spending_model(checkout_spending)
+            fulfillment = checkout_spending.get("cart_fulfillment") or {}
+            if ("cart_expiry_weeks" in fulfillment
+                    and fulfillment["cart_expiry_weeks"] != self.cart_expiry_weeks):
+                raise ValueError("checkout cart fulfillment must match the configured cart expiry weeks")
             runtime_hashes["fit_checkout_spending"] = hashlib.sha256(Path(fit_checkout_spending.__file__).read_bytes()).hexdigest()
         if checkout_kernel is not None:
             if not checkout_episodes:
@@ -988,7 +992,8 @@ class EcommerceSimulator:
                     elif action == "purchase":
                         if checkout_episodes:
                             basket = checkout_basket(profile, state)
-                            basket = align_checkout_basket(basket, profile, products_by_id, rng, cart=state["cart"])
+                            basket = align_checkout_basket(basket, profile, products_by_id, rng, cart=state["cart"],
+                                cart_fulfillment=checkout_spending.get("cart_fulfillment") if checkout_spending else None)
                             held_units = sum(min(state["cart"][pid], quantity) for pid, quantity in basket.items())
                             interaction_units = sum(basket.values())
                             source = "cart" if held_units == interaction_units else "mixed" if held_units else "buy_now"
@@ -1476,12 +1481,14 @@ class EcommerceSimulator:
             "shopping_choice_unit": model.get("choice_unit", "source_item_interaction"),
             "checkout_quantity_policy": CHECKOUT_QUANTITY_POLICY,
             "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
+            "checkout_policy_version": 2,
             "cart_expiry_weeks": self.cart_expiry_weeks,
             "checkout_template_scope_counts": dict(checkout_scopes),
             "checkout_generation": ({"type": checkout_spending["type"], "schema_version": checkout_spending["schema_version"],
                 "fit": checkout_spending["fit"], "preference_clock": "one private draw per synthetic customer, fixed across all purchases",
                 "pool": "source-supported joint size/price frequencies times conditional/marginal Gaussian density ratio",
-                "cart_budget": "sampled order is a soft target for whole cart-line selection; not a hard budget",
+                "cart_budget": "sampled checkout bounds each allocated SKU quantity; observed cart fraction guides partial fulfillment; remaining sampled units are direct purchases",
+                "cart_fulfillment": checkout_spending.get("cart_fulfillment"),
                 "replaces": "last-price transition kernel; no independent size draw", "causal_effect_identified": False}
                 if checkout_spending is not None else {"type": checkout_kernel["type"], "loc": checkout_kernel["loc"],
                 "scale": checkout_kernel["scale"], "training_transitions": checkout_kernel["training_transitions"],
@@ -1501,9 +1508,9 @@ class EcommerceSimulator:
                 ("prices are fixed by the supplied product catalog" if product_input is not None
                  else "synthetic SKU prices are sampled from aggregate price bins" if population is not None
                  else "fixed product price is positive observed source mode"),
-                ("initial cart empty; generated checkouts choose whole held SKU lines toward personalized order targets; unselected SKUs remain; direct purchase only with an empty cart"
+                ("initial cart empty; sampled personalized checkout quantities bound partial cart fulfillment; remaining template units are direct; unpurchased held units remain"
                  if population is not None else
-                 "initial cart empty; checkout templates set soft targets for whole held SKU selection; direct purchase only with an empty cart; source rows are unit proxies"
+                 "initial cart empty; source checkout template quantities bound partial held SKU selection; unpurchased units remain; source rows are unit proxies"
                  if checkout_episodes else "initial cart empty; additions one unit; cart purchases checkout the whole basket"), "first observed event is not an actual source signup",
                 "signup is supplied or structural uniform sampling, not verified source signup; lifecycle ENTRY/HOME/EXIT uses observed sessions and elapsed 28-day inactivity only",
                 ("30d activity windows and retention calibration alter absolute source visit rates" if target is not None

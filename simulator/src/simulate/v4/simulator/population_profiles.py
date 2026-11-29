@@ -6,8 +6,8 @@ import numpy as np
 
 
 GAP_SECONDS = (0, 1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 360, 600, 900, 1200, 1800)
-CHECKOUT_QUANTITY_POLICY = "all_held_units_per_selected_sku"
-CHECKOUT_SELECTION_POLICY = "cart_first_whole_sku_lines_toward_personalized_order_target"
+CHECKOUT_QUANTITY_POLICY = "source_template_bounded_partial_sku"
+CHECKOUT_SELECTION_POLICY = "observed_cart_fraction_then_price_matched_partial_sku_and_direct_remainder"
 
 
 def _price_band(price):
@@ -215,35 +215,54 @@ def prepare_population(population, products, rng, *, catalog_index=None):
     return groups, draw_profile
 
 
-def _select_cart_lines(basket, held, profile, products_by_id):
-    """Select whole held lines against the sampled order's soft targets."""
-    target_units = sum(basket.values())
-    target_gross = sum(products_by_id[sku]["unit_price_minor"] * qty for sku, qty in basket.items())
-    target_price = target_gross / target_units
+def _select_cart_lines(basket, held, profile, products_by_id, budget):
+    """Match sampled lines by unit price; retain unfilled sampled units directly."""
     preference = profile.get("product_weights", {})
-    selected, units, gross = {}, 0, 0
-    amounts = {sku: products_by_id[sku]["unit_price_minor"] * qty for sku, qty in held.items()}
-    # shortcut: greedy SKU selection is not optimal; use subset search if exact budget matching is required.
-    while held and len(selected) < len(basket):
-        affordable = [sku for sku in held if amounts[sku] <= target_gross - gross]
-        sku = min(affordable or held, key=lambda pid: (
-            abs(target_gross - gross - amounts[pid]),
-            abs(target_units - units - held[pid]),
-            abs(products_by_id[pid]["unit_price_minor"] - target_price),
-            -preference.get(pid, 0), pid not in basket, pid))
-        if selected and abs(target_gross - gross - amounts[sku]) >= abs(target_gross - gross):
-            break
-        selected[sku] = held.pop(sku)
-        units += selected[sku]
-        gross += amounts[sku]
-    return selected
+    result = Counter()
+    for target, quantity in basket.items():
+        candidates = [sku for sku in held if sku == target or sku not in basket] if budget else []
+        take = 0
+        if candidates:
+            sku = min(candidates, key=lambda pid: (
+                abs(products_by_id[pid]["unit_price_minor"] - products_by_id[target]["unit_price_minor"]),
+                -preference.get(pid, 0), pid != target, pid))
+            take = min(held.pop(sku), quantity, budget)
+            result[sku] += take
+            budget -= take
+        if quantity > take:
+            result[target] += quantity - take
+    return dict(result)
 
 
-def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None):
-    """Choose whole cart lines toward a personalized order target, or buy directly."""
+def _cart_unit_budget(fulfillment, capacity, rng):
+    if fulfillment is None:
+        return capacity
+    rows = fulfillment.get("fraction_counts") if isinstance(fulfillment, dict) else None
+    if (not isinstance(fulfillment, dict) or fulfillment.get("type") != "source_observed_checkout_cart_fraction"
+            or not isinstance(rows, list) or not rows or any(not isinstance(row, list) or len(row) != 3
+            or any(type(value) is not int for value in row)
+            or not 0 <= row[0] <= row[1] or row[1] <= 0 or row[2] <= 0 for row in rows)):
+        raise ValueError("cart fulfillment requires observed finite capacity fractions")
+    counts = np.asarray([row[2] for row in rows], float)
+    if not np.isfinite(counts).all() or not np.isfinite(counts.sum()):
+        raise ValueError("cart fulfillment frequencies must be finite")
+    numerator, denominator, _ = rows[int(rng.choice(len(rows), p=counts / counts.sum()))]
+    budget, remainder = divmod(capacity * numerator, denominator)
+    return budget + int(bool(remainder) and rng.random() < remainder / denominator)
+
+
+def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, cart_fulfillment=None):
+    """Preserve sampled checkout size while selecting partial cart and direct units."""
+    if not basket or any(not _positive_integer(quantity) for quantity in basket.values()):
+        raise ValueError("checkout target quantities must be positive integers")
     held = {sku: quantity for sku, quantity in (cart or {}).items() if quantity > 0}
     if held:
-        return _select_cart_lines(basket, held, profile, products_by_id)
+        if any(not _positive_integer(quantity) for quantity in held.values()):
+            raise ValueError("held cart quantities must be positive integers")
+        capacity = min(sum(held.values()), sum(basket.values()))
+        budget = _cart_unit_budget(cart_fulfillment, capacity, rng)
+        # Source fractions guide allocation; a coincident direct SKU may consume held units too.
+        return _select_cart_lines(basket, held, profile, products_by_id, budget)
     share = profile.get("checkout_preference_share", 0)
     favorites_by_price = defaultdict(list)
     for sku in reversed(profile.get("product_weights", {})):

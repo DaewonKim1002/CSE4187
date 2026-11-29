@@ -145,6 +145,10 @@ class MainCampaignEnv:
             validate_model(self.return_state_model)
         self.latent = self.model.get("latent_shopping")
         self.population = self.model.get("population")
+        fulfillment = ((self.population or {}).get("checkout_spending") or {}).get("cart_fulfillment") or {}
+        if ("cart_expiry_weeks" in fulfillment
+                and fulfillment["cart_expiry_weeks"] != self.cart_expiry_weeks):
+            raise ValueError("checkout cart fulfillment must match the configured cart expiry weeks")
         if not self.latent or (self.population is None and (not self.model.get("profiles") or not self.model.get("catalog"))):
             raise ValueError("Main campaigns require source profiles/catalog or calibrated population assets")
         if self.population is not None:
@@ -469,6 +473,7 @@ class MainCampaignEnv:
             "checkout_spending_type": (self.population.get("checkout_spending") or {}).get("type") if self.population else None,
             "checkout_quantity_policy": CHECKOUT_QUANTITY_POLICY,
             "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
+            "checkout_policy_version": 2,
             "cart_expiry_weeks": self.cart_expiry_weeks,
             "source_observation_mode": self.source_observation_mode,
             "calibration_component_conditioning": None if self.component_conditioning is None else self.component_conditioning.tolist()}
@@ -742,7 +747,9 @@ class MainCampaignEnv:
     def _purchase(self, at, session):
         basket=self._basket()
         from .population_profiles import align_checkout_basket
-        basket=align_checkout_basket(basket,self.profile,self.products,self.rng,cart=self.state["cart"])
+        spending = self.population.get("checkout_spending") if self.population is not None else None
+        basket=align_checkout_basket(basket,self.profile,self.products,self.rng,cart=self.state["cart"],
+            cart_fulfillment=spending.get("cart_fulfillment") if spending else None)
         units=sum(basket.values());state=self.state
         held=sum(min(state["cart"][pid],qty) for pid,qty in basket.items())
         source="cart" if held==units else "mixed" if held else "buy_now"

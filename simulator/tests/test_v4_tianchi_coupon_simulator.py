@@ -313,7 +313,9 @@ def test_coupon_checkout_reconciles_persistent_cart_and_integer_money(checkout_f
         before=Counter(cart_at(tables,event.customer_id,event.event_at,order.purchase_event_id,metadata=result.metadata))
         items=tables["order_items"].loc[tables["order_items"].order_id.eq(order.order_id)]
         basket=Counter(dict(zip(items.product_id,items.quantity.astype(int))))
-        assert before and basket == before and order.checkout_source == "cart"
+        held_units = sum(min(quantity, basket[pid]) for pid, quantity in before.items())
+        assert before and held_units > 0
+        assert order.checkout_source == ("cart" if held_units == sum(basket.values()) else "mixed")
         expected={pid:quantity-min(quantity,basket[pid]) for pid,quantity in before.items()
                   if quantity-min(quantity,basket[pid])>0}
         assert cart_at(tables,event.customer_id,event.event_at+pd.Timedelta(nanoseconds=1),metadata=result.metadata)==expected

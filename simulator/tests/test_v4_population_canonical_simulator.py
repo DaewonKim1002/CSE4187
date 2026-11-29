@@ -90,3 +90,14 @@ def test_bundled_population_generates_and_loads_native_four_week_outcomes(tmp_pa
     loaded = load_tables(tmp_path / 'native')
     assert loaded['_metadata']['generation_time_spec'] == 'native_4w_v1'
     assert loaded['labels'].definition_id.eq('future_no_session_28d_active28d').all()
+
+
+def test_checkout_fulfillment_rejects_a_different_cart_expiry():
+    from simulate.v4.simulator.main_campaign import MainCampaignEnv
+
+    config = load_config(POPULATION_CONFIG)
+    config['source_simulation']['cart_expiry_weeks'] = 8
+    with pytest.raises(ValueError, match='fulfillment.*cart expiry'):
+        MainCampaignEnv(config, warmup_days=28, min_history_days=0, horizon_days=7)
+    with pytest.raises(ValueError, match='fulfillment.*cart expiry'):
+        EcommerceSimulator(config).generate(n_customers=8, weeks=104)

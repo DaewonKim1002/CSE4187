@@ -66,7 +66,7 @@ def _basket(items):
     return result
 
 
-def test_checkout_episode_buys_five_held_units_and_replays_cart(checkout_fixture, tmp_path, monkeypatch):
+def test_checkout_episode_buys_source_sized_units_and_replays_remaining_cart(checkout_fixture, tmp_path, monkeypatch):
     from simulate.v4.irl import fit_shopping as shopping
     from simulate.v4.features import build_features
     from uplift.common.features import build_dataset
@@ -94,16 +94,18 @@ def test_checkout_episode_buys_five_held_units_and_replays_cart(checkout_fixture
     validate_raw_dataset(raw, result.metadata)
     assert len(raw["orders"]) > 0 and raw["orders"].checkout_source.eq("cart").all()
     assert raw["order_items"].product_id.eq("A").all()
-    assert raw["order_items"].quantity.eq(5).all()
+    assert raw["order_items"].quantity.eq(1).all()
     orders = raw["orders"].merge(raw["events"][["event_id", "customer_id", "event_at"]],
                                left_on="purchase_event_id", right_on="event_id")
     for order in orders.itertuples(index=False):
-        assert cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id) == {"A": 5}
-        assert cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id + 1) == {}
+        before = cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id)
+        assert before["A"] >= 5
+        assert cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id + 1) == {"A": before["A"] - 1}
     assert not raw["events"].event_type.eq("remove_from_cart").any()
-    assert result.metadata["checkout_quantity_policy"] == "all_held_units_per_selected_sku"
+    assert result.metadata["checkout_quantity_policy"] == "source_template_bounded_partial_sku"
+    assert result.metadata["checkout_policy_version"] == 2
     cutoff = pd.Timestamp(result.metadata["observation_end_at"])
-    assert all(cart_at(raw, uid, cutoff) == {} for uid in raw["customers"].customer_id)
+    assert all(cart_at(raw, uid, cutoff)["A"] >= 4 for uid in raw["customers"].customer_id)
     output = tmp_path / "published"
     result.save(output)
     loaded, metadata = load_raw_dataset(output / "raw.sqlite")
@@ -122,6 +124,8 @@ def test_population_checkout_buys_held_sku_before_an_unmatched_price_target(tmp_
     config = load_config(POPULATION_CONFIG)
     config["simulation"]["start_at"] = "2024-01-01T00:00:00+00:00"
     model = json.loads(Path(config["source_simulation"]["model_path"]).read_text())
+    model["population"]["checkout_spending"]["cart_fulfillment"] = {
+        "type": "source_observed_checkout_cart_fraction", "fraction_counts": [[1, 1, 1]]}
     path = tmp_path / "population.json"
     path.write_text(json.dumps(model))
     config["source_simulation"]["model_path"] = str(path)
@@ -157,6 +161,11 @@ def test_population_checkout_buys_held_sku_before_an_unmatched_price_target(tmp_
     assert raw["orders"].gross_minor.eq(raw["orders"].order_id.map(quantities) * 500).all()
     assert raw["orders"].paid_minor.eq(raw["orders"].gross_minor).all()
     assert raw["order_items"].product_id.eq("cheap").all()
+    assert raw["order_items"].quantity.eq(1).all()
     assert not raw["events"].event_type.eq("remove_from_cart").any()
-    cutoff = pd.Timestamp(result.metadata["observation_end_at"])
-    assert all(cart_at(raw, uid, cutoff, metadata=result.metadata) == {} for uid in raw["customers"].customer_id)
+    orders = raw["orders"].merge(raw["events"][["event_id", "customer_id", "event_at"]],
+                                left_on="purchase_event_id", right_on="event_id")
+    for order in orders.itertuples(index=False):
+        before = cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id, metadata=result.metadata)
+        after = cart_at(raw, order.customer_id, order.event_at, before_event_id=order.event_id + 1, metadata=result.metadata)
+        assert before.get("cheap", 0) >= 1 and after.get("cheap", 0) == before["cheap"] - 1
