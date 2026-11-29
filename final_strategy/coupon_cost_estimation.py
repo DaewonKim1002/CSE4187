@@ -58,6 +58,7 @@ class EstimationConfig:
     decimal_places: int
     # None uses population means only; count >= threshold is the upper group.
     purchase_count_30d_threshold: int | None = None
+    purchase_count_4w_threshold: int | None = None
 
 
 @dataclass(frozen=True)
@@ -246,9 +247,6 @@ def estimate_coupon_costs(exposures, order_lines, historical_features, target_fe
     config = replace(config, **places)
     _require(max(config.send_places, config.probability_places + config.discount_places) <= config.decimal_places,
              "precision cannot guarantee exact budget ticks")
-    threshold = config.purchase_count_30d_threshold
-    if threshold is not None:
-        _integer(threshold, "purchase_count_30d_threshold")
     start = budget._clock(cohort.observation_start_at, "observation_start_at")
     end = budget._clock(cohort.observation_end_at, "observation_end_at")
     _require(start < end <= freeze, "historical observation boundary after freeze")
@@ -264,6 +262,17 @@ def estimate_coupon_costs(exposures, order_lines, historical_features, target_fe
         context.prec = 64
         history = validate_feature_frame(historical_features)
         targets = validate_feature_frame(target_features)
+    weekly = "purchase_count_4w" in targets
+    threshold_name = "purchase_count_4w_threshold" if weekly else "purchase_count_30d_threshold"
+    other_threshold = config.purchase_count_30d_threshold if weekly else config.purchase_count_4w_threshold
+    _require(other_threshold is None, "purchase-count threshold must match the feature window version")
+    threshold = getattr(config, threshold_name)
+    if threshold is not None:
+        _integer(threshold, threshold_name)
+        _require(history.expanded_feature_set_version.iloc[0] == targets.expanded_feature_set_version.iloc[0],
+                 "grouped cost estimation requires matching historical and target feature versions")
+    history_count = "purchase_count_4w" if "purchase_count_4w" in history else "purchase_count_30d"
+    target_count = "purchase_count_4w" if weekly else "purchase_count_30d"
     _require(targets.as_of_at.nunique() == 1 and freeze <= targets.as_of_at.iloc[0], "invalid decision cutoff")
     _require(history.dataset_id.iloc[0] == cohort.dataset_id
              and history.raw_database_sha256.iloc[0] == cohort.raw_database_sha256, "training provenance mismatch")
@@ -290,7 +299,7 @@ def estimate_coupon_costs(exposures, order_lines, historical_features, target_fe
     for col in ("request_id", "coupon_id", "redemption_order_id"):
         _require(not ledger[col].dropna().duplicated().any(), f"duplicate {col}")
     _require(not ledger.duplicated(["customer_id", "as_of_at"]).any(), "duplicate assignment snapshot")
-    ledger = ledger.merge(history[[*CONTEXT_COLUMNS, "purchase_count_30d"]], on=list(CONTEXT_COLUMNS),
+    ledger = ledger.merge(history[[*CONTEXT_COLUMNS, history_count]], on=list(CONTEXT_COLUMNS),
                           how="left", validate="one_to_one", indicator=True)
     _require(ledger._merge.eq("both").all(), "historical snapshot/provenance mismatch")
     assigned = [budget._clock(v, "assigned_at") for v in ledger.assigned_at]
@@ -306,11 +315,11 @@ def estimate_coupon_costs(exposures, order_lines, historical_features, target_fe
         action, *observed = _exposure(row, orders, cohort, start, end, freeze)
         if action:
             population.record(*observed)
-            groups[_group(row.purchase_count_30d, threshold)].record(*observed)
+            groups[_group(getattr(row, history_count), threshold)].record(*observed)
     _require(not orders, "unlinked redemption order")
     rows, customers, estimates = [], [], {}
     for row in targets.itertuples(index=False):
-        group = _group(row.purchase_count_30d, threshold)
+        group = _group(getattr(row, target_count), threshold)
         if group not in estimates:
             estimates[group] = _estimate_group(group, groups[group], population, config)
         values, _ = estimates[group]

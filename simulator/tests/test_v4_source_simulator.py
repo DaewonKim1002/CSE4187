@@ -229,10 +229,10 @@ def test_future_labels_are_recomputed_from_observed_sessions_and_paid_orders(gen
 
 
 def test_cart_prefixes_persist_across_sessions_and_whole_checkout_reconciles(generated):
-    from simulate.v4.simulator.cart_expiry import cart_expiry_days, expire_cart
+    from simulate.v4.simulator.cart_expiry import cart_expiry_period, expire_cart
     tables = generated.tables
     metadata = generated.metadata
-    expiry_days = cart_expiry_days(metadata)
+    expiry_period = cart_expiry_period(metadata)
     order_lookup = tables["orders"].set_index("purchase_event_id")
     items = {key: group for key, group in tables["order_items"].groupby("order_id")}
     carried = False
@@ -240,7 +240,7 @@ def test_cart_prefixes_persist_across_sessions_and_whole_checkout_reconciles(gen
         cart, last_added = Counter(), {}
         previous_session = None
         for event in events.sort_values(["event_at", "event_id"]).itertuples(index=False):
-            expire_cart(cart, last_added, event.event_at, expiry_days)
+            expire_cart(cart, last_added, event.event_at, expiry_period)
             if event.session_id != previous_session and +cart:
                 carried = True
                 assert cart_at(tables, customer_id, event.event_at, event.event_id, metadata=metadata) == dict(+cart)
@@ -260,7 +260,7 @@ def test_cart_prefixes_persist_across_sessions_and_whole_checkout_reconciles(gen
                 else:
                     assert not +cart and sum(basket.values()) == 1
             assert all(quantity >= 0 for quantity in cart.values())
-        expire_cart(cart, last_added, pd.Timestamp(metadata["end_at"]), expiry_days)
+        expire_cart(cart, last_added, pd.Timestamp(metadata["end_at"]), expiry_period)
         assert cart_at(tables, customer_id, metadata["end_at"], metadata=metadata) == dict(+cart)
     assert carried, "fixture should exercise a cart carried into another session"
 

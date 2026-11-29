@@ -150,11 +150,12 @@ def train_peer_models(feature_dir, raw_dir, output):
         raise ValueError("Existing peer output cannot be reused for this dataset; choose a new experiment output")
     fit, selection = train_test_split(data, test_size=.3, stratify=data[schema.TREATMENT], random_state=0)
     models, scores = {}, {}
+    features = schema.features_for_version(data.attrs["input_contract"]["feature_version"])
     for name, cls in (("tlearner", TLearner), ("xlearner", XLearner), ("hlearner", HLearner)):
-        model = cls().fit(fit[schema.FEATURES], fit[schema.TREATMENT], fit[schema.LABEL], propensity)
+        model = cls().fit(fit[features], fit[schema.TREATMENT], fit[schema.LABEL], propensity)
         bind_training_contract(model, fit, selected_customers=selection[schema.CUSTOMER_ID].tolist())
         model.save(out / (name + ".pkl"))
-        prediction = model.predict(selection[schema.FEATURES])
+        prediction = model.predict(selection[features])
         scores[name] = qini_coefficient(prediction.uplift_score, selection[schema.TREATMENT], selection[schema.LABEL])
         models[name] = model
     winner = max(scores, key=scores.get)

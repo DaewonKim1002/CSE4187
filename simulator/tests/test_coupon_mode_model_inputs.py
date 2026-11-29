@@ -24,7 +24,7 @@ from simulate.v4.data.campaign_export import export_campaign, load_campaign_inpu
 from simulate.v4.features import EXPANDED_FEATURES
 from simulate.v4.simulator import main_campaign
 from simulate.v4.simulator.canonical_campaign import CanonicalMainCampaign
-from simulate.v4.simulator.canonical_response import CanonicalResponseAdapter
+from simulate.v4.simulator.canonical_response import CanonicalResponseAdapter,calibration_world
 from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION
 from test_v4_main_campaign import factory
 from test_v4_canonical_response import fixture_model
@@ -39,7 +39,8 @@ def retail_campaign(factory, monkeypatch):
         return {name: float(name == action) for name in main_campaign.shopping.ACTIONS}
     monkeypatch.setattr(main_campaign.shopping, "policy", purchase_each_session)
     model, bank, _ = fixture_model("retail_choice_logit", native.model_shas)
-    model.update(new_world_calibrated=True, engineering_fixture_only="consumer accounting fixture")
+    model.update(new_world_calibrated=True, calibration_world=calibration_world(native.config),
+                 engineering_fixture_only="consumer accounting fixture")
     return CanonicalMainCampaign(native.config, canonical_adapter=CanonicalResponseAdapter(model, bank),
                                  warmup_days=364, min_history_days=0, horizon_days=364)
 

@@ -36,7 +36,7 @@ from .weekly_validation import require
 
 CLV_INPUT_COLUMNS = ("customer_id", "as_of_at", "snapshot_id", "reference_week", "dataset_id",
                      "currency", "amount_unit", "sessions", "purchases", "net_revenue_minor",
-                     "views", "session_seconds")
+                     "views", "session_weeks")
 OUTCOME_FIELDS = ("dataset_id", "snapshot_id", "as_of_at", "assigned_at", "treatment", "assignment_probability",
                   "coupon_action", "decision_action", "requested_coupon_id", "actual_sent", "coupon_id",
                   "sent_at", "expires_at", "discount_rate", "execution_status", "failure_reason", "redeemed_in_outcome",

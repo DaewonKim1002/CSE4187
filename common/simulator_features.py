@@ -36,14 +36,26 @@ def read_kit_features(connection, names):
         "SELECT feature_name, feature_set_version FROM feature_registry ORDER BY ordinal"
     ).fetchall()
     versions = {version for _, version in registry}
-    if versions == {"kit39-weekly-4-8-13w-v1"}:
+    from simulate.v4.weekly_features import feature_names_for_version
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION
+    if len(versions) != 1:
+        raise ValueError("Expected one registered KIT39 feature version")
+    version = next(iter(versions))
+    if version not in ("kit39-review-cart-v3", WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
+        raise ValueError("Expected a supported public KIT39 feature registry")
+    expected = feature_names_for_version(version)
+    if version in (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
         from simulate.v4.time_spec import WEEKLY_TIME_SPEC, is_weekly
         metadata = dict(connection.execute("SELECT key, value_json FROM metadata").fetchall())
         metadata = {key: json.loads(value) for key, value in metadata.items()}
         if not is_weekly(metadata) or metadata.get("time_windows_days") != WEEKLY_TIME_SPEC:
             raise ValueError("Weekly KIT39 requires the explicit 4/8/13-week contract")
-    if len(registry) != 39 or versions not in ({"kit39-review-cart-v3"}, {"kit39-weekly-4-8-13w-v1"}):
-        raise ValueError("Expected the simulator's KIT39 v3 feature registry")
+        if version == WEEKLY_FEATURE_VERSION:
+            from simulate.v4.time_spec import weekly_metadata
+            if any(metadata.get(key) != value for key, value in weekly_metadata().items()):
+                raise ValueError("Weekly KIT39 v2 requires week names and magnitudes")
+    if tuple(name for name, _ in registry) != expected:
+        raise ValueError("Expected the registered KIT39 names and order for its version")
     requested = set(names)
     selected = [name for name, _ in registry if name in requested]
     if set(selected) != requested or not all(name.isidentifier() for name in selected):

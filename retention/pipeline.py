@@ -93,11 +93,13 @@ def validate_config(config):
     if any(config.get(k, default) <= 0 for k, default in (("horizon_days", 30), ("stride_days", 7), ("lookback_days", 30), ("max_length", 128), ("epochs", 12), ("trials", 3), ("iterations", 120), ("batch_size", 128))):
         raise ValueError("Window, length and training counts must be positive")
     if mode == "simulator":
-        if config.get("target", "visit") != "visit" or config.get("horizon_days", DAYS) != DAYS:
-            raise ValueError("Simulator mode uses the official 28-day no-visit definition")
+        if (config.get("target", "visit") != "visit" or config.get("horizon_days", DAYS) != DAYS
+                or config.get("horizon_weeks", 4) != 4):
+            raise ValueError("Simulator mode uses the official 4-week no-visit definition")
         if config.get("policy_condition", "observed_experiment_mix") not in ("observed_experiment_mix", CONTROL_POLICY):
             raise ValueError("policy_condition must be observed_experiment_mix or no_new_coupon")
-        config.update(target="visit", horizon_days=DAYS)
+        config.pop("horizon_days", None)
+        config.update(target="visit", horizon_weeks=4)
     elif timestamp(config["last_as_of"]) < timestamp(config["first_as_of"]):
         raise ValueError("last_as_of precedes first_as_of")
     return config
@@ -279,11 +281,14 @@ def _train(config):
     calibrators["ensemble"] = None
     dev_scores = {n: metrics(y[validation], p) for n, p in dev_predictions.items()}
     if simulator and config.get("ablation", True):
-        kit_columns = [name for name in x if name not in EXTRAS and not name.endswith("_relative_change_30d")]
+        from .simulator_input import WEEKLY_HISTORY_FEATURES
+        extra_columns = {*EXTRAS, *WEEKLY_HISTORY_FEATURES, "stage_tenure_weeks"}
+        kit_columns = [name for name in x if name not in extra_columns
+                       and not name.endswith(("_relative_change_30d", "_relative_change_4w"))]
         groups = {"kit39": kit_columns, "all_candidates": list(x),
                   "without_reviews": [name for name in x if "review" not in name]}
         if config.get("history_features", False):
-            groups["without_history"] = [name for name in x if name not in HISTORY_FEATURES]
+            groups["without_history"] = [name for name in x if name not in (*HISTORY_FEATURES, *WEEKLY_HISTORY_FEATURES)]
         ablations = []
         for group_name, candidates in groups.items():
             cols = selected_columns(x.iloc[outer_train][candidates])
@@ -395,8 +400,10 @@ def infer(bundle_path, input_dir, as_of, output_dir=None):
     config["_include_sequences"] = bundle["winner"] in ("lstm", "gru", "ensemble")
     profile = {}
     if config.get("input_mode") == "simulator":
-        meta, x, seqs, excluded = prediction_inputs(input_dir, as_of, config, profile=profile)
-        for key in ("expanded_feature_set_version", "currency", "amount_unit"):
+        meta, x, seqs, excluded = prediction_inputs(input_dir, as_of, config, profile=profile,
+            fitted_feature_version=bundle["input_contract"]["expanded_feature_set_version"],
+            fitted_time_contract=bundle.get("training_provenance"))
+        for key in ("currency", "amount_unit"):
             if len(meta) and not meta[key].eq(bundle["input_contract"][key]).all():
                 raise ValueError(f"Prediction data differs from the trained model's {key}")
         result = meta[KEYS + PROVENANCE].copy()
@@ -419,8 +426,11 @@ def infer(bundle_path, input_dir, as_of, output_dir=None):
         result = pd.concat([result, excluded], ignore_index=True) if len(result) else excluded.reindex(columns=result.columns)
     result["model"] = bundle["winner"]
     result["target"] = config.get("target", "visit")
-    result["horizon_days"] = config.get("horizon_days", 30)
     simulator = config.get("input_mode") == "simulator"
+    if simulator:
+        result["horizon_weeks"] = 4
+    else:
+        result["horizon_days"] = config.get("horizon_days", 30)
     result["policy_condition"] = config.get("policy_condition", "observed_experiment_mix" if simulator else "observed_logging_policy")
     if simulator:
         result["as_of"] = result["as_of_at"]
@@ -435,6 +445,9 @@ def infer(bundle_path, input_dir, as_of, output_dir=None):
     result["predicted_churn"] = result.predicted_churn.astype("Int64")
     result.attrs["runtime_profile"] = profile
     if simulator:
+        from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
+        clock = (weekly_metadata() if len(result) and result.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
+                 else {key: bundle.get("training_provenance", {}).get(key) for key in ("time_spec", "time_windows_days")})
         result.attrs["prediction_metadata"] = {
             "model_version": result["model_version"].iloc[0] if len(result) else bundle.get("model_version", Path(bundle_path).parent.name),
             "target_definition_id": DEFINITION, "horizon_value": 4, "horizon_unit": "weeks",
@@ -442,8 +455,8 @@ def infer(bundle_path, input_dir, as_of, output_dir=None):
         result.attrs["producer_metadata"] = {
             "component": "retention", "policy_condition": config.get("policy_condition", "observed_experiment_mix"),
             "status_counts": result.status.value_counts().to_dict(), "excluded_rows": int(len(excluded)),
-            "time_spec": bundle.get("training_provenance", {}).get("time_spec"),
-            "time_windows_days": bundle.get("training_provenance", {}).get("time_windows_days")}
+            **clock, "fitted_feature_version": bundle["input_contract"]["expanded_feature_set_version"],
+            "feature_compatibility_adapter": profile.get("feature_compatibility_adapter")}
     if output_dir is not None:
         out = local_output(output_dir)
         result.to_parquet(out / "predictions.parquet", index=False)
@@ -485,7 +498,8 @@ def dictionary(columns, out, simulator=False, time_windows_days=None):
 
 def report(config, out, results, dev_scores, winner, tree, recurrent, features, rows, shap_top):
     simulator = config.get("input_mode") == "simulator"
-    lines = ["# Retention model comparison", "", f"Data role: **{config.get('data_role', 'provided_records')}**. Target: {config.get('target', 'visit')} inactivity for {config.get('horizon_days', 30)} days.",
+    horizon = "4 weeks" if simulator else f"{config.get('horizon_days', 30)} days"
+    lines = ["# Retention model comparison", "", f"Data role: **{config.get('data_role', 'provided_records')}**. Target: {config.get('target', 'visit')} inactivity for {horizon}.",
         "", f"Samples: {rows}; computed features: {features}. Winner selected on development validation: **{winner}**; ensemble: {tree} + {recurrent}.",
         "", "| Model | Validation AUC | Test AUC | Test PR-AUC | Test log loss | Test Brier |", "| --- | --- | --- | --- | --- | --- |"]
     for name, row in results.items():

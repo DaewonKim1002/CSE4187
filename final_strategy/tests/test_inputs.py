@@ -75,6 +75,25 @@ def test_three_customers_join_by_keys_not_row_position(features, predictions):
     pd.testing.assert_frame_equal(features, original)
 
 
+def test_legacy_weekly_v1_is_explicit_and_keeps_its_original_values(features):
+    from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION, weekly_metadata
+    from final_strategy.segmentation import segment_customers
+    features["expanded_feature_set_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    features["visit_recency_days"] = [7., 14., 21.]
+    features.attrs["feature_contract"] = {key: value for key, value in weekly_metadata().items()
+        if key in ("time_spec", "feature_version", "time_windows_days")}
+    features.attrs["feature_contract"]["feature_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    batches = batches_for(features)
+    for batch in batches.values():
+        batch.frame.attrs["prediction_feature_version"] = LEGACY_WEEKLY_FEATURE_VERSION
+    integrated = integrate_inputs(features, batches)
+    assert integrated.data.visit_recency_days.tolist() == [7., 14., 21.]
+    assert len(segment_customers(integrated).customers) == 3
+    features.attrs["feature_contract"]["feature_version"] = "kit39-weekly-4-8-13w-v2"
+    with pytest.raises(InputValidationError, match="time contract"):
+        validate_feature_frame(features)
+
+
 def test_multiple_snapshots_in_same_week_are_preserved(features):
     second = features.copy()
     second["as_of_at"] += pd.Timedelta(days=1)

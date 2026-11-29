@@ -81,3 +81,10 @@ COUPON_HISTORY_FEATURES = KIT39[24:27]
 
 # 모델 입력. 쿠폰 이력이 있는 시나리오에서는 KIT39 전체를 쓴다.
 FEATURES = [name for name in KIT39 if name not in COUPON_HISTORY_FEATURES]
+
+
+def features_for_version(version):
+    """Keep legacy fits separate from the public weekly KIT36 contract."""
+    from simulate.v4.weekly_features import feature_names_for_version
+    names = feature_names_for_version(version)
+    return [name for i, name in enumerate(names) if i not in (24, 25, 26)]

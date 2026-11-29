@@ -10,7 +10,7 @@ T/X/H-learner가 공통으로 쓴다. feature 정의는 시뮬레이터 설계�
 import numpy as np
 import pandas as pd
 
-from simulate.v4.simulator.cart_expiry import cart_expiry_days, expire_cart
+from simulate.v4.simulator.cart_expiry import cart_expiry_period, expire_cart
 
 from . import schema as S
 from .raw import RawData
@@ -27,7 +27,7 @@ def _ratio(num: pd.Series, den: pd.Series) -> pd.Series:
     return (num / den).where(den > 0)
 
 
-def _replay_cart(events: pd.DataFrame, items: pd.DataFrame, *, snapshots=None, expiry_days=None) -> pd.DataFrame:
+def _replay_cart(events: pd.DataFrame, items: pd.DataFrame, *, snapshots=None, expiry_period=None) -> pd.DataFrame:
     """t0 직전의 장바구니 잔존량. 담기 +, 제거 -, 구매는 보유분 한도까지 차감(buy_now는 보존)."""
     moves = events[events["event_type"].isin(["cart", "remove_from_cart"])]
     moves = pd.DataFrame({
@@ -43,19 +43,19 @@ def _replay_cart(events: pd.DataFrame, items: pd.DataFrame, *, snapshots=None, e
 
     customer, product = stream[C].to_numpy(), stream["product_id"].to_numpy()
     qty, take = stream["qty"].to_numpy(int), stream["take"].to_numpy(bool)
-    if expiry_days is not None and snapshots is None:
+    if expiry_period is not None and snapshots is None:
         raise ValueError("cart expiry requires customer snapshot times")
     cutoffs = snapshots.set_index(C)[S.T0].to_dict() if snapshots is not None else {}
     times = stream["event_at"].to_numpy()
     rows, held, last_added = [], {}, {}
     def finish(i):
-        expire_cart(held, last_added, cutoffs.get(customer[i]), expiry_days)
+        expire_cart(held, last_added, cutoffs.get(customer[i]), expiry_period)
         rows.append((customer[i], product[i], held.get(product[i], 0)))
     for i in range(len(stream)):
         if i and (customer[i] != customer[i - 1] or product[i] != product[i - 1]):
             finish(i - 1)
             held, last_added = {}, {}
-        expire_cart(held, last_added, pd.Timestamp(times[i]), expiry_days)
+        expire_cart(held, last_added, pd.Timestamp(times[i]), expiry_period)
         previous = held.get(product[i], 0)
         held[product[i]] = previous - min(previous, qty[i]) if take[i] else previous + qty[i]
         if not take[i] and qty[i] > 0:
@@ -153,7 +153,7 @@ def build_features(tables: dict, snapshots: pd.DataFrame, observation_start=None
 
     # F18-F20 t0 시점 장바구니
     metadata = tables.get("_metadata", {}) if metadata is None else metadata
-    cart = _replay_cart(events, items, snapshots=snap, expiry_days=cart_expiry_days(metadata))
+    cart = _replay_cart(events, items, snapshots=snap, expiry_period=cart_expiry_period(metadata))
     price = tables["products"].set_index("product_id")["unit_price_minor"]
     cart = cart.assign(value=cart["qty"] * cart["product_id"].map(price))
     out["cart_qty_current"] = agg(cart, "qty", "sum", 0)
@@ -267,7 +267,9 @@ def build_dataset(raw: RawData) -> pd.DataFrame:
 
     T는 배정군 그대로다(ITT). 결과 28일이 다 관측되지 않은 고객은 y가 NaN이므로 학습 전에 제외한다.
     """
-    if raw.metadata.get("time_spec") is not None or raw.metadata.get("feature_version") == "kit39-weekly-4-8-13w-v1":
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION
+    if raw.metadata.get("time_spec") is not None or raw.metadata.get("feature_version") in (
+            WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
         raise ValueError("Weekly data requires load_feature_dataset; legacy raw features use 30/60/90-day windows")
     snap = raw.assignments[eligible(raw.tables, raw.assignments).to_numpy()]
     features = build_features(raw.tables, snap, raw.observation_start, metadata=raw.metadata)

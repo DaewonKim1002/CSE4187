@@ -8,6 +8,7 @@ import pytest
 
 from simulate.v4.data.campaign_export import export_campaign,load_campaign_inputs
 from simulate.v4.features import EXPANDED_FEATURES
+from simulate.v4.weekly_features import WEEKLY_FEATURES, weekly_feature_vector
 from simulate.v4.irl.tianchi_daily import public_observation
 from simulate.v4.simulator.tianchi_campaign import model_date
 from simulate.v4.time_spec import weekly_calendar,weekly_metadata
@@ -17,6 +18,7 @@ class DailyFixture:
     warmup_days=horizon_days=364
     model_shas={'fixture':'a'*64}
     canonical_adapter=SimpleNamespace(_model={'new_world_calibrated':True,'domain':'tianchi','engineering_fixture_only':'unit fixture'})
+    canonical_calibration_current=True
     customer_id_for_seed=staticmethod(str)
 
     def reset(self,seed):
@@ -32,7 +34,7 @@ class DailyFixture:
         observed=public_observation(history,model_date(self.now),source_contract={'feature_windows_days':[28,56,91]})
         values=np.asarray([np.nan if observed[k] is None else observed[k] for k in EXPANDED_FEATURES])
         if getattr(self,'corrupt_online',False):values[EXPANDED_FEATURES.index('session_count_30d')]+=1
-        return values
+        return weekly_feature_vector(values)
 
     def advance(self,action,days=7):
         if action:
@@ -48,6 +50,13 @@ class DailyFixture:
             '_metadata':deepcopy(self.records['_metadata'])}
 
 
+def test_export_rejects_stale_calibration_before_creating_output(tmp_path):
+    env=DailyFixture();env.canonical_calibration_current=False
+    with pytest.raises(ValueError,match='fresh-world coupon calibration'):
+        export_campaign(env,tmp_path/'stale',domain='tianchi',customers=2)
+    assert not (tmp_path/'stale').exists()
+
+
 def test_daily_export_has_raw_recomputed39_factual_targets_and_null_cash(tmp_path):
     output=tmp_path/'daily'
     env=DailyFixture();env.canonical_adapter=deepcopy(env.canonical_adapter)
@@ -56,6 +65,7 @@ def test_daily_export_has_raw_recomputed39_factual_targets_and_null_cash(tmp_pat
     assert result['snapshot_raw_recalculation_matches'] and len(result['customer_runtime'])==2
     assert result['production_export'] is False
     features=pd.read_parquet(output/'features/feature_store.parquet')
+    assert set(WEEKLY_FEATURES)<=set(features)
     labels=pd.read_parquet(output/'labels.parquet')
     assert labels.future_revenue_12m.isna().all() and labels.future_revenue_28d.isna().all()
     assert labels.future_purchase_days_52w.notna().sum()==1
@@ -77,6 +87,27 @@ def test_daily_export_detects_an_incorrect_online_state(tmp_path):
     env=DailyFixture();env.corrupt_online=True
     with pytest.raises(AssertionError):export_campaign(env,tmp_path/'bad',domain='tianchi',customers=2)
     assert (tmp_path/'bad/failure.json').exists()
+
+
+def test_legacy_daily_manifest_without_feature_set_version_still_loads(tmp_path):
+    import json
+    from simulate.v4.irl.source_contract import file_sha
+    from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION
+    from simulate.v4.weekly_features import legacy_model_feature_frame
+
+    output=tmp_path/'legacy'
+    export_campaign(DailyFixture(),output,domain='tianchi',customers=2)
+    features=output/'features'
+    path=features/'feature_store.parquet'
+    legacy_model_feature_frame(pd.read_parquet(path)).to_parquet(path,index=False)
+    manifest=json.loads((features/'manifest.json').read_text())
+    manifest.pop('feature_set_version')
+    manifest['feature_version']=LEGACY_WEEKLY_FEATURE_VERSION
+    manifest['predictors']=list(EXPANDED_FEATURES)
+    manifest['file_sha256'][path.name]=file_sha(path)
+    (features/'manifest.json').write_text(json.dumps(manifest))
+    _,values,_=load_campaign_inputs(output,'retention')
+    assert tuple(values)==EXPANDED_FEATURES
 
 
 @pytest.mark.parametrize('mode,customers',[('auto',2),('none',3)])
@@ -173,7 +204,7 @@ def test_campaign_calendar_preserves_each_later_observed_entry(tmp_path):
             history=pd.DataFrame({'user_id':self.uid,'day_start':self.days.day_start.map(model_date),
                 'view':self.days.view,'purchase':self.days.purchase})
             values=public_observation(history,model_date(self.t0),source_contract={'feature_windows_days':[28,56,91]})
-            return np.asarray([np.nan if values[k] is None else values[k] for k in EXPANDED_FEATURES])
+            return weekly_feature_vector([np.nan if values[k] is None else values[k] for k in EXPANDED_FEATURES])
     import json
     export_campaign(DifferentEntry(),tmp_path/'entries',domain='tianchi',customers=2,seed=42)
     metadata=json.loads((tmp_path/'entries/manifest.json').read_text())

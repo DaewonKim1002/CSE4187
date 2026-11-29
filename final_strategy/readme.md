@@ -404,7 +404,7 @@ python -m final_strategy --features features --predictions batches.json --config
 넣고 `clv.audit`에 학습 역할 감사 Parquet 또는 공식 CLV 저장 함수가 만든 `*_audit.csv` 경로를 지정한다. 공식 CSV는 같은 디렉터리의 `*_metadata.json`에 기록된 파일 체크섬과 대조한다. 학습된 4주 금액이 있으면
 별도 `gross_4w` 항목도 제공한다. 고객 ID·결측값을 보존하는 Parquet 사용을 권장한다.
 배치 경로는 배치 JSON 기준이다. `reporting.json`은 `high_value_threshold`,
-`churn_threshold`, `uplift_tolerance`, `new_history_days`, `baseline_purchase_threshold`
+`churn_threshold`, `uplift_tolerance`, `new_history_weeks`, `baseline_purchase_threshold`
 다섯 필드를 받는다. 이 기준은 업무 분류와 그래프에만 쓰인다.
 
 `plan.json`에는 다음 필드를 명시한다.

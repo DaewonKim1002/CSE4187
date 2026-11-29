@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 
 from ..configuration import load_config
-from .canonical_response import CanonicalResponseAdapter,STATE_KEY
+from .canonical_response import CanonicalResponseAdapter,STATE_KEY,calibration_world
 from .main_campaign import MainCampaignEnv
 from .tianchi_campaign import TianchiDailyCampaignEnv
 
@@ -27,7 +27,11 @@ class _CanonicalCampaign:
                     kwargs['component_conditioning']=[row[column] for row in mapping['probabilities']]
         super().__init__(config,response_sampler=canonical_adapter.response_sampler,
             runtime_reward_offsets=canonical_adapter.runtime_reward_offsets,**kwargs)
-        canonical_adapter.bind(self)
+        root=kwargs.get('assets_root')
+        if root is None and canonical_adapter._model['backend']=='tianchi_daily' and isinstance(config,(str,Path)):
+            root=Path(config).resolve().parent
+        self.calibration_world=calibration_world(self.config,assets_root=root)
+        self.canonical_calibration_current=canonical_adapter.bind(self)
         if (calibration_persona is not None and canonical_adapter._model['backend']=='retail_choice_logit'
                 and canonical_adapter._model.get('actor_cluster_mapping') is None):
             if self.history_bank is None:
@@ -54,7 +58,9 @@ class _CanonicalCampaign:
         self.records['_metadata']['canonical_response']={
             'type':model['type'],'backend':model['backend'],'original_canonical_sha256':model.get('original_canonical_sha256'),
             'matrix_float64_sha256':model['original_matrix_float64_sha256'],
-            'new_world_calibrated':model['new_world_calibrated'],'parameter_units':model.get('parameter_units'),
+            'new_world_calibrated':self.canonical_calibration_current,
+            'declared_new_world_calibrated':model['new_world_calibrated'],
+            'calibration_world':self.calibration_world,'parameter_units':model.get('parameter_units'),
             'unsupported_role':'retained; original matrix type, utility not identified=0',
             'latent_visibility':'private env.state only; no new public feature',
             'calibration_persona':self.calibration_persona}
@@ -88,6 +94,8 @@ def make_campaign_env(config,*,canonical_model_path=None,domain=None,cost_model=
         raise ValueError('fresh-world coupon calibration is required before benchmark learning')
     cls=CanonicalTianchiDailyCampaign if adapter._model['backend']=='tianchi_daily' else CanonicalMainCampaign
     env=cls(config,canonical_adapter=adapter,cost_model=cost_model,**kwargs)
+    if require_calibrated and not env.canonical_calibration_current:
+        raise ValueError('fresh-world coupon calibration is required for the current settings and runtime')
     env.model_shas['canonical_response_model_path']=adapter._model_file_sha256
     env.model_shas['canonical_latent_bank']=adapter._bank_file_sha256
     return env

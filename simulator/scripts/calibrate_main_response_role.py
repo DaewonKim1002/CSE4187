@@ -19,8 +19,9 @@ def main():
     if args.domain=='tianchi':
         unused={'main_campaign.py','population_profiles.py','population_timing.py','canonical_actor_mapping.py'}
         locks={path:sha for path,sha in locks.items() if Path(path).name not in unused}
+    world=common.calibration_world(config)
     began=time.monotonic();target=spec['purchase_14d_receipt']-spec['purchase_14d_control']
-    common.write(output/'protocol.json',{'input_sha256':locks,'role':role,'stage':args.stage,'target':target,
+    common.write(output/'protocol.json',{'input_sha256':locks,'calibration_world':world,'role':role,'stage':args.stage,'target':target,
         'calibration_users':256,'validation_users':512,'maximum_trials':8,'strength_bounds':[.01,128.],'gain_tolerance':.02,
         'seed':20261125 if args.stage=='fit' else 20261126,'one_strength_shared_purchase_return':True,
         'original49x4_type_ratios_utilityratio_kernel_fixed':True,'future_validation_used_for_selection':False,
@@ -58,7 +59,10 @@ def main():
             summary['purchase_gain_ci95']=[summary['difference']+sign*1.96*summary['paired_se'] for sign in (-1,1)]
             summary['purchase_4w_control']=float(frame.purchase_4w_control.mean());summary['purchase_4w_receipt']=float(frame.purchase_4w_receipt.mean())
             result={'target_purchase14_gain':target,'selected_strength':strength,'validation':summary,'validation_used_for_selection':False}
-        common.verify(locks);result.update(seconds=time.monotonic()-began,input_sha256=locks,changed_inputs=[])
+        common.verify(locks)
+        if common.calibration_world(config)!=world:raise RuntimeError('frozen calibration world changed')
+        result.update(seconds=time.monotonic()-began,input_sha256=locks,changed_inputs=[],
+            calibration_world=world,protocol_sha256=common.file_sha(output/'protocol.json'))
         common.write(output/'result.json',result)
         print(json.dumps({'stage':'role_complete','domain':args.domain,'role':role,'mode':args.stage,'seconds':result['seconds']}),flush=True)
 

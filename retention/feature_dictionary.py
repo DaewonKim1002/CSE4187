@@ -80,20 +80,43 @@ def write_dictionary(columns, out, *, time_windows_days=None):
     """Write a complete formula/window/missingness/business mapping."""
     windows = time_windows_days or {}
     recent, gap = windows.get("recent_days", 30), windows.get("gap_days", 90)
+    weekly = any(name.endswith(("_weeks", "_4w", "_13w", "_week_fraction")) for name in columns)
+    definitions = DEFINITIONS
+    if weekly:
+        from simulate.v4.weekly_features import FEATURE_CONVERSION
+        from .simulator_input import WEEKLY_RELATIVE_RENAMES, WEEKLY_HISTORY_RENAMES
+        rename = {name: public for name, (public, _) in FEATURE_CONVERSION.items()}
+        rename.update(WEEKLY_RELATIVE_RENAMES)
+        rename.update(WEEKLY_HISTORY_RENAMES)
+        def text(value):
+            for old, new in sorted(rename.items(), key=lambda pair: -len(pair[0])):
+                value = value.replace(old, new)
+            return value.replace("90d", "13w").replace("30d", "4w").replace("Days", "Weeks").replace("days", "weeks")
+        definitions = {rename.get(name, name): tuple(text(value) for value in values)
+                       for name, values in DEFINITIONS.items()}
+        overrides = {
+            "mean_session_duration_weeks_4w": "Mean completed session duration divided by 604800 seconds per week",
+            "last_session_start_hour_week_fraction": "Asia/Seoul start hour divided by 168 hours per week",
+            "last_session_start_weekday_week_fraction": "Asia/Seoul start weekday (Monday=0) divided by 7",
+            "history_active_weeks": "Distinct Asia/Seoul Monday week buckets containing observed session starts",
+            "history_session_rate_4w": "Past session count times 4 / weeks since max(signup, observation start)",
+        }
+        for name, formula in overrides.items():
+            definitions[name] = (formula, *definitions[name][1:])
     lines = ["# Retention feature dictionary", "", "All inputs are strictly before the timezone-aware cutoff.",
              "Known empty count/sum windows are zero. Unknown windows and undefined denominators are null.",
+             "Money remains in source minor units. Time features use weeks." if weekly else
              "Money remains in source minor units. Time features use days or the units named in each formula.",
              "Train-only quantile clipping precedes median imputation and missing indicators.", "",
              "| Feature | Formula | Window | Null condition | Meaning |",
              "| --- | --- | --- | --- | --- |"]
-    if (recent, gap) != (30, 90):
-        lines[2:2] = [f"Weekly inputs use {recent}-day recent/change windows and {gap}-day gap windows. "
-                       "The registered _30d/_90d column names remain compatibility aliases."]
+    if weekly:
+        lines[2:2] = ["Weekly v2 inputs use 4-week recent/change windows and 13-week gap windows."]
     for name in columns:
-        if name not in DEFINITIONS:
+        if name not in definitions:
             raise ValueError(f"Missing feature definition: {name}")
         values = [re.sub(r"(?<!\w)90d\b", f"{gap}d", re.sub(r"(?<!\w)30d\b", f"{recent}d", value))
-                  .replace("times 30 /", f"times {recent} /") for value in DEFINITIONS[name]]
+                  .replace("times 30 /", f"times {recent} /") for value in definitions[name]]
         lines.append("| `" + name + "` | " + " | ".join(values) + " |")
     (Path(out) / "feature_dictionary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

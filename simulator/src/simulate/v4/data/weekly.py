@@ -321,4 +321,10 @@ def build_weekly_panel(tables, metadata) -> pd.DataFrame:
     for column in ("dataset_id", "seed", "currency", "amount_unit"):
         panel[column] = metadata[column]
     panel.attrs["coverage_assumption"] = "continuous simulated observation after signup within declared observation bounds"
+    from ..time_spec import is_weekly
+    if is_weekly(metadata):
+        for column in ("coverage_seconds", "session_seconds"):
+            panel[column] = panel[column] / WEEK.total_seconds()
+        panel = panel.rename(columns={"coverage_seconds": "coverage_weeks", "session_seconds": "session_weeks",
+                                      "session_seconds_complete": "session_duration_complete"})
     return panel

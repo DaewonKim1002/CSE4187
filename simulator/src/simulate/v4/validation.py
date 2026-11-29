@@ -445,8 +445,8 @@ def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnos
 
 def audit_cart_sample(tables, as_of_at, sample_size=20):
     """Compare replay with an independent chronological journal for at most 20 customers."""
-    from .simulator.cart_expiry import cart_expiry_days, expire_cart
-    expiry_days = cart_expiry_days(tables.get("_metadata", {}))
+    from .simulator.cart_expiry import cart_expiry_period, expire_cart
+    expiry_period = cart_expiry_period(tables.get("_metadata", {}))
     as_of_at = _time(as_of_at)
     if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
         raise ValueError("sample_size must be positive")
@@ -468,7 +468,7 @@ def audit_cart_sample(tables, as_of_at, sample_size=20):
     negative_prefix = set()
     for event in scoped["events"].sort_values(["event_at", "event_id"]).itertuples(index=False):
         inventory = journals[event.customer_id]
-        expire_cart(inventory, last_added[event.customer_id], event.event_at, expiry_days)
+        expire_cart(inventory, last_added[event.customer_id], event.event_at, expiry_period)
         if event.event_type in {"cart", "remove_from_cart"}:
             sign = 1 if event.event_type == "cart" else -1
             inventory[event.product_id] = inventory.get(event.product_id, 0) + sign * int(event.quantity)
@@ -488,7 +488,7 @@ def audit_cart_sample(tables, as_of_at, sample_size=20):
     prices = tables["products"].set_index("product_id").unit_price_minor
     mismatches, summaries = 0, []
     for uid in ids:
-        expire_cart(journals[uid], last_added[uid], as_of_at, expiry_days)
+        expire_cart(journals[uid], last_added[uid], as_of_at, expiry_period)
         expected = {pid: quantity for pid, quantity in journals[uid].items() if quantity > 0}
         actual = cart_at(scoped, uid, as_of_at)
         mismatches += expected != actual or uid in negative_prefix

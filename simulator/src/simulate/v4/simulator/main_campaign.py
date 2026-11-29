@@ -32,7 +32,7 @@ from . import review_events
 from .item_choice import item_probabilities
 from .raw_store import RAW_COLUMNS, discount_minor
 from .private_return import PrivateReturnState
-from .cart_expiry import cart_expiry_days, expire_cart
+from .cart_expiry import cart_expiry_period, expire_cart
 from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY
 
 
@@ -93,7 +93,10 @@ class MainCampaignEnv:
         self.config = copy.deepcopy(load_config(config or DEFAULT_CONFIG, assets_root=assets_root)
             if config is None or isinstance(config, (str, Path)) else config)
         self.settings = self.config["source_simulation"]
-        self.cart_expiry_days = cart_expiry_days(self.settings)
+        if self.settings.get("cart_expiry_days") is not None:
+            raise ValueError("new simulations require cart_expiry_weeks; cart_expiry_days is legacy dataset metadata only")
+        self.cart_expiry_weeks = self.settings.get("cart_expiry_weeks")
+        self.cart_expiry_period = cart_expiry_period(self.settings)
         if self.settings.get("backend") not in (None, "main", "main_campaign"):
             raise ValueError("MainCampaignEnv does not load legacy/daily policy backends")
         self.origin_clock = weekly_calendar(self.config["simulation"]["start_at"])[0]
@@ -428,7 +431,7 @@ class MainCampaignEnv:
             "checkout_spending_type": (self.population.get("checkout_spending") or {}).get("type") if self.population else None,
             "checkout_quantity_policy": CHECKOUT_QUANTITY_POLICY,
             "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
-            "cart_expiry_days": self.cart_expiry_days,
+            "cart_expiry_weeks": self.cart_expiry_weeks,
             "source_observation_mode": self.source_observation_mode,
             "calibration_component_conditioning": None if self.component_conditioning is None else self.component_conditioning.tolist()}
         self.state = {"cart": Counter(), "cart_last_added": {}, "purchased_products": Counter(), "purchased_categories": Counter(),
@@ -529,7 +532,7 @@ class MainCampaignEnv:
 
     def _context(self, session):
         state, at = self.state, session["last_at"]
-        expire_cart(state["cart"], state["cart_last_added"], at, self.cart_expiry_days)
+        expire_cart(state["cart"], state["cart_last_added"], at, self.cart_expiry_period)
         product = session.get("product")
         category = session["previous_category"] or (self.products[product]["category_id"] if product is not None else None)
         seen = session["offer_seen"] is not None
@@ -736,7 +739,7 @@ class MainCampaignEnv:
         session = self._active
         at, action, gap = session["planned"]
         self._flush_reviews(at)
-        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_days)
+        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_period)
         if action == "remove" and not any(self.state["cart"].values()):
             self._close_session("cart_expired_before_remove")
             return
@@ -773,7 +776,7 @@ class MainCampaignEnv:
         self._plan()
 
     def _start_session(self, at, next_start):
-        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_days)
+        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_period)
         sid = f"{self.uid}:S{len(self.records['sessions'])+1}"
         row = {"session_id": sid, "customer_id": self.uid, "started_at": at, "ended_at": None}
         diagnostic = {"customer_id": self.uid, "session_id": sid, "as_of_at": at, "session_started_at": at,
@@ -836,7 +839,7 @@ class MainCampaignEnv:
                 self._start_session(at, next_start)
         self._flush_reviews(until)
         self.now = until
-        expire_cart(self.state["cart"], self.state["cart_last_added"], until, self.cart_expiry_days)
+        expire_cart(self.state["cart"], self.state["cart_last_added"], until, self.cart_expiry_period)
         if self.return_state_model is not None:
             self.state["return_state"].value_at(until)
         self.records["_metadata"]["recorded_through_at"] = until.isoformat()

@@ -12,7 +12,8 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
-from .time_spec import feature_window_days
+from .time_spec import feature_window_days, is_weekly
+from .weekly_features import LEGACY_BEHAVIOR_FEATURES, weekly_feature_frame
 from .session_observations import session_availability
 
 
@@ -24,7 +25,7 @@ NEW_EVENT_FEATURES = (
     "cart_adds_per_nonpurchase_session_30d", "cart_removes_per_nonpurchase_session_30d",
     "review_last_order_mean_rating", "review_recency_days", "review_non5_share_30d",
 )
-BEHAVIOR_FEATURES = AUXILIARY_FEATURES + NEW_EVENT_FEATURES
+BEHAVIOR_FEATURES = LEGACY_BEHAVIOR_FEATURES
 _DAY = 86_400_000_000_000
 
 
@@ -60,7 +61,7 @@ def _product_reviews(events, purchases, items):
             .drop_duplicates(["related_purchase_event_id", "product_id"])[columns])
 
 
-def build_behavior_features(tables, snapshots):
+def build_legacy_model_behavior_features(tables, snapshots):
     """Return customer_id/as_of_at, seven features and a product-review mask.
 
     Session denominators use started_at >= t0-30d and ended_at < t0.
@@ -177,3 +178,9 @@ def build_behavior_features(tables, snapshots):
     out["as_of_at"] = _clock(out.as_of_at)
     out[list(BEHAVIOR_FEATURES)] = out[list(BEHAVIOR_FEATURES)].astype(float)
     return out
+
+
+def build_behavior_features(tables, snapshots):
+    """Return public behavior features; weekly elapsed times are measured in weeks."""
+    result = build_legacy_model_behavior_features(tables, snapshots)
+    return weekly_feature_frame(result) if is_weekly(tables.get("_metadata", {})) else result

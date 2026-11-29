@@ -46,6 +46,8 @@ $retentionAsOf = (Get-Content -Raw -Encoding UTF8 retention/artifacts/demo/seed_
 
 이미 생성된 데이터로 학습하려면 [config.yaml](config.yaml)의 `input_dir`, `feature_dir`, `output_dir`을 지정한다. 경로는 프로젝트 루트 기준이다.
 
+주간 v2 피처는 경과 시간·세션 간격·집계창을 주 단위로 공개한다. 예를 들어 `visit_recency_weeks`, `session_count_4w`, `history_active_weeks`를 쓰며 예측 기간은 `horizon_weeks: 4`이다. 과거 주간 v1 모델은 버전을 확인한 호환 경계에서 원래 입력을 복원하고 사용한 어댑터를 결과에 기록한다. 활성 주 수에서 활성 일 수를 추정하지 않고 원장에서 별도로 계산한다. 기존 달력 기반 모델을 주간 모델로 바꾸어 표시하지 않는다.
+
 ```powershell
 .\.venv\Scripts\python.exe -m retention validate --input retention/input/dataset --features retention/input/features --output retention/artifacts/validation
 .\.venv\Scripts\python.exe -m retention train --config retention/config.yaml

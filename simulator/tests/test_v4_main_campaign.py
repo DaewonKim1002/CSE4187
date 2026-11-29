@@ -9,6 +9,8 @@ import pytest
 from scipy import sparse
 
 from simulate.v4.features import EXPANDED_FEATURES, build_features
+from simulate.v4.time_spec import is_weekly
+from simulate.v4.weekly_features import WEEKLY_FEATURES,legacy_model_feature_vector
 from simulate.v4.irl.fit_return import FEATURE_NAMES
 from simulate.v4.irl.return_state import make_model
 from simulate.v4.simulator import main_campaign as main
@@ -77,8 +79,24 @@ def factory(tmp_path, monkeypatch):
 
 
 def oracle(env):
-    values=build_features(env.tables,as_of_at=env.now).iloc[0][list(EXPANDED_FEATURES)].to_numpy(float)
+    names=WEEKLY_FEATURES if is_weekly(env.records['_metadata']) else EXPANDED_FEATURES
+    values=build_features(env.tables,as_of_at=env.now).iloc[0][list(names)].to_numpy(float)
     np.testing.assert_allclose(env._features(),values,equal_nan=True)
+
+
+def test_weekly_public_observation_preserves_frozen_model_input_boundary(factory):
+    from simulate.v4.simulator.online_features import observed_model_snapshot
+    env=factory(horizon_days=14)
+    env.reset(11)
+    model_input=observed_model_snapshot(env.records,env.now,product_prices=env.product_prices)
+    public=env._features()
+    np.testing.assert_allclose(legacy_model_feature_vector(public),model_input,equal_nan=True)
+    assert public[WEEKLY_FEATURES.index('visit_recency_weeks')]==pytest.approx(
+        model_input[EXPANDED_FEATURES.index('visit_recency_days')]/7)
+    theta=env.theta.copy()
+    env.advance(0,14)
+    np.testing.assert_array_equal(env.theta,theta)
+    oracle(env)
 
 
 @pytest.mark.parametrize("held,quantity,expected,source,remaining,coupon", [
@@ -505,7 +523,8 @@ def test_reward_hook_observes_actual_decision_clock_and_strict_raw39(factory):
     seen=[]
     def shifts(env,at):
         assert env.now==at
-        expected=build_features(env.tables,as_of_at=at).iloc[0][list(EXPANDED_FEATURES)].to_numpy(float)
+        names=WEEKLY_FEATURES if is_weekly(env.records['_metadata']) else EXPANDED_FEATURES
+        expected=build_features(env.tables,as_of_at=at).iloc[0][list(names)].to_numpy(float)
         np.testing.assert_allclose(env._features(),expected,equal_nan=True)
         seen.append(at)
         return {'purchase_reward_shift':0.,'return_logit_shift':0.}

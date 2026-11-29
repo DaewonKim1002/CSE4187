@@ -126,21 +126,23 @@ def load_retention_inputs(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
     """Read snapshot keys, the ordered KIT39 matrix, and mature 28-day no-visit labels."""
     from simulate.v4.features import EXPANDED_FEATURES, EXPANDED_FEATURE_VERSION
-    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, is_weekly
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION, is_weekly
+    from simulate.v4.weekly_features import feature_names_for_version
 
     path = Path(feature_directory)
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     version = manifest.get("feature_set_version")
-    supported = (WEEKLY_FEATURE_VERSION,) if is_weekly(manifest) else ("kit39-review-cart-v2", EXPANDED_FEATURE_VERSION)
+    predictors = feature_names_for_version(version)
+    supported = (WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION) if is_weekly(manifest) else ("kit39-review-cart-v2", EXPANDED_FEATURE_VERSION)
     if (version not in supported
-            or manifest.get("predictors") != list(EXPANDED_FEATURES)):
+            or manifest.get("predictors") != list(predictors)):
         raise ValueError("Retention requires the registered KIT39 predictors in canonical order")
     keys = ["customer_id", "as_of_at", "snapshot_id"]
     identity = ["dataset_id", "raw_database_sha256"]
     units = ["currency", "amount_unit"]
     label_fields = ["definition_id", "outcome_window_days", "eligibility_window_days",
                     "outcome_end_at", "observation_end_at", "is_censored", "policy_id", "churn"]
-    feature_fields = [*keys, *identity, *units, "expanded_feature_set_version", *EXPANDED_FEATURES]
+    feature_fields = [*keys, *identity, *units, "expanded_feature_set_version", *predictors]
     frames = []
     for name, columns in (("feature_store.parquet", feature_fields), ("labels.parquet", [*keys, *label_fields])):
         frame = _read_materialized_parquet(path, manifest, name, columns)
@@ -176,7 +178,7 @@ def load_retention_inputs(
         raise ValueError("Retention training requires mature binary no-visit labels")
     snapshots = mature[[*keys, *identity, *units, "expanded_feature_set_version",
                         "outcome_end_at", "definition_id", "policy_id"]]
-    return snapshots, mature[list(EXPANDED_FEATURES)], mature.churn.astype("int8")
+    return snapshots, mature[list(predictors)], mature.churn.astype("int8")
 
 
 def load_uplift_inputs(feature_directory: str | Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -204,7 +206,9 @@ def load_uplift_inputs(feature_directory: str | Path) -> tuple[pd.DataFrame, pd.
     start, end = w0 - pd.Timedelta(weeks=12), w0 + pd.Timedelta(weeks=4)
     if not assignments.assigned_at.eq(w0).all() or not assignments.outcome_end_at.eq(end).all():
         raise ValueError("Uplift requires assignment at w0 and a four-week outcome")
-    weekly_columns = ["sessions", "purchases", "net_revenue_minor", "views", "session_seconds"]
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION
+    duration = "session_weeks" if manifest.get("feature_set_version") == WEEKLY_FEATURE_VERSION else "session_seconds"
+    weekly_columns = ["sessions", "purchases", "net_revenue_minor", "views", duration]
     weekly = _read_materialized_parquet(
         path, manifest, "weekly_panel.parquet", [*keys, "seed", "reference_week", *weekly_columns],
         filters=[("reference_week", ">=", start), ("reference_week", "<", end)],
@@ -236,7 +240,9 @@ def load_uplift_inputs(feature_directory: str | Path) -> tuple[pd.DataFrame, pd.
     # pandas nullable integers produce pd.NA in NumPy comparisons in build_dataset.
     weekly[["sessions", "purchases"]] = weekly[["sessions", "purchases"]].astype(float)
     weekly.loc[weekly.reference_week.ge(w0) & ~outcome_observed.astype(bool), "purchases"] = np.nan
-    weekly["session_seconds"] = weekly.session_seconds.astype(float) / 60
+    weekly[duration] = weekly[duration].astype(float)
+    if duration == "session_seconds":
+        weekly[duration] /= 60
     customers = assignments[["customer_id", "treatment"]].assign(w0=w0)
     weekly = weekly[["customer_id", "reference_week", *weekly_columns]].rename(
         columns={"net_revenue_minor": "net_revenue", "session_seconds": "session_minutes"},
@@ -256,7 +262,9 @@ def load_clv_inputs(feature_directory: str | Path) -> tuple[pd.DataFrame, pd.Dat
     if not is_weekly(manifest):
         raise ValueError("weekly CLV inputs require the explicit104week time specification")
     keys = ["customer_id", "as_of_at", "snapshot_id"]
-    values = ["sessions", "purchases", "net_revenue_minor", "views", "session_seconds"]
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION
+    duration = "session_weeks" if manifest.get("feature_set_version") == WEEKLY_FEATURE_VERSION else "session_seconds"
+    values = ["sessions", "purchases", "net_revenue_minor", "views", duration]
     weekly = _read_materialized_parquet(path, manifest, "clv_weekly_inputs.parquet", [*keys, "reference_week", *values])
     labels = _read_materialized_parquet(path, manifest, "clv_labels.parquet", [*keys, "future_revenue_12m", "clv_outcome_end_at", "observation_end_at"])
     if labels.empty or labels[keys].isna().any().any() or labels.duplicated(keys).any():

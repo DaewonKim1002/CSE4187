@@ -23,7 +23,7 @@ class ReportingConfig:
     high_value_threshold: float
     churn_threshold: float
     uplift_tolerance: float
-    new_history_days: int
+    new_history_weeks: int
     baseline_purchase_threshold: float
 
     def __post_init__(self):
@@ -31,7 +31,7 @@ class ReportingConfig:
         for field in ("churn_threshold", "baseline_purchase_threshold"):
             require(0 < finite_number(getattr(self, field), field) < 1, field)
         require(finite_number(self.uplift_tolerance, "uplift_tolerance") < 1, "uplift_tolerance")
-        require(type(self.new_history_days) is int and self.new_history_days >= 0, "new_history_days")
+        require(type(self.new_history_weeks) is int and self.new_history_weeks >= 0, "new_history_weeks")
 
 
 def _scope(table, columns, roster, name):
@@ -52,7 +52,7 @@ def _check_handoff(handoff):
     if not scored.empty:
         data = handoff.integrated.data
         _aligned(data[list(CONTEXT_COLUMNS)], CONTEXT_COLUMNS, scored, "scored roster")
-        for name in ("churn_probability", "uplift_score", "predicted_clv_12m", "observed_tenure_days"):
+        for name in ("churn_probability", "uplift_score", "predicted_clv_12m", "observed_tenure_weeks"):
             actual = scored.customer_id.map(data.set_index("customer_id")[name])
             require((scored[name].eq(actual) | (scored[name].isna() & actual.isna())).all(),
                     f"scored roster differs from integrated {name}")
@@ -187,7 +187,7 @@ def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm,
 
 
 def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff, cost_metadata, evidence, prices):
-    model_fields = [*FEATURE_KEYS, "observed_tenure_days", "status", "churn_probability", "p0", "p1",
+    model_fields = [*FEATURE_KEYS, "observed_tenure_weeks", "status", "churn_probability", "p0", "p1",
                     "uplift_score", "clv_training_role", "predicted_clv_12m", "predicted_gross_4w_if_purchase",
                     "model_exclusion_stage", "model_exclusion_reason"]
     base = roster[model_fields].rename(columns={"churn_probability": "churn_prob", "predicted_clv_12m": "clv"})

@@ -1,4 +1,4 @@
-"""Weekly model handoffs keep explicit horizons and compatibility column names."""
+"""Weekly v2 model handoffs expose week names, magnitudes and explicit boundaries."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,15 +13,15 @@ from retention.feature_dictionary import write_dictionary
 from retention import simulator_input
 
 
-def test_weekly_dictionary_uses_declared_windows_without_renaming_predictors(tmp_path):
-    write_dictionary(["session_count_30d", "intervisit_start_gap_mean_days_90d",
-                      "orders_relative_change_30d", "history_session_rate_30d"], tmp_path,
+def test_weekly_dictionary_uses_week_names_and_units(tmp_path):
+    write_dictionary(["session_count_4w", "intervisit_start_gap_mean_weeks_13w",
+                      "orders_relative_change_4w", "history_session_rate_4w", "history_active_weeks"], tmp_path,
                      time_windows_days={"recent_days": 28, "gap_days": 91})
     text = (tmp_path / "feature_dictionary.md").read_text()
-    assert "`session_count_30d`" in text and "recent 28d" in text
-    assert "91d plus preceding start" in text and "two adjacent 28d windows" in text
-    assert "times 28 /" in text and "compatibility aliases" in text
-    assert "`session_count_28d`" not in text
+    assert "`session_count_4w`" in text and "recent 4w" in text
+    assert "13w plus preceding start" in text and "two adjacent 4w windows" in text
+    assert "times 4 / weeks" in text and "Monday week buckets" in text
+    assert "compatibility aliases" not in text and "_30d" not in text
 
 
 def test_strategy_handoff_preserves_exclusions_and_declares_four_week_target(monkeypatch):
@@ -153,6 +153,7 @@ def test_peer_training_preserves_an_existing_nonreusable_output(tmp_path, monkey
 def test_weekly_sequences_exclude_the_legacy_day29_event():
     simulator_input.simulator_imports()
     from simulate.v4.features import EXPANDED_FEATURES
+    from simulate.v4.weekly_features import WEEKLY_FEATURES
     from simulate.v4.time_spec import weekly_metadata
     at = pd.Timestamp("2025-01-06T00:00:00Z")
     tables = {"_metadata": {**weekly_metadata(), "observation_start_at": (at-pd.Timedelta(days=400)).isoformat()},
@@ -161,11 +162,12 @@ def test_weekly_sequences_exclude_the_legacy_day29_event():
             "event_at": [at-pd.Timedelta(days=29), at-pd.Timedelta(days=27)],
             "event_type": ["view", "purchase"]})}
     meta = pd.DataFrame({"customer_id": ["u"], "as_of_at": [at], "snapshot_id": ["u:t0"]})
-    x = pd.DataFrame([{name: 1. for name in EXPANDED_FEATURES}])
+    x = pd.DataFrame([{name: 1. for name in WEEKLY_FEATURES}])
     _, _, weekly = simulator_input.enrich(tables, meta, x, {})
     assert len(weekly[0]) == 1
     tables["_metadata"].pop("time_spec")
     tables["_metadata"].pop("feature_version")
+    x = pd.DataFrame([{name: 1. for name in EXPANDED_FEATURES}])
     _, _, legacy = simulator_input.enrich(tables, meta, x, {})
     assert len(legacy[0]) == 2
 
@@ -186,8 +188,11 @@ def test_weekly_history_queries_include_day905_and_use_a_28day_rate(monkeypatch)
             yield connection, metadata
         monkeypatch.setattr(simulator_input, "_verified_database", database)
         weekly = simulator_input.read_history_features("fixture", at).iloc[0]
-        assert weekly.session_count_90d == 3
-        assert weekly.history_session_rate_30d == pytest.approx(3*28/365)
+        assert weekly.session_count_13w == 3
+        assert weekly.history_session_rate_4w == pytest.approx(3*4/(365/7))
+        assert weekly.history_active_weeks == 3
+        fitted = simulator_input.read_history_features("fixture", at, legacy_model=True).iloc[0]
+        assert fitted.history_active_days == 3
         metadata.pop("time_spec")
         metadata.pop("feature_version")
         legacy = simulator_input.read_history_features("fixture", at).iloc[0]
