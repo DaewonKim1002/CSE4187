@@ -143,11 +143,12 @@ def evaluate_retention(bundle_path, input_dir, output_dir, feature_dir=None, as_
     if bundle["config"].get("input_mode") != "simulator":
         raise ValueError("Independent-run evaluation requires simulator inputs")
     meta, x, seqs, excluded, provenance = _evaluation_inputs(bundle, input_dir, feature_dir, as_of)
-    training_id = bundle.get("training_provenance", {}).get("dataset_id")
-    independent = provenance["dataset_id"] != training_id
-    training_seed = bundle.get("training_provenance", {}).get("seed")
-    if training_seed is not None and provenance.get("seed") == training_seed:
-        independent = False
+    trained = bundle.get("training_provenance", {})
+    training_id = trained.get("dataset_id")
+    training_runs = [trained, *trained.get("additional_training_runs", [])]
+    # Independent means a dataset and a generation seed that no training run used.
+    independent = (provenance["dataset_id"] not in {run.get("dataset_id") for run in training_runs}
+                   and provenance.get("seed") not in {run["seed"] for run in training_runs if run.get("seed") is not None})
     if require_independent and not independent:
         raise ValueError("Independent evaluation needs a new dataset and generation seed")
     for key in ("currency", "amount_unit"):
