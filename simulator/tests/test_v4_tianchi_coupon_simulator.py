@@ -310,15 +310,15 @@ def test_coupon_checkout_reconciles_persistent_cart_and_integer_money(checkout_f
     purchases=tables["events"].set_index("event_id")
     for order in used.itertuples(index=False):
         event=purchases.loc[order.purchase_event_id]
-        before=Counter(cart_at(tables,event.customer_id,event.event_at,order.purchase_event_id))
+        before=Counter(cart_at(tables,event.customer_id,event.event_at,order.purchase_event_id,metadata=result.metadata))
         items=tables["order_items"].loc[tables["order_items"].order_id.eq(order.order_id)]
         basket=Counter(dict(zip(items.product_id,items.quantity.astype(int))))
-        assert before  # Existing cart participates; this is not only a direct-purchase case.
+        assert before and basket == before and order.checkout_source == "cart"
         expected={pid:quantity-min(quantity,basket[pid]) for pid,quantity in before.items()
                   if quantity-min(quantity,basket[pid])>0}
-        assert cart_at(tables,event.customer_id,event.event_at+pd.Timedelta(nanoseconds=1))==expected
+        assert cart_at(tables,event.customer_id,event.event_at+pd.Timedelta(nanoseconds=1),metadata=result.metadata)==expected
         gross=sum(int(row.quantity)*int(row.unit_price_minor) for row in items.itertuples(index=False))
-        assert order.gross_minor==gross==355
-        assert order.discount_minor==discount_minor(int(items.unit_price_minor.max()),.1)==25
-        assert order.paid_minor==330 and order.coupon_id is not None
+        assert order.gross_minor==gross
+        assert order.discount_minor==discount_minor(int(items.unit_price_minor.max()),.1)
+        assert order.paid_minor==gross-order.discount_minor and order.coupon_id is not None
     validate_raw_dataset({name:tables[name] for name in RAW_COLUMNS},result.metadata)

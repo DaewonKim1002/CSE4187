@@ -8,6 +8,7 @@ import pandas as pd
 from simulate.v4.features import EXPANDED_FEATURES
 from simulate.v4.session_observations import completion_exclusions
 from simulate.v4.time_spec import feature_window_days
+from .cart_expiry import cart_expiry_days, expire_cart
 
 DAY = 86_400_000_000_000
 SHOPPING = {"view", "cart", "remove_from_cart", "purchase"}
@@ -119,11 +120,14 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
     prices = product_prices if product_prices is not None else {
         row["product_id"]: row["unit_price_minor"] for row in records("products")}
     order_by_event = {row["purchase_event_id"]: row for row, _, _ in orders}
-    cart = Counter()
+    cart, last_added = Counter(), {}
+    expiry_days = cart_expiry_days(tables.get("_metadata", {}))
     for event, _ in events:
+        expire_cart(cart, last_added, pd.Timestamp(event["event_at"]), expiry_days)
         kind, pid = event["event_type"], event.get("product_id")
         if kind == "cart":
             cart[pid] += int(event["quantity"])
+            last_added[pid] = pd.Timestamp(event["event_at"])
         elif kind == "remove_from_cart":
             cart[pid] -= int(event["quantity"])
         elif kind == "purchase":
@@ -131,6 +135,7 @@ def observed_snapshot(tables, as_of_at, customer_id=None, product_prices=None, *
             if order["checkout_source"] in {"cart", "mixed"}:
                 for item in by_order[order["order_id"]]:
                     cart[item["product_id"]] -= min(cart[item["product_id"]], int(item["quantity"]))
+    expire_cart(cart, last_added, at, expiry_days)
     if any(quantity < 0 for quantity in cart.values()):
         raise ValueError("online cart history contains a negative quantity")
     last = max(completed, key=lambda item: (item[2], item[1], item[0]["session_id"])) if completed else None

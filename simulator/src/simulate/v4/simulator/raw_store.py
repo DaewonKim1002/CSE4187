@@ -15,6 +15,8 @@ from typing import Any
 
 import pandas as pd
 
+from .cart_expiry import cart_expiry_days, expire_cart
+
 
 RAW_COLUMNS = {
     "customers": ("customer_id", "signed_up_at"),
@@ -254,6 +256,7 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
     if not isinstance(metadata, dict):
         raise ValueError("metadata must be a dictionary")
     version = _schema_version(metadata.get("raw_schema_version", 1))
+    expiry_days = cart_expiry_days(metadata)
     from ..session_observations import completion_exclusions
     completion_exclusions(metadata, tables["sessions"].session_id)
     for key in ("dataset_id", "currency"):
@@ -444,10 +447,14 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
                    for item in items[order["order_id"]]):
             raise ValueError("product review must reference its actual purchased product and order line")
     carts: dict[str, Counter] = {customer_id: Counter() for customer_id in customers}
+    cart_added = {customer_id: {} for customer_id in customers}
     for event in _event_records(ordered_events):
         cart = carts[event["customer_id"]]
+        added = cart_added[event["customer_id"]]
+        expire_cart(cart, added, event["event_at"], expiry_days)
         if event["event_type"] == "cart":
             cart[event["product_id"]] += event["quantity"]
+            added[event["product_id"]] = event["event_at"]
         elif event["event_type"] == "remove_from_cart":
             cart[event["product_id"]] -= event["quantity"]
             if cart[event["product_id"]] < 0:
@@ -481,11 +488,12 @@ def validate_raw_dataset(tables: dict[str, pd.DataFrame], metadata: dict) -> Non
 
 
 def cart_at(tables: dict[str, pd.DataFrame], customer_id: str, as_of_at: Any,
-            before_event_id: int | None = None) -> dict[str, int]:
+            before_event_id: int | None = None, *, metadata: dict | None = None) -> dict[str, int]:
     """Replay prior cart changes; a supplied ID selects the same-time prefix."""
     if customer_id not in set(tables["customers"].customer_id):
         raise ValueError("unknown customer_id")
     cutoff = _utc(as_of_at, "as_of_at")
+    expiry_days = cart_expiry_days(tables.get("_metadata", {}) if metadata is None else metadata)
     events = tables["events"].loc[tables["events"].customer_id.eq(customer_id)].copy()
     events["event_at"] = pd.Series([_utc(value, "event_at") for value in events.event_at],
                                   index=events.index, dtype="datetime64[ns, UTC]")
@@ -499,9 +507,12 @@ def cart_at(tables: dict[str, pd.DataFrame], customer_id: str, as_of_at: Any,
     orders = tables["orders"].set_index("purchase_event_id")
     grouped = {key: frame for key, frame in tables["order_items"].groupby("order_id", sort=False)}
     cart: Counter = Counter()
+    last_added = {}
     for event in events.itertuples(index=False):
+        expire_cart(cart, last_added, event.event_at, expiry_days)
         if event.event_type == "cart":
             cart[event.product_id] += _integer(event.quantity, "quantity")
+            last_added[event.product_id] = event.event_at
         elif event.event_type == "remove_from_cart":
             cart[event.product_id] -= _integer(event.quantity, "quantity")
         elif event.event_type == "purchase":
@@ -518,6 +529,7 @@ def cart_at(tables: dict[str, pd.DataFrame], customer_id: str, as_of_at: Any,
                 raise ValueError("unknown checkout_source")
         if any(quantity < 0 for quantity in cart.values()):
             raise ValueError("cart quantity becomes negative")
+    expire_cart(cart, last_added, cutoff, expiry_days)
     return dict(+cart)
 
 

@@ -13,6 +13,7 @@ from .behavior_features import BEHAVIOR_FEATURES, BEHAVIOR_FEATURE_VERSION, buil
 from .data.loader import _outcome_days, load_tables
 from .time_spec import WEEKLY_FEATURE_VERSION, feature_window_days, is_weekly
 from .session_observations import session_availability
+from .simulator.cart_expiry import cart_expiry_days, expire_cart
 
 EVENTS = ("view", "cart", "remove_from_cart", "purchase")
 KIT_FEATURES = (
@@ -171,7 +172,7 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
             r["mean_basket_qty_30d"] = _divide(r["purchased_qty_30d"], len(o30))
             subset = {**tables, "customers": customers.loc[[uid]].reset_index(), "events": uev, "orders": uod,
                       "order_items": pd.concat([ig[k] for k in uod.order_id], ignore_index=True) if len(uod) else raw["order_items"].iloc[:0]}
-            cart = cart_at(subset, uid, t0)
+            cart = cart_at(subset, uid, t0, metadata=metadata)
             r["cart_qty_current"] = sum(cart.values())
             r["cart_sku_current"] = sum(qty > 0 for qty in cart.values())
             r["cart_gross_value_current"] = sum(qty * products[pid] for pid, qty in cart.items())
@@ -207,19 +208,24 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
             if "offer_unit_price_minor" in uev:
                 prices = uev.offer_unit_price_minor.combine_first(prices)
             r["event_price_sequence"] = prices.fillna(0).iloc[-40:].astype(float).tolist()
-            inventory, qty_context, value_context = {}, [], []
+            inventory, last_added, qty_context, value_context = {}, {}, [], []
+            expiry_days = cart_expiry_days(metadata)
             purchase_orders = uod.set_index("purchase_event_id").to_dict("index")
             for event in uev.itertuples():
+                expire_cart(inventory, last_added, event.event_at, expiry_days)
                 qty_context.append(sum(inventory.values()))
                 value_context.append(sum(q * products[p] for p, q in inventory.items()))
                 if event.event_type in ("cart", "remove_from_cart"):
                     inventory[event.product_id] = inventory.get(event.product_id, 0) + int(event.quantity) * (1 if event.event_type == "cart" else -1)
+                    if event.event_type == "cart":
+                        last_added[event.product_id] = event.event_at
                 elif event.event_type == "purchase":
                     order = purchase_orders[event.event_id]
                     if order["checkout_source"] in {"cart", "mixed"}:
                         for item in ig[order["order_id"]].itertuples():
                             held = inventory.get(item.product_id, 0)
                             inventory[item.product_id] = held - min(held, int(item.quantity))
+            expire_cart(inventory, last_added, t0, expiry_days)
             if {k: v for k, v in inventory.items() if v} != {k: v for k, v in cart.items() if v}:
                 raise ValueError("Sequence cart context disagrees with shared cart replay")
             r["event_cart_qty_sequence"] = qty_context[-40:]

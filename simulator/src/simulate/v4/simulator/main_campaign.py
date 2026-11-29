@@ -32,6 +32,8 @@ from . import review_events
 from .item_choice import item_probabilities
 from .raw_store import RAW_COLUMNS, discount_minor
 from .private_return import PrivateReturnState
+from .cart_expiry import cart_expiry_days, expire_cart
+from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY
 
 
 RUNTIME_LIFECYCLE_COLUMNS = ("customer_id", "as_of_at", "phase", "reason", "observed_session_number")
@@ -91,6 +93,7 @@ class MainCampaignEnv:
         self.config = copy.deepcopy(load_config(config or DEFAULT_CONFIG, assets_root=assets_root)
             if config is None or isinstance(config, (str, Path)) else config)
         self.settings = self.config["source_simulation"]
+        self.cart_expiry_days = cart_expiry_days(self.settings)
         if self.settings.get("backend") not in (None, "main", "main_campaign"):
             raise ValueError("MainCampaignEnv does not load legacy/daily policy backends")
         self.origin_clock = weekly_calendar(self.config["simulation"]["start_at"])[0]
@@ -423,9 +426,12 @@ class MainCampaignEnv:
             "choice_model": "fixed_irl_critic" if self.fixed_irl_critic else "choice_gmm" if self.choice_space else "reward",
             "profile_generation": "synthetic_population" if self.population is not None else "source_profiles",
             "checkout_spending_type": (self.population.get("checkout_spending") or {}).get("type") if self.population else None,
+            "checkout_quantity_policy": CHECKOUT_QUANTITY_POLICY,
+            "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
+            "cart_expiry_days": self.cart_expiry_days,
             "source_observation_mode": self.source_observation_mode,
             "calibration_component_conditioning": None if self.component_conditioning is None else self.component_conditioning.tolist()}
-        self.state = {"cart": Counter(), "purchased_products": Counter(), "purchased_categories": Counter(),
+        self.state = {"cart": Counter(), "cart_last_added": {}, "purchased_products": Counter(), "purchased_categories": Counter(),
             "purchased_units": 0, "purchases": 0, "last_purchase": None, "last_purchase_session": None,
             "first_event_at": None, "price_sum": 0, "price_count": 0, "observed_session_number": 0,
             "reference_price": self.model.get("reference_price_minor", self.profile["preferred_price_minor"]),
@@ -523,6 +529,7 @@ class MainCampaignEnv:
 
     def _context(self, session):
         state, at = self.state, session["last_at"]
+        expire_cart(state["cart"], state["cart_last_added"], at, self.cart_expiry_days)
         product = session.get("product")
         category = session["previous_category"] or (self.products[product]["category_id"] if product is not None else None)
         seen = session["offer_seen"] is not None
@@ -588,9 +595,9 @@ class MainCampaignEnv:
         completed = reason == "causal_policy_end"
         self.state["shopping_history"].end_session(session["id"], session["last_at"], completed=completed)
         session["row"]["ended_at"] = session["last_at"]
-        session["diagnostic"].update(as_of_at=session["last_at"], cart_quantity_after=sum(self.state["cart"].values()),
+        session["diagnostic"].update(as_of_at=session["last_at"], cart_quantity_after=session["cart_quantity_after"],
             truncated_session=not completed, termination_reason=reason)
-        if self.return_state_model is not None:
+        if self.return_state_model is not None and completed:
             self.state["return_state"].complete_session(session["last_at"], reason, not completed)
         if completed and session["converted"]:
             self._set_runtime_phase("PURCHASE_EXIT", session["last_at"], "natural_END_of_purchase_session")
@@ -680,9 +687,7 @@ class MainCampaignEnv:
     def _purchase(self, at, session):
         basket=self._basket()
         from .population_profiles import align_checkout_basket
-        spending=(self.population or {}).get("checkout_spending") or {}
-        basket=align_checkout_basket(basket,self.profile,self.products,self.rng,cart=self.state["cart"],
-            cart_fulfillment=spending.get("cart_fulfillment"))
+        basket=align_checkout_basket(basket,self.profile,self.products,self.rng,cart=self.state["cart"])
         units=sum(basket.values());state=self.state
         held=sum(min(state["cart"][pid],qty) for pid,qty in basket.items())
         source="cart" if held==units else "mixed" if held else "buy_now"
@@ -731,6 +736,10 @@ class MainCampaignEnv:
         session = self._active
         at, action, gap = session["planned"]
         self._flush_reviews(at)
+        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_days)
+        if action == "remove" and not any(self.state["cart"].values()):
+            self._close_session("cart_expired_before_remove")
+            return
         if self.state["first_event_at"] is None:
             self.state["first_event_at"] = at
         units, view_price = 1, None
@@ -741,6 +750,8 @@ class MainCampaignEnv:
         else:
             pid = self._item(action, session, self.state["cart"] if action == "remove" else None)
             self.state["cart"][pid] += int(action == "cart") - int(action == "remove")
+            if action == "cart":
+                self.state["cart_last_added"][pid] = at
             self._event("remove_from_cart" if action == "remove" else action, at, session["id"], product_id=pid,
                         quantity=None if action == "view" else 1, unit_price_minor=self.product_prices[pid],
                         offer_product_id=session["offer_seen"], offer_unit_price_minor=self.product_prices.get(session["offer_seen"]))
@@ -753,6 +764,7 @@ class MainCampaignEnv:
             self.state["price_count"] += 1
         self.state["shopping_history"].record_action(session["id"], at, action, quantity=units, view_price_minor=view_price)
         session["last_at"] = at
+        session["cart_quantity_after"] = sum(self.state["cart"].values())
         session["units"] += units
         session["decisions"] += 1
         session["prior_gap"] = 0. if units > 1 else gap
@@ -761,6 +773,7 @@ class MainCampaignEnv:
         self._plan()
 
     def _start_session(self, at, next_start):
+        expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_days)
         sid = f"{self.uid}:S{len(self.records['sessions'])+1}"
         row = {"session_id": sid, "customer_id": self.uid, "started_at": at, "ended_at": None}
         diagnostic = {"customer_id": self.uid, "session_id": sid, "as_of_at": at, "session_started_at": at,
@@ -779,6 +792,7 @@ class MainCampaignEnv:
             "window_upper": self._window["upper"], "next_start": next_start,
             "number": self.state["observed_session_number"], "previous": "start", "units": 0,
             "decisions": 0, "prior_gap": 0., "run": 0,
+            "cart_quantity_after": sum(self.state["cart"].values()),
             "product": self._offered() if self.model.get("item_choice") is None else None,
             "offer_seen": None, "previous_product": None, "previous_category": None, "converted": False}
         self._plan()
@@ -822,6 +836,7 @@ class MainCampaignEnv:
                 self._start_session(at, next_start)
         self._flush_reviews(until)
         self.now = until
+        expire_cart(self.state["cart"], self.state["cart_last_added"], until, self.cart_expiry_days)
         if self.return_state_model is not None:
             self.state["return_state"].value_at(until)
         self.records["_metadata"]["recorded_through_at"] = until.isoformat()
