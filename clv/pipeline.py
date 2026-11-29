@@ -33,7 +33,7 @@ from .evaluation import (
     decile_table, evaluate_by_history, evaluate_gross_4w, evaluate_predictions, gross_by_assignment, regression_metrics,
     top_n_table,
 )
-from .features import WEEK, fully_observed, to_cutoff
+from .features import WEEK, fully_observed, select_predictors, to_cutoff
 from .gross4w import (
     GG_GROSS, GROSS_CANDIDATES, SELECTION_RULE, XGB_GAMMA_GROSS, XGB_OBJECTIVES, GammaGammaGross4w,
     bootstrap_metrics, cross_validated_losses, fit_candidate, load_gross_model, save_gross_model, score_gross,
@@ -43,7 +43,7 @@ from .io import read_json, write_json
 from .population import policy_mask, population_counts
 from .probabilistic import MAX_NUMERICAL_FAILURE_SHARE, ProbabilisticCLV
 from .schema import (
-    ASSIGNMENT_COLUMN, CONTROL_CODE, GROSS_COMPLETE_COLUMN, GROSS_LABEL_COLUMN, GROSS_PREDICTION_COLUMN,
+    ASSIGNMENT_COLUMN, CONTROL_CODE, EXTENDED_FEATURES, GROSS_COMPLETE_COLUMN, GROSS_LABEL_COLUMN, GROSS_PREDICTION_COLUMN,
     GROSS_PURCHASES_COLUMN, GROSS_WEEKS, HIGH_VALUE_COLUMN, INPUT_WEEKS, LABEL_COLUMN, LABEL_WEEKS, OUTPUT_COLUMNS, PREDICTOR_FEATURES,
 )
 from .validation import reconcile_orders_with_weekly, validate_orders, validate_weekly
@@ -236,7 +236,7 @@ def _population_frame(dataset: pd.DataFrame, config: CLVConfig) -> tuple[pd.Data
 
 def _gross_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """4주 관측이 완전한 고객(4주 모델의 예측·진단 대상)과 예측 변수. 금액 정답은 구매 고객만 있다."""
-    keep = [*PREDICTOR_FEATURES, "customer_id", "split", "policy_eligible", "history_complete", "training_population",
+    keep = [*_predictor_columns(frame), "customer_id", "split", "policy_eligible", "history_complete", "training_population",
             GROSS_PURCHASES_COLUMN, GROSS_LABEL_COLUMN,
             *([ASSIGNMENT_COLUMN] if ASSIGNMENT_COLUMN in frame else []),
             *(["treatment_in_gross_window"] if "treatment_in_gross_window" in frame else [])]
@@ -244,6 +244,11 @@ def _gross_frame(frame: pd.DataFrame) -> pd.DataFrame:
     result = rows[keep].reset_index(drop=True)
     result[GROSS_LABEL_COLUMN] = result[GROSS_LABEL_COLUMN].astype(float)
     return result
+
+
+def _predictor_columns(frame: pd.DataFrame) -> list[str]:
+    """``frame``에 있는 예측 변수 열(기본 17개 + 입력이 있었던 확장 피처)."""
+    return [*PREDICTOR_FEATURES, *[name for name in EXTENDED_FEATURES if name in frame and name not in PREDICTOR_FEATURES]]
 
 
 def _assignment_diagnostic(scored: pd.DataFrame, t0, experiment) -> dict:
@@ -347,6 +352,8 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
         cutoff = experiment
     t0 = select_cutoff(cutoffs, cutoff)
     dataset = build_dataset(panel, t0, orders)
+    # 예측 변수: 설정한 묶음 중 입력이 있는 묶음만 쓴다(빠진 묶음은 registry에 기록).
+    predictors, skipped_groups = select_predictors(config.feature_set, dataset.columns)
     # 학습 모집단 정책을 분할 전에 적용한다(모든 모델 공통). 정책 대상 중 52주 또는 4주 정답 구간이 완전한 고객을
     # 고객 단위로 분할하고(4주 구간은 52주 구간 안에 있다), 정책 밖 고객은 분할하지 않고 unused로 둔다. 분할은
     # require_complete_history와 무관하므로 두 설정의 결과를 같은 Test 고객으로 비교할 수 있다.
@@ -410,7 +417,8 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
     if not available:
         status["xgboost"] = f"skipped: {version}"
     else:
-        booster = XGBoostCLV(config.seed, config.xgb_grid, config.xgb_fixed, config.selection_metric)
+        booster = XGBoostCLV(config.seed, config.xgb_grid, config.xgb_fixed, config.selection_metric,
+                             feature_names=predictors)
         booster.fit(parts["train"], parts["train"][LABEL_COLUMN], parts["validation"], parts["validation"][LABEL_COLUMN])
         scored["pred_xgboost"] = booster.predict(everyone)
         status["xgboost"], models["xgboost"] = "trained", booster
@@ -423,7 +431,7 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
     else:
         try:
             two_part = TwoPartXGBoostCLV(config.seed, config.two_part_classifier_grid, config.two_part_regressor_grid,
-                                         config.xgb_fixed)
+                                         config.xgb_fixed, feature_names=predictors)
             two_part.fit(parts["train"], parts["train"][LABEL_COLUMN], parts["validation"],
                          parts["validation"][LABEL_COLUMN])
             components = two_part.predict_parts(everyone)
@@ -471,7 +479,7 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
                 continue
             try:
                 model = fit_candidate(name, config, gross_parts["train"], gross_parts["validation"],
-                                      GROSS_LABEL_COLUMN, orders, t0, value_model)
+                                      GROSS_LABEL_COLUMN, orders, t0, value_model, feature_names=predictors)
             except InsufficientBuyersError as error:
                 gross_states[name] = f"failed: {error}"
                 continue
@@ -495,7 +503,8 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
             # 기본 모델: Test를 뺀 Train + Validation 구매 고객의 반복 K겹 교차검증 제곱오차와 1-표준오차 규칙.
             pool = pd.concat([gross_parts["train"], gross_parts["validation"]]).reset_index(drop=True)
             losses, cv_means, cv_failures = cross_validated_losses(list(gross_trained), config, pool,
-                                                                   GROSS_LABEL_COLUMN, orders, t0, value_model)
+                                                                   GROSS_LABEL_COLUMN, orders, t0, value_model,
+                                                                   feature_names=predictors)
             gross_name, table = select_one_standard_error(losses)
             for row in table:
                 row["cv_mean_predicted"] = cv_means[row["model"]]
@@ -571,7 +580,7 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
     decile_table(test, trained).to_csv(reports_dir / "deciles_test.csv", index=False)
     pd.concat([top_n_table(test, name, 20) for name in trained]).to_csv(reports_dir / "top20_test.csv", index=False)
     scored.to_csv(reports_dir / "labelled_predictions.csv", index=False)
-    gross_scored.drop(columns=list(PREDICTOR_FEATURES)).to_csv(reports_dir / "gross_4w_labelled_predictions.csv",
+    gross_scored.drop(columns=_predictor_columns(gross_scored)).to_csv(reports_dir / "gross_4w_labelled_predictions.csv",
                                                                 index=False)
     # 분할 표에는 t0 이력이 있는 모든 고객을 남긴다(정책 밖 고객과 정답이 없는 고객은 unused).
     frame[["customer_id", "split", *([ASSIGNMENT_COLUMN] if ASSIGNMENT_COLUMN in frame else []), "policy_eligible",
@@ -584,7 +593,8 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
     registry = {
         "clv_version": __version__, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "reference_week": t0.isoformat(), "horizon_weeks": LABEL_WEEKS, "input_weeks": INPUT_WEEKS,
-        "contract": CONTRACT, "config": config.to_dict(), "predictors": list(PREDICTOR_FEATURES),
+        "contract": CONTRACT, "config": config.to_dict(), "predictors": predictors,
+        "skipped_feature_groups": skipped_groups,
         "provenance": {name: panel.attrs.get(name) for name in ("dataset_id", "currency", "amount_unit", "path",
                                                                  "source_format", "coverage_source", "weekly_sha256",
                                                                  "raw_database_sha256", "seed")},

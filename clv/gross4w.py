@@ -30,6 +30,7 @@ import pandas as pd
 from .features import to_cutoff
 from .io import read_json, write_json
 from .probabilistic import MIN_GG_CUSTOMERS, GammaGamma, rfm_summary
+from .schema import PREDICTOR_FEATURES
 from .xgboost_model import GROSS_GAMMA_NAME, GROSS_NAME, GrossXGBoost4w
 
 MEAN_GROSS = "mean_gross_4w"
@@ -188,7 +189,7 @@ def score_gross(model, frame: pd.DataFrame, orders=None, t0=None) -> np.ndarray:
 
 
 def fit_candidate(name: str, config, train: pd.DataFrame, validation: pd.DataFrame | None, label: str,
-                  orders=None, t0=None, value_model: GammaGammaGross4w | None = None):
+                  orders=None, t0=None, value_model: GammaGammaGross4w | None = None, feature_names=None):
     """후보 하나를 ``train`` 구매 고객으로 학습한다. XGBoost는 ``validation``으로 설정과 트리 수를 고른다.
 
     ``gamma_gamma_gross_4w``는 정답 없이 적합한 ``value_model``(Gamma-Gamma 모수)을 받아 배율만 ``train``으로 맞춘다.
@@ -204,7 +205,8 @@ def fit_candidate(name: str, config, train: pd.DataFrame, validation: pd.DataFra
         return model.fit_scale(orders, t0, train["customer_id"], y)
     if name in XGB_OBJECTIVES:
         grid = {**{key: list(value) for key, value in config.gross_4w_grid.items()}, "objective": [XGB_OBJECTIVES[name]]}
-        return GrossXGBoost4w(config.seed, grid, config.xgb_fixed, name=name).fit(
+        names = PREDICTOR_FEATURES if feature_names is None else feature_names
+        return GrossXGBoost4w(config.seed, grid, config.xgb_fixed, feature_names=names, name=name).fit(
             train, y, validation, validation[label].to_numpy(dtype=float))
     raise ValueError(f"unknown 4-week model {name!r}")
 
@@ -218,7 +220,8 @@ def _folds(n: int, folds: int, seed: int) -> np.ndarray:
 
 
 def cross_validated_losses(names, config, buyers: pd.DataFrame, label: str, orders=None, t0=None,
-                           value_model: GammaGammaGross4w | None = None) -> tuple[dict, dict, dict]:
+                           value_model: GammaGammaGross4w | None = None,
+                           feature_names=None) -> tuple[dict, dict, dict]:
     """반복 K겹 교차검증의 고객별 평균 제곱오차를 후보마다 낸다.
 
     각 겹의 학습 고객에서 다시 Validation 비율(``split_fractions``의 검증/(학습+검증))만큼을 떼어 XGBoost의 설정과
@@ -244,7 +247,8 @@ def cross_validated_losses(names, config, buyers: pd.DataFrame, label: str, orde
                     continue
                 try:
                     if name in XGB_OBJECTIVES:
-                        model = fit_candidate(name, config, fit_part.loc[~inner], fit_part.loc[inner], label)
+                        model = fit_candidate(name, config, fit_part.loc[~inner], fit_part.loc[inner], label,
+                                              feature_names=feature_names)
                     else:
                         model = fit_candidate(name, config, fit_part, None, label, orders, t0, value_model)
                     values = score_gross(model, buyers.loc[held], orders, t0)

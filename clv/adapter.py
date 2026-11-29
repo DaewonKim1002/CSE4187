@@ -13,10 +13,12 @@ import sqlite3
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from .schema import (
-    AMOUNT_COLUMNS, ASSIGNMENT_COLUMN, CHECK_COLUMNS, CONTEXT_COLUMNS, CONTROL_CODE, CONTROL_GROUP_LABEL,
-    COUNT_COLUMNS, COVERAGE_COLUMNS, ORDER_ALIASES, REQUIRED_WEEKLY, SEOUL, SIMULATOR_TO_CLV, WEEK_SECONDS,
+    ACTIVITY_COLUMNS, AMOUNT_COLUMNS, ASSIGNMENT_COLUMN, CART_STATE_COLUMNS, CHECK_COLUMNS, CONTEXT_COLUMNS,
+    CONTROL_CODE, CONTROL_GROUP_LABEL, COUNT_COLUMNS, COVERAGE_COLUMNS, ORDER_ALIASES, REQUIRED_WEEKLY, SEOUL,
+    SIMULATOR_TO_CLV, WEEK_SECONDS,
 )
 
 # 모델 카드에 학습 데이터 출처로 옮겨 적는 시뮬레이터 manifest 항목(재생성·대조용).
@@ -189,6 +191,14 @@ def adapt_weekly(frame: pd.DataFrame, *, currency: str | None = None, amount_uni
         notes.append("coupon_action absent; kept as missing")
     for column in COUNT_COLUMNS + AMOUNT_COLUMNS:
         result[column] = _whole_numbers(result[column], column)
+    # 확장 피처(activity)용 선택 열: 주간 조회·장바구니 담기·빼기 횟수. 없으면 만들지 않는다.
+    activity = [name for name in ACTIVITY_COLUMNS if name in frame]
+    for column in activity:
+        result[column] = _whole_numbers(frame[column], column)
+    # 확장 피처(cart_state)용 선택 열: 그 주가 끝난 시각의 장바구니 상태(보통 ``load_weekly``가 Feature Store에서 붙인다).
+    for column in CART_STATE_COLUMNS.values():
+        if column in frame:
+            result[column] = pd.to_numeric(frame[column], errors="raise").astype(float)
     # `net_revenue_minor`는 검증 단계의 금액 대조에만 쓴다.
     for src, dst in CHECK_COLUMNS.items():
         if src in frame:
@@ -217,7 +227,7 @@ def adapt_weekly(frame: pd.DataFrame, *, currency: str | None = None, amount_uni
         raise ValueError(f"coverage columns must be supplied together: {list(COVERAGE_COLUMNS)}")
     # 미관측 주의 값은 0이 아니라 결측(NA)으로 덮어쓴다. 미관측 주를 활동 없음과 구분하기 위함이다.
     unobserved = ~result["observed_week"]
-    value_columns = [*COUNT_COLUMNS, *AMOUNT_COLUMNS, *([v for v in CHECK_COLUMNS.values() if v in result])]
+    value_columns = [*COUNT_COLUMNS, *AMOUNT_COLUMNS, *activity, *([v for v in CHECK_COLUMNS.values() if v in result])]
     masked = int(result.loc[unobserved, value_columns].notna().any(axis=1).sum())
     if masked:
         notes.append(f"{masked} unobserved rows carried values; they were set to missing")
@@ -282,7 +292,50 @@ def load_weekly(path: str | Path, *, verify_checksum: bool = True, **units) -> p
     file = resolve_weekly_path(path)
     frame = adapt_weekly(read_table(file), **units)
     frame.attrs.update(path=str(file), **_features_manifest(file, verify_checksum))
+    store = file.parent / "feature_store.parquet"
+    if store.is_file():
+        frame = attach_cart_state(frame, store, verify_checksum=verify_checksum)
     return frame
+
+
+def attach_cart_state(panel: pd.DataFrame, store: str | Path, *, verify_checksum: bool = True) -> pd.DataFrame:
+    """Feature Store의 장바구니 상태(``as_of_at`` 시각)를 그 직전 주 행의 ``CART_STATE_COLUMNS`` 열로 붙인다.
+
+    ``as_of_at``이 서울 월요일 00:00인 스냅숏만 쓴다(그 시각 = 직전 주가 끝난 시각). 다른 기준시점에서는
+    값이 없으므로 확장 피처 ``cart_state``가 만들어지지 않는다. 같은 raw SQLite에서 나온 Feature Store여야 한다.
+    """
+    store = Path(store)
+    columns = ["customer_id", "as_of_at", "raw_database_sha256", *CART_STATE_COLUMNS]
+    available = set(pq.read_schema(store).names)
+    notes = list(panel.attrs.get("notes", []))
+    if not set(columns) <= available:
+        panel.attrs["notes"] = [*notes, f"{store.name} has no cart state columns; cart_state features unavailable"]
+        return panel
+    _features_manifest(store, verify_checksum)
+    snapshot = pd.read_parquet(store, columns=columns)
+    digests = set(snapshot["raw_database_sha256"].dropna().unique())
+    expected = panel.attrs.get("raw_database_sha256")
+    if expected is not None and digests and digests != {expected}:
+        raise ValueError(f"{store.name} comes from a different raw database than the weekly panel")
+    as_of = pd.to_datetime(snapshot["as_of_at"], utc=True).dt.tz_convert(SEOUL)
+    boundary = as_of.eq(as_of.dt.normalize()) & as_of.dt.weekday.eq(0)
+    if not boundary.all():
+        notes.append(f"{int((~boundary).sum())} feature store rows are not at a Seoul Monday 00:00; cart state skipped")
+    snapshot = snapshot.loc[boundary].rename(columns=CART_STATE_COLUMNS)
+    snapshot["customer_id"] = snapshot["customer_id"].map(str)
+    # numpy 단위를 명시해 뺀다(pd.Timedelta를 빼면 이 환경에서 단위 없는 timedelta 경고가 난다).
+    snapshot["week"] = (as_of.loc[boundary] - np.timedelta64(7, "D")).astype(panel["week"].dtype)
+    snapshot = snapshot[["customer_id", "week", *CART_STATE_COLUMNS.values()]]
+    if snapshot.duplicated(["customer_id", "week"]).any():
+        raise ValueError(f"{store.name} has duplicate customer cart snapshots for one week")
+    attrs = dict(panel.attrs)
+    result = panel.drop(columns=[name for name in CART_STATE_COLUMNS.values() if name in panel]).merge(
+        snapshot, on=["customer_id", "week"], how="left")
+    for name in CART_STATE_COLUMNS.values():
+        result[name] = result[name].astype(float)
+    result.attrs = {**attrs, "notes": notes,
+                    "cart_state_as_of": sorted({value.isoformat() for value in as_of.loc[boundary].unique()})}
+    return result
 
 
 def adapt_orders(frame: pd.DataFrame, *, currency: str | None = None, amount_unit: str | None = None,
@@ -310,6 +363,12 @@ def adapt_orders(frame: pd.DataFrame, *, currency: str | None = None, amount_uni
         result[name] = _whole_numbers(frame[name], name)
     if "coupon_id" in frame:
         result["coupon_id"] = frame["coupon_id"].to_numpy()
+    # 확장 피처(basket, long_history)용 주문별 상품 집계: 수량 합, 수량 × 단가 합, 상품 ID 튜플
+    if {"units", "item_value", "products"} <= set(frame):
+        result["units"] = pd.to_numeric(frame["units"], errors="raise").astype(float)
+        result["item_value"] = pd.to_numeric(frame["item_value"], errors="raise").astype(float)
+        result["products"] = frame["products"].map(lambda value: tuple(value) if isinstance(value, (list, tuple, np.ndarray))
+                                                   else ())
     currency = _provenance(frame, "currency", currency)
     amount_unit = _provenance(frame, "amount_unit", amount_unit)
     dataset_id = _provenance(frame, "dataset_id", dataset_id)
@@ -351,10 +410,24 @@ def load_orders_sqlite(path: str | Path, verify_checksum: bool = True) -> pd.Dat
             "o.discount_minor AS discount_amount, o.paid_minor AS paid_amount, o.coupon_id "
             "FROM orders o JOIN events e ON e.event_id = o.purchase_event_id AND e.event_type = 'purchase'",
             connection)
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        items = None
+        if "order_items" in tables:
+            # 확장 피처용 주문별 상품 집계. 상품 ID는 단위 구분 문자(0x1f)로 이어 붙였다가 튜플로 나눈다.
+            items = pd.read_sql_query(
+                "SELECT order_id, SUM(quantity) AS units, SUM(quantity * unit_price_minor) AS item_value, "
+                "GROUP_CONCAT(product_id, char(31)) AS products FROM order_items GROUP BY order_id", connection)
     finally:
         connection.close()
     if len(frame) != total:
         raise ValueError(f"{total - len(frame)} orders have no purchase event")
+    if items is not None:
+        items["order_id"] = items["order_id"].map(str)
+        frame["order_id"] = frame["order_id"].map(str)
+        frame = frame.merge(items, on="order_id", how="left")
+        if frame["units"].isna().any():
+            raise ValueError(f"{int(frame['units'].isna().sum())} orders have no order_items rows")
+        frame["products"] = frame["products"].map(lambda value: tuple(sorted(set(value.split("\x1f")))))
     result = adapt_orders(frame, currency=metadata.get("currency"), amount_unit=metadata.get("amount_unit"),
                           dataset_id=metadata.get("dataset_id"))
     result.attrs.update(path=str(path), observation_start_at=metadata.get("observation_start_at"),

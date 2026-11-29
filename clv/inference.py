@@ -26,7 +26,10 @@ from .features import build_features, to_cutoff
 from .gross4w import GROSS_CANDIDATES, score_gross
 from .io import read_json, write_json
 from .pipeline import _check_units, _models_for, _score as score_model, default_reference_week, prepare_inputs
-from .schema import GROSS_PREDICTION_COLUMN, GROSS_WEEKS, HIGH_VALUE_COLUMN, LABEL_WEEKS, PREDICTION_COLUMN, SEOUL
+from .schema import (
+    BASKET_FEATURES, GROSS_PREDICTION_COLUMN, GROSS_WEEKS, HIGH_VALUE_COLUMN, LABEL_WEEKS, LONG_HISTORY_FEATURES,
+    PREDICTION_COLUMN, SEOUL,
+)
 
 # Feature Store에서 가져오는 고객·기준 시각 키와 출처 열(전략 batch에 그대로 복사한다)
 STRATEGY_KEY_COLUMNS = ("dataset_id", "customer_id", "as_of_at", "reference_week", "snapshot_id", "currency",
@@ -261,8 +264,15 @@ class CLVModel:
 
     @property
     def needs_ledger(self) -> bool:
-        """52주 BG/NBD + Gamma-Gamma와 4주 ``gamma_gamma_gross_4w``만 예측에 주문 원장(``raw.sqlite``)이 필요하다."""
-        return self.name == "bgnbd_gg" or bool(getattr(self._gross, "needs_ledger", False))
+        """BG/NBD + Gamma-Gamma, 4주 ``gamma_gamma_gross_4w``, 원장 피처(basket, long_history)를 쓰는 모델은
+        예측에 주문 원장(``raw.sqlite``)이 필요하다."""
+        return (self.name == "bgnbd_gg" or bool(getattr(self._gross, "needs_ledger", False))
+                or bool(self._ledger_features()))
+
+    def _ledger_features(self) -> list[str]:
+        """52주·4주 모델이 쓰는 예측 변수 중 주문 원장에서 만드는 것."""
+        used = [*getattr(self._model, "feature_names", []), *getattr(self._gross, "feature_names", [])]
+        return sorted({name for name in used if name in (*BASKET_FEATURES, *LONG_HISTORY_FEATURES)})
 
     @property
     def training_reference_week(self) -> pd.Timestamp:
@@ -296,13 +306,23 @@ class CLVModel:
         if self.needs_ledger and orders is None:
             if self.name == "bgnbd_gg":
                 raise ValueError("bgnbd_gg needs the order ledger (raw.sqlite)")
+            if self._ledger_features():
+                raise ValueError(f"this bundle's predictors need the order ledger (raw.sqlite): "
+                                 f"{self._ledger_features()}")
             raise ValueError(f"4-week model {self.gross_4w_name} needs the order ledger (raw.sqlite); pass ledger or "
                              "choose another gross_4w_model")
         return panel, orders
 
     def _scored(self, panel, orders, t0, customers=None) -> pd.DataFrame:
         """``t0`` 직전 13주 예측 변수로 예측한다. ``customers``를 주면 그 순서대로, 모두 있어야 한다."""
-        features = build_features(panel, t0)
+        features = build_features(panel, t0, orders)
+        used = {*getattr(self._model, "feature_names", []), *getattr(self._gross, "feature_names", [])}
+        absent_features = sorted(used - set(features.columns))
+        if absent_features:
+            raise ValueError(
+                f"inputs at {t0.isoformat()} lack predictors this bundle was trained with: {absent_features}. "
+                "activity needs weekly views/cart_adds/cart_removes, cart_state needs feature_store.parquet with "
+                "as_of_at == t0 next to weekly_panel.parquet, basket/long_history need raw.sqlite order_items")
         if customers is not None:
             customers = pd.Index(pd.Series(list(customers), dtype=object).astype(str), name="customer_id")
             if customers.has_duplicates:

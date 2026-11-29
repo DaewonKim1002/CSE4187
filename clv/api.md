@@ -91,8 +91,10 @@ features = load_feature_store(f"{DATA}/features")
 - `clv.frame`은 Feature Store의 모든 `(dataset_id, customer_id, as_of_at)`을 같은 순서로 정확히 한 번씩 덮는다.
   고객을 빼거나 0으로 채우지 않는다.
 - `clv.metadata`는 `PredictionMetadata`와 필드 이름이 같은 dict다. CLV는 `final_strategy`를 import하지 않는다.
-- `ledger`를 생략해도 최종 모델(XGBoost)은 예측할 수 있다. 다만 원장과의 체크섬 대조는 빠지고,
-  Feature Store manifest와의 대조만 남는다.
+- 기존 17개 번들은 `ledger`를 생략해도 최종 모델(XGBoost)로 예측할 수 있다. 다만 원장과의 체크섬 대조는 빠지고,
+  Feature Store manifest와의 대조만 남는다. 확장 피처(`feature_set: extended`)로 학습한 번들은 원장 피처
+  (`basket`, `long_history`) 때문에 `ledger`가 필요하고, `cart_state` 때문에 `weekly` 옆에 같은 데이터셋의
+  `feature_store.parquet`이 있어야 한다([readme](readme.md#확장-피처-기본-설정-feature_set-extended-38개)).
 - 4주 모델이 있는 번들이면 `clv.gross_4w`가 같은 행·같은 키의 4주 batch이고, `clv.gross_4w_metadata`가 그
   `PredictionMetadata` 5항목(4주, `gross_amount_4w_if_purchase_v1`)이다. 없으면 둘 다 None이고 `clv.gross_4w_status`가
   `not_trained`다. 4주 값이 반드시 필요하면 `require_gross_4w=True`로 호출해 없을 때 오류를 받는다.
@@ -193,7 +195,7 @@ top = model.predict(f"{DATA}/features", reference_week="2025-01-06", customers=[
 - `features`: `feature_store.parquet`, 그 디렉터리, 또는 키 8열(`STRATEGY_KEY_COLUMNS`)이 있는 DataFrame.
 - `weekly`: 생략하면 `features` 디렉터리의 `weekly_panel.parquet`을 쓴다. `features`가 DataFrame이면 필수다.
 - `model`: 생략하면 registry의 최종 모델(현재 `xgboost`)이다. 다른 이름은 `baseline`, `bgnbd_gg`, `xgboost_two_part`이다.
-  `bgnbd_gg`만 예측에 `ledger`가 필요하다.
+  기존 17개 번들에서는 `bgnbd_gg`만 예측에 `ledger`가 필요하다(확장 피처 번들은 모든 모델이 필요).
 - `gross_4w_model`: 4주 후보 이름. 생략하면 번들의 4주 기본 모델이다(교차검증 1-표준오차 규칙으로 고름,
   [model_spec.md](model_spec.md) 3장). 후보는 `mean_gross_4w`, `gamma_gamma_gross_4w`(예측에 `ledger` 필요),
   `xgboost_gross_4w`, `xgboost_gamma_gross_4w`다(`GROSS_CANDIDATES`). CLI는 `--gross-4w-model`이다.
@@ -223,6 +225,7 @@ top = model.predict(f"{DATA}/features", reference_week="2025-01-06", customers=[
 | `require_gross_4w=True`인데 번들에 4주 모델이 없음 | 4주 값을 지어내지 않음 |
 | `gross_4w_model`이 번들에 없는 이름 | 학습하지 않은 후보를 쓰지 않음 |
 | 4주 후보가 `gamma_gamma_gross_4w`인데 `ledger`가 없음 | 주문 원장 없이 계산할 수 없음(대체값을 만들지 않음) |
+| 번들이 학습한 확장 피처의 입력이 없음(원장, Feature Store 장바구니, 주간 조회·장바구니 열) | 빠진 피처를 결측으로 채워 예측하지 않음 |
 | `require_control_only=True`(CLI `--require-control-only`)인데 번들 정책이 `control_no_coupon`이 아님 | Uplift 결합에 혼합 번들을 쓰지 않음. 기본(False)은 혼합 번들도 추론한다 |
 | 학습 출력 디렉터리에 이미 번들이 있음(`FileExistsError`) | 기존 번들 보호(`overwrite=True`로만 교체) |
 

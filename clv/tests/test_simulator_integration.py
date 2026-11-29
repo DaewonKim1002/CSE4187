@@ -4,6 +4,7 @@
 처음부터 끝까지 확인한다. 표본이 작아 모델 지표에는 의미가 없다.
 """
 import json
+import shutil
 
 import pandas as pd
 import pytest
@@ -12,6 +13,7 @@ from clv.config import CLVConfig
 from clv.dataset import build_dataset, find_eligible_cutoffs, labeled_rows
 from clv.pipeline import predict, prepare_inputs, train, write_predictions
 from clv.api import load_clv_predictions, predict_for_strategy
+from clv.schema import EXTENDED_FEATURES, PREDICTOR_FEATURES
 
 from .simulator_fixture import generate, import_simulator
 
@@ -69,6 +71,8 @@ def test_end_to_end_on_simulator_outputs(simulated, tmp_path):
     registry = train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
     assert registry["model_status"]["baseline"] == "trained"
     assert registry["model_status"]["xgboost"] == "trained"
+    # 실제 시뮬레이터 출력에는 확장 피처 입력(조회·장바구니 열, Feature Store 장바구니, order_items)이 모두 있다.
+    assert registry["predictors"] == list(EXTENDED_FEATURES) and registry["skipped_feature_groups"] == []
     # 표본이 작아 BG/NBD + GG는 최소 적합 인원 미달로 failed일 수 있다.
     assert registry["model_status"]["bgnbd_gg"] == "trained" or registry["model_status"]["bgnbd_gg"].startswith("failed")
     predictions = predict(features, dataset, tmp_path / "clv")
@@ -95,3 +99,19 @@ def test_strategy_batch_covers_the_simulator_feature_store(simulated, tmp_path):
     pd.testing.assert_frame_equal(result.frame[keys], store[keys].astype({"as_of_at": "datetime64[ns, UTC]"}))
     assert result.frame["prediction_end_at"].eq(result.frame["as_of_at"] + pd.Timedelta(weeks=52)).all()
     assert result.producer_metadata["inputs"]["raw_database_sha256_verified_by"] == ["weekly_manifest", "ledger_manifest"]
+
+
+def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_path):
+    """확장 피처로 학습한 번들은 Feature Store 장바구니가 없는 입력으로 조용히 예측하지 않는다. base는 17개만 쓴다."""
+    pytest.importorskip("xgboost")
+    dataset, features = simulated
+    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    bare = tmp_path / "features-without-store"
+    bare.mkdir()
+    for name in ("weekly_panel.parquet", "manifest.json"):
+        shutil.copy(features / name, bare / name)
+    with pytest.raises(ValueError, match="cart_qty_current"):
+        predict(bare, dataset, tmp_path / "clv")
+    base = train(features, dataset, tmp_path / "clv-base", CLVConfig.from_dict({**FAST, "feature_set": "base"}))
+    assert base["predictors"] == list(PREDICTOR_FEATURES) and base["skipped_feature_groups"] == []
+    assert len(predict(bare, dataset, tmp_path / "clv-base")) > 0
