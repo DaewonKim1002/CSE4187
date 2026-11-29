@@ -38,7 +38,8 @@ VALIDATION_T0 = T0 + pd.Timedelta(weeks=53)
 
 
 def publish_facts(root, namespace, point, *, used=True, discount=25, fee=80, design=None,
-                  currency="SOURCE_UNSPECIFIED", unit="0.01", raw_schema=5):
+                  currency="SOURCE_UNSPECIFIED", unit="0.01", raw_schema=5, experiment_id=None,
+                  varied_tenure=False):
     """Publisher-backed fixture. No generated use rate or model score is inferred from it."""
     end = point + pd.Timedelta(weeks=52)
     expires = point + pd.Timedelta(weeks=4)
@@ -51,7 +52,7 @@ def publish_facts(root, namespace, point, *, used=True, discount=25, fee=80, des
     labels, treatments = [], []
     for i, (customer, treated, p) in enumerate(zip(ids, treatment, probability, strict=True)):
         tables["customers"].append(dict(customer_id=customer, signed_up_at=point-pd.Timedelta(weeks=25)))
-        for history in (18, 2):
+        for history in (18 + i if varied_tenure else 18, 2):
             at = point - pd.Timedelta(weeks=history)
             session = f"{customer}-past-{history}"
             tables["sessions"].append(dict(session_id=session, customer_id=customer, started_at=at,
@@ -91,6 +92,9 @@ def publish_facts(root, namespace, point, *, used=True, discount=25, fee=80, des
         treatments.append(dict(customer_id=customer, as_of_at=point, assigned_at=point, treatment=int(treated),
                                assignment_probability=float(p), actual_sent=bool(treated), coupon_id=coupon,
                                send_cost_minor=fee if treated else 0))
+    if experiment_id is not None:
+        for row in treatments:
+            row["experiment_id"] = experiment_id
     tables["events"].sort(key=lambda row: row["event_at"])
     for event_id, row in enumerate(tables["events"], 1):
         row["event_id"] = event_id
