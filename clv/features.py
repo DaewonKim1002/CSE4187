@@ -2,6 +2,9 @@
 
 관측 주만 합산하고 미관측 주(가입 전, 관측 기간 밖, 행 없음)는 0으로 세지 않는다.
 관측됐지만 활동이 없으면 0, 분모가 0인 비율과 한쪽 구간이 전혀 관측되지 않은 추세는 NaN이다.
+
+입력이 있으면 확장 피처 묶음(``schema.FEATURE_GROUPS``)도 만든다. 입력이 없는 묶음은 열을 만들지 않으며,
+학습은 ``select_predictors``로 있는 묶음만 쓰고 뺀 묶음을 기록한다.
 """
 from __future__ import annotations
 
@@ -9,7 +12,9 @@ import numpy as np
 import pandas as pd
 
 from .schema import (
-    HISTORY_COLUMNS, INPUT_WEEKS, NO_EVENT_RECENCY, PREDICTOR_FEATURES, RECENT_WEEKS, SEOUL, WEEK_SECONDS,
+    ACTIVITY_COLUMNS, BASKET_FEATURES, CART_STATE_COLUMNS, EXTENDED_FEATURES,
+    FEATURE_GROUPS, FEATURE_SETS, HISTORY_COLUMNS, INPUT_WEEKS, LONG_HISTORY_FEATURES, LONG_HISTORY_WEEKS,
+    NO_EVENT_RECENCY, PREDICTOR_FEATURES, RECENT_WEEKS, SEOUL, WEEK_SECONDS,
 )
 
 WEEK = pd.Timedelta(weeks=1)
@@ -59,16 +64,59 @@ def input_window(panel: pd.DataFrame, t0) -> pd.DataFrame:
     return window
 
 
-def build_features(panel: pd.DataFrame, t0) -> pd.DataFrame:
+def select_predictors(feature_set: str, columns) -> tuple[list[str], list[str]]:
+    """``feature_set``의 묶음 중 ``columns``에 모두 있는 묶음의 예측 변수(고정 순서)와 빠진 묶음 이름을 돌려준다."""
+    if feature_set not in FEATURE_SETS:
+        raise ValueError(f"feature_set must be one of {tuple(FEATURE_SETS)}")
+    present = set(columns)
+    groups = [name for name in FEATURE_SETS[feature_set] if set(FEATURE_GROUPS[name]) <= present]
+    skipped = [name for name in FEATURE_SETS[feature_set] if name not in groups]
+    if "base" not in groups:
+        raise ValueError("the 17 base predictors are missing")
+    chosen = {feature for name in groups for feature in FEATURE_GROUPS[name]}
+    return [name for name in EXTENDED_FEATURES if name in chosen], skipped
+
+
+def _ledger_features(orders: pd.DataFrame, t0: pd.Timestamp, customers) -> dict:
+    """주문 원장의 ``basket``(직전 4·13주)과 ``long_history``(직전 52주) 피처. t0 이후 주문은 읽지 않는다."""
+    end = t0.tz_convert("UTC")
+    before = orders.loc[orders["order_at"].lt(end)]
+    index = pd.Index(customers, name="customer_id")
+    columns = {}
+    for weeks in (RECENT_WEEKS, INPUT_WEEKS, LONG_HISTORY_WEEKS):
+        part = before.loc[before["order_at"].ge(end - weeks * WEEK)]
+        group = part.groupby("customer_id")
+        units = group["units"].sum().reindex(index).fillna(0).to_numpy(dtype=float)
+        orders_k = group.size().reindex(index).fillna(0).to_numpy(dtype=float)
+        value = group["item_value"].sum().reindex(index).fillna(0).to_numpy(dtype=float)
+        tag = f"{weeks}w"
+        columns[f"mean_basket_qty_{tag}"] = _ratio(units, orders_k)
+        columns[f"mean_unit_price_{tag}"] = _ratio(value, units)
+        if weeks == LONG_HISTORY_WEEKS:
+            columns["purchase_count_52w"] = orders_k
+            columns["avg_gross_per_purchase_52w"] = _ratio(
+                group["gross_amount"].sum().reindex(index).fillna(0).to_numpy(dtype=float), orders_k)
+        else:
+            columns[f"purchased_qty_{tag}"] = units
+            products = part[["customer_id", "products"]].explode("products").dropna()
+            columns[f"unique_products_{tag}"] = (products.groupby("customer_id")["products"].nunique()
+                                                 .reindex(index).fillna(0).to_numpy(dtype=float))
+    return {name: columns[name] for name in (*BASKET_FEATURES, *LONG_HISTORY_FEATURES)}
+
+
+def build_features(panel: pd.DataFrame, t0, orders: pd.DataFrame | None = None) -> pd.DataFrame:
     """``t0`` 이전에 관측된 모든 고객의 CLV 예측 변수를 계산한다.
 
     Args:
         panel: 어댑터를 거친 주간 패널(``adapter.adapt_weekly``).
         t0: 예측 기준시점(서울 월요일 00:00).
+        orders: 선택. 주문 원장(``adapter.load_orders``). 주문별 상품 집계(``units``, ``item_value``, ``products``)가
+            있으면 ``basket``·``long_history`` 피처를 만든다.
 
     Returns:
-        ``customer_id`` 인덱스에 ``PREDICTOR_FEATURES``(float64, 고정 순서)와 ``HISTORY_COLUMNS``를 붙인 DataFrame.
-        입력 구간에 관측 주가 하나도 없는 고객은 ``t0`` 시점에 아직 고객이 아니므로 행이 없다.
+        ``customer_id`` 인덱스에 ``PREDICTOR_FEATURES``(float64, 고정 순서), ``HISTORY_COLUMNS``, 입력이 있는
+        확장 피처를 붙인 DataFrame. 입력 구간에 관측 주가 하나도 없는 고객은 ``t0`` 시점에 아직 고객이 아니므로
+        행이 없다.
     """
     t0 = to_cutoff(t0)
     window = input_window(panel, t0)
@@ -133,4 +181,21 @@ def build_features(panel: pd.DataFrame, t0) -> pd.DataFrame:
     result["history_weeks_prev9w"] = history_prev
     result["feature_window_complete"] = full.all(axis=1)
     result["coupon_action_13w"] = np.where(action_seen, total(actions), np.nan)
-    return result[[*PREDICTOR_FEATURES, *HISTORY_COLUMNS]]
+    extended = {}
+    if set(ACTIVITY_COLUMNS) <= set(window):
+        views, adds, removes = (_matrix(window, customers, name) for name in ACTIVITY_COLUMNS)
+        extended.update({"views_4w": total(views, recent), "views_13w": total(views),
+                         "cart_adds_4w": total(adds, recent), "cart_adds_13w": total(adds),
+                         "cart_removes_4w": total(removes, recent), "cart_removes_13w": total(removes),
+                         "net_cart_13w": total(adds) - total(removes)})
+    if set(CART_STATE_COLUMNS.values()) <= set(window):
+        # t0 시각의 상태 = 직전 주(k = 1)가 끝난 시각의 상태. 이 t0의 스냅숏이 없으면 묶음을 만들지 않는다.
+        state = {feature: _matrix(window, customers, column)[:, 0] for feature, column in CART_STATE_COLUMNS.items()}
+        if any(np.isfinite(values).any() for values in state.values()):
+            extended.update(state)
+    if orders is not None and {"units", "item_value", "products"} <= set(orders):
+        extended.update(_ledger_features(orders, t0, customers))
+    for name in EXTENDED_FEATURES:
+        if name in extended:
+            result[name] = np.asarray(extended[name], dtype="float64")
+    return result[[*PREDICTOR_FEATURES, *HISTORY_COLUMNS, *[name for name in EXTENDED_FEATURES if name in extended]]]

@@ -1,7 +1,8 @@
 """CLV 컬럼 계약, 시뮬레이터 컬럼 매핑, 예측 변수 누수 방지 검사 (WBS 4.1·4.3).
 
-구간 계약은 고정이다: 기준시점 ``t0`` 이전 13주가 입력, ``t0``부터 52주가 CLV 정답 구간, ``t0``부터 4주가
-조건부 총구매액 정답 구간이다. 예측 변수·정답 이름에 이 길이가 들어가므로 설정값이 아니라 상수로 둔다.
+구간 계약은 고정이다: 기준시점 ``t0`` 이전 13주가 입력(확장 피처 ``long_history``만 주문 원장의 직전 52주),
+``t0``부터 52주가 CLV 정답 구간, ``t0``부터 4주가 조건부 총구매액 정답 구간이다. 예측 변수·정답 이름에 이 길이가
+들어가므로 설정값이 아니라 상수로 둔다.
 """
 from __future__ import annotations
 
@@ -65,8 +66,34 @@ RECOMMENDED_FEATURES = (
     "purchase_per_session_13w", "weeks_since_last_session", "session_active_weeks_13w", "session_trend",
 )
 AUXILIARY_FEATURES = ("avg_paid_per_purchase_13w", "coupon_sent_13w")
-# 모델 입력 순서는 이 튜플 순서로 고정한다(필수 -> 권장 -> 보조).
+# 기본 예측 변수 17개(주간 패널만으로 계산). 순서는 필수 -> 권장 -> 보조로 고정한다. 기존 번들은 이 17개로 학습했다.
 PREDICTOR_FEATURES = (*REQUIRED_FEATURES, *RECOMMENDED_FEATURES, *AUXILIARY_FEATURES)
+
+# 확장 예측 변수. 묶음마다 필요한 입력이 다르다.
+# activity: 주간 패널의 조회·장바구니 담기·빼기(관측 주 합계, 13주 입력 구간 안)
+ACTIVITY_FEATURES = ("views_4w", "views_13w", "cart_adds_4w", "cart_adds_13w", "cart_removes_4w", "cart_removes_13w",
+                     "net_cart_13w")
+# cart_state: t0 시각의 장바구니 수량·상품 수·금액. Feature Store의 as_of_at == t0 스냅숏에서만 얻는다.
+CART_STATE_FEATURES = ("cart_qty_current", "cart_sku_current", "cart_gross_value_current")
+# basket: 주문 원장 상품 줄(order_items)의 구매 수량·주문당 수량·상품 종류·평균 단가(13주 입력 구간 안)
+BASKET_FEATURES = ("purchased_qty_4w", "purchased_qty_13w", "mean_basket_qty_4w", "mean_basket_qty_13w",
+                   "unique_products_4w", "unique_products_13w", "mean_unit_price_13w")
+# long_history: 주문 원장의 t0 직전 52주 구매 횟수·주문당 총구매액·평균 단가·주문당 수량
+LONG_HISTORY_FEATURES = ("purchase_count_52w", "avg_gross_per_purchase_52w", "mean_unit_price_52w",
+                         "mean_basket_qty_52w")
+LONG_HISTORY_WEEKS = 52
+FEATURE_GROUPS = {"base": PREDICTOR_FEATURES, "activity": ACTIVITY_FEATURES, "cart_state": CART_STATE_FEATURES,
+                  "basket": BASKET_FEATURES, "long_history": LONG_HISTORY_FEATURES}
+# 학습 설정 ``feature_set``이 고르는 묶음. extended는 시뮬레이터 세 버전의 비교 실험에서 고른 38개다(readme 참조).
+FEATURE_SETS = {"base": ("base",), "extended": tuple(FEATURE_GROUPS)}
+EXTENDED_FEATURES = tuple(name for group in FEATURE_SETS["extended"] for name in FEATURE_GROUPS[group])
+
+# 확장 피처의 입력. 주간 패널의 선택 열, Feature Store 장바구니 열 -> 패널 열(그 주가 끝난 시각의 상태),
+# 주문 원장의 주문별 상품 집계 열.
+ACTIVITY_COLUMNS = ("views", "cart_adds", "cart_removes")
+CART_STATE_COLUMNS = {"cart_qty_current": "cart_qty_at_week_end", "cart_sku_current": "cart_sku_at_week_end",
+                      "cart_gross_value_current": "cart_value_at_week_end"}
+ITEM_COLUMNS = ("units", "item_value", "products")
 # 예측 변수와 함께 계산하지만 상태 표시·정규화·감사용이며 모델 입력은 아니다.
 HISTORY_COLUMNS = ("history_weeks_13w", "history_weeks_4w", "history_weeks_prev9w",
                    "feature_window_complete", "coupon_action_13w")
@@ -106,5 +133,5 @@ def check_predictors(names) -> None:
         raise ValueError(f"excluded columns cannot be CLV predictors: {bad}")
 
 
-# import 시점에 기본 예측 변수 목록 자체도 검사한다.
-check_predictors(PREDICTOR_FEATURES)
+# import 시점에 예측 변수 목록 자체도 검사한다.
+check_predictors(EXTENDED_FEATURES)
