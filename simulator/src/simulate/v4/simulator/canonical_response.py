@@ -24,7 +24,7 @@ CALIBRATION_RUNTIME_FILES=tuple('simulator/'+name+'.py' for name in (
     'private_return','online_features','population_profiles','population_timing','coupon_response','raw_store',
     'item_choice','review_events','cart_expiry','source_history'))+tuple('irl/'+name+'.py' for name in (
     'tianchi_daily','fit_latent_shopping','fit_causal_shopping','shopping_history','fit_return','fit_joint_latent_shopping',
-    'fit_visit_timing','return_state','source_phases','feature_reward','source_contract',
+    'fit_visit_timing','fit_checkout_spending','return_state','source_phases','feature_reward','source_contract',
     'reward_gmm','choice_gmm','conditional_return'))+(
     'configuration.py','time_spec.py','features.py','behavior_features.py','weekly_features.py','session_observations.py')
 

@@ -79,6 +79,29 @@ def test_future_post_cutoff_changes_cannot_change_fitted_bank(source):
     assert _fit(pd.concat([rows, future], ignore_index=True)) == original
 
 
+def test_four_week_fit_and_population_draws_have_native_28day_support(source):
+    from simulate.v4.simulator.population_timing import aggregate_visit_timing, materialize_visit_timing
+
+    rows, (uid, *_) = source
+    model = fit_visit_timing(rows, '2019-10-01T00:00:00Z', '2020-03-01T00:00:00Z', horizon_weeks=4)
+    assert (model['schema_version'], model['horizon_weeks'], model['horizon_days']) == (2, 4, 28)
+    anchors = pd.to_datetime(model['regular_anchors'], utc=True)
+    assert all(delta == pd.Timedelta(weeks=4) for delta in anchors[1:] - anchors[:-1])
+    assert first_session_share(model, _pid(uid), True, 28) == 1
+    with pytest.raises(ValueError, match='outcome_days'):
+        first_session_share(model, _pid(uid), True, 30)
+    calibration = aggregate_visit_timing(model, [{'profile_id': _pid(uid), 'home_group': 'group'}])
+    generated = materialize_visit_timing(calibration, {'dataset': 'fixture'})
+    assert generated['horizon_days'] == 28 and generated['horizon_weeks'] == 4
+    banks = [generated['entry_pool'], generated['regular_pool'],
+             *generated['regular_stratum_banks'].values(), generated['entry_profile_banks']['group']]
+    assert all(0 <= offset < 28 * 86400 for bank in banks for offsets in bank['offsets_seconds'] for offset in offsets)
+    broken = deepcopy(model)
+    broken['entry_pool']['offsets_seconds'][0] = [28 * 86400.]
+    with pytest.raises(ValueError, match='28d'):
+        validate_model(broken)
+
+
 class ExactDraw:
     def __init__(self, value):
         self.value = value

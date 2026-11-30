@@ -19,9 +19,11 @@ import yaml
 
 from .data import load_canonical, timestamp
 from .dataset import make_dataset, rolling_folds, early_stop_split, experiment_splits
-from .simulator_input import (training_inputs, prediction_inputs, DEFINITION, DAYS, CONTROL_POLICY,
+from .simulator_input import (pooled_training_inputs, prediction_inputs, DEFINITION, DAYS, CONTROL_POLICY,
                               KEYS, PROVENANCE, EXTRAS, HISTORY_FEATURES, aware_utc)
-from .models import make_model, input_columns, predict, fit_model, calibrated, probability_input
+from .activity import ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES
+from .models import (make_model, input_columns, predict, fit_model, calibrated, probability_input,
+                     fit_stack, predict_stack)
 from .sequence import SequenceModel
 from .evaluate import metrics, cluster_auc_interval, threshold_on_validation, probability_plots, shap_artifacts, subgroup_metrics
 from .feature_dictionary import write_dictionary, feature_quality
@@ -74,6 +76,12 @@ def validate_config(config):
     config = dict(config)
     if config.get("calibration", "none") not in ("none", "auto", "sigmoid"):
         raise ValueError("calibration must be none, auto or sigmoid")
+    if config.get("sequence_scope", "events") not in ("events", "sessions"):
+        raise ValueError("sequence_scope must be events or sessions")
+    additional = config.get("additional_inputs") or []
+    if (not isinstance(additional, list) or config.get("input_mode", "legacy") != "simulator" and additional
+            or any(not isinstance(run, dict) or set(run) != {"input_dir", "feature_dir"} for run in additional)):
+        raise ValueError("additional_inputs lists simulator runs as {input_dir, feature_dir}")
     if (config.get("psi_threshold", .2) <= 0 or not 0 < config.get("ks_alpha", .01) < 1
             or not 0 < config.get("max_metric_drop", .05) <= 1):
         raise ValueError("Invalid monitoring thresholds")
@@ -118,6 +126,25 @@ def subset_sequences(seqs, idx):
     return [seqs[int(i)] for i in idx]
 
 
+TREES = ("lightgbm", "catboost", "xgboost")
+STACK_MEMBERS = ("linear", *TREES, "lstm", "gru")
+LINEAR_GRID = (.003, .01, .03, .1, .3)
+
+
+def tree_search_space(name, trial, iterations):
+    """Shallow, regularized trees and enough rounds for a slow learning rate."""
+    params = {"iterations": iterations * trial.suggest_categorical("rounds", [1, 2, 4]),
+              "learning_rate": trial.suggest_float("learning_rate", .01, .10, log=True),
+              "colsample": trial.suggest_float("colsample", .4, 1.),
+              "l2": trial.suggest_float("l2", .5, 30., log=True)}
+    if name == "lightgbm":
+        params["num_leaves"] = trial.suggest_categorical("num_leaves", [4, 7, 15, 31])
+        params["min_child_samples"] = trial.suggest_categorical("min_child_samples", [10, 30, 100])
+    else:
+        params["depth"] = trial.suggest_int("depth", 2, 6)
+    return params
+
+
 def train(config):
     """Publish a complete run atomically and permit safe retries after a failure."""
     config = validate_config(config)
@@ -156,7 +183,7 @@ def _train(config):
     started = time.monotonic(); seed = config.get("seed", 42)
     simulator = config.get("input_mode") == "simulator"
     if simulator:
-        meta, x, seqs, excluded, input_validation = training_inputs(config)
+        meta, x, seqs, excluded, input_validation = pooled_training_inputs(config)
         folds, train_idx, test_idx, outer_train, validation, inner_fit, inner_stop = experiment_splits(meta, seed)
     else:
         records = load_canonical(config["input_dir"])
@@ -207,34 +234,36 @@ def _train(config):
     cv_rows, best_params = [], {}
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     iterations = config.get("iterations", 120)
+
+    def fold_auc(name, params, trial):
+        scores = []
+        for fold, (tr, va) in enumerate(folds):
+            cols = selected_columns(x.iloc[tr])
+            model = make_model(name, params, seed)
+            fit_model(model, x.iloc[tr][cols], y[tr], name)
+            score = metrics(y[va], predict(model, x.iloc[va][cols]))
+            cv_rows.append({"model": name, "trial": trial, "fold": fold, **score})
+            scores.append(score["roc_auc"])
+        return float(np.mean(scores))
+
     # Search only development folds. Their scores are selection evidence, not unbiased OOF.
-    for name in ("lightgbm", "catboost", "xgboost"):
+    linear_scores = [fold_auc("linear", {"C": value}, number) for number, value in enumerate(LINEAR_GRID)]
+    best_params["linear"] = {"C": LINEAR_GRID[int(np.argmax(linear_scores))]}
+    print("linear development 5-fold AUC", max(linear_scores), flush=True)
+    for name in TREES:
         def objective(trial):
-            params = {"iterations": iterations,
-                      "learning_rate": trial.suggest_float("learning_rate", .025, .10, log=True)}
-            if name == "lightgbm":
-                params["num_leaves"] = trial.suggest_categorical("num_leaves", [7, 15, 31])
-                params["min_child_samples"] = trial.suggest_categorical("min_child_samples", [10, 30])
-            else:
-                params["depth"] = trial.suggest_int("depth", 3, 6)
-            scores = []
-            for fold, (tr, va) in enumerate(folds):
-                cols = selected_columns(x.iloc[tr])
-                model = make_model(name, params, seed)
-                fit_model(model, x.iloc[tr][cols], y[tr], name)
-                score = metrics(y[va], predict(model, x.iloc[va][cols]))
-                cv_rows.append({"model": name, "trial": trial.number, "fold": fold, **score})
-                scores.append(score["roc_auc"])
-            return float(np.mean(scores))
+            params = tree_search_space(name, trial, iterations)
+            trial.set_user_attr("params", params)
+            return fold_auc(name, params, trial.number)
         study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=seed))
         study.optimize(objective, n_trials=config.get("trials", 3))
-        best_params[name] = {"iterations": iterations, **study.best_params}
+        best_params[name] = study.best_trial.user_attrs["params"]
         print(name, "development 5-fold AUC", study.best_value, flush=True)
     pd.DataFrame(cv_rows).to_csv(out / "cross_validation.csv", index=False)
     write_json(out / "best_params.json", best_params)
     # Use the same selection partition for every candidate and threshold tuning.
     dev_predictions, final_models, columns, calibration_predictions = {}, {}, {}, {}
-    for name in ("constant", "recency", "lightgbm", "catboost", "xgboost"):
+    for name in ("constant", "recency", "linear", *TREES):
         cols = input_columns(name, selected_columns(x.iloc[outer_train]))
         model = make_model(name, best_params.get(name), seed)
         fit_model(model, x.iloc[outer_train][cols], y[outer_train], name)
@@ -257,6 +286,37 @@ def _train(config):
         calibration_predictions[kind] = dev_seq.predict_proba(subset_sequences(seqs, calibration_idx)) if len(calibration_idx) else np.array([])
         dev_seq.save(out / f"{kind}.pt")
         write_json(out / f"{kind}_training_log.json", dev_seq.history)
+    # Rank candidates on every held-out development customer. A monotone calibration cannot
+    # change one model's ranking score, and blends are cross-fitted between the two halves.
+    halves = [(calibration_idx, calibration_predictions), (validation, dict(dev_predictions))]
+    if len(calibration_idx):
+        held_y = np.concatenate([y[calibration_idx], y[validation]])
+        ranking = {name: metrics(held_y, np.concatenate([calibration_predictions[name], scores]))["roc_auc"]
+                   for name, scores in halves[1][1].items()}
+    else:
+        ranking = {name: metrics(y[validation], scores)["roc_auc"] for name, scores in halves[1][1].items()}
+    best_tree = max(TREES, key=ranking.get)
+    best_sequence = max(("lstm", "gru"), key=ranking.get)
+
+    def crossfitted_auc(blend):
+        parts = [blend(fit_scores, y[fit_rows], apply_scores)
+                 for (fit_rows, fit_scores), (_, apply_scores) in (halves, halves[::-1])]
+        return metrics(np.concatenate([y[validation], y[calibration_idx]]), np.concatenate(parts))["roc_auc"]
+
+    def blend_stack(fit_scores, fit_y, apply_scores):
+        return predict_stack(fit_stack({name: fit_scores[name] for name in STACK_MEMBERS}, fit_y), apply_scores)
+
+    def blend_average(fit_scores, fit_y, apply_scores):
+        return np.mean([calibrated(apply_scores[name], LogisticRegression(max_iter=500, random_state=seed).fit(
+            probability_input(fit_scores[name]), fit_y)) for name in (best_tree, best_sequence)], axis=0)
+
+    # Blend uncalibrated member scores on customers that no member was fitted on.
+    stack, stack_validation = None, None
+    if len(calibration_idx):
+        stack = fit_stack({name: calibration_predictions[name] for name in STACK_MEMBERS}, y[calibration_idx])
+        stack_validation = predict_stack(stack, {name: dev_predictions[name] for name in STACK_MEMBERS})
+        ranking["stack"] = crossfitted_auc(blend_stack)
+        ranking["ensemble"] = crossfitted_auc(blend_average)
     calibrators, calibration_report = {}, {}
     def calibrate_candidate(name):
         calibrator = None
@@ -274,12 +334,18 @@ def _train(config):
                                     "selected_validation": metrics(y[validation], dev_predictions[name])}
     for name in list(dev_predictions):
         calibrate_candidate(name)
-    best_tree = max(("lightgbm", "catboost", "xgboost"), key=lambda n: metrics(y[validation], dev_predictions[n])["roc_auc"])
-    best_sequence = max(("lstm", "gru"), key=lambda n: metrics(y[validation], dev_predictions[n])["roc_auc"])
     # Ensemble averages component probabilities after their individually selected calibration.
     dev_predictions["ensemble"] = (dev_predictions[best_tree] + dev_predictions[best_sequence]) / 2
     calibrators["ensemble"] = None
+    if stack is not None:
+        dev_predictions["stack"] = stack_validation
+        calibrators["stack"] = None
+        calibration_report["stack"] = {"method": "nonnegative logistic blend of member log odds on calibration customers",
+                                       "weights": dict(zip(stack["members"], stack["weights"])),
+                                       "intercept": stack["intercept"],
+                                       "selected_validation": metrics(y[validation], stack_validation)}
     dev_scores = {n: metrics(y[validation], p) for n, p in dev_predictions.items()}
+    ranking.setdefault("ensemble", dev_scores["ensemble"]["roc_auc"])
     if simulator and config.get("ablation", True):
         from .simulator_input import WEEKLY_HISTORY_FEATURES
         extra_columns = {*EXTRAS, *WEEKLY_HISTORY_FEATURES, "stage_tenure_weeks"}
@@ -289,6 +355,9 @@ def _train(config):
                   "without_reviews": [name for name in x if "review" not in name]}
         if config.get("history_features", False):
             groups["without_history"] = [name for name in x if name not in (*HISTORY_FEATURES, *WEEKLY_HISTORY_FEATURES)]
+        if config.get("activity_features", False):
+            groups["without_activity"] = [name for name in x
+                                          if name not in (*ACTIVITY_FEATURES, *WEEKLY_ACTIVITY_FEATURES)]
         ablations = []
         for group_name, candidates in groups.items():
             cols = selected_columns(x.iloc[outer_train][candidates])
@@ -299,7 +368,7 @@ def _train(config):
         ablations.append({"group": "recency", "model": "recency", "columns": 1,
                           "probability_scale": "uncalibrated", **calibration_report["recency"]["raw_validation"]})
         pd.DataFrame(ablations).to_csv(out / "feature_ablation.csv", index=False)
-    winner = max(dev_scores, key=lambda n: (dev_scores[n]["roc_auc"], -dev_scores[n]["log_loss"]))
+    winner = max(dev_scores, key=lambda n: (ranking[n], -dev_scores[n]["log_loss"]))
     threshold = threshold_on_validation(y[validation], dev_predictions[winner])
     thresholds = {name: threshold_on_validation(y[validation], p) for name, p in dev_predictions.items()}
     write_json(out / "selection.json", {"winner": winner, "best_tree": best_tree, "best_sequence": best_sequence,
@@ -307,10 +376,13 @@ def _train(config):
         "threshold_objective": "validation F1 proxy", "fitting_rows": len(outer_train),
         "calibration_rows": len(calibration_idx), "selection_rows": len(validation),
         "final_fit": "Preserve models fitted before independent selection; no train+validation refit",
-        "criterion": "validation ROC-AUC then log loss", "validation": dev_scores})
+        "criterion": ("ROC-AUC over calibration and selection customers (blends cross-fitted between the halves), "
+                      "then selection log loss") if len(calibration_idx) else "validation ROC-AUC then log loss",
+        "ranking_roc_auc": ranking, "ranking_rows": len(calibration_idx) + len(validation), "validation": dev_scores})
     bundle = {"models": final_models, "columns": columns, "sequence_models": sequence_models, "winner": winner,
-              "best_tree": best_tree, "best_sequence": best_sequence, "threshold": threshold, "config": config, "schema_version": 3, "model_version": uuid.uuid4().hex,
-              "calibrators": calibrators, "thresholds": thresholds, "training_provenance": input_validation}
+              "best_tree": best_tree, "best_sequence": best_sequence, "threshold": threshold, "config": config, "schema_version": 4, "model_version": uuid.uuid4().hex,
+              "calibrators": calibrators, "thresholds": thresholds, "training_provenance": input_validation,
+              "stack": stack, "best_params": best_params}
     if simulator:
         bundle["input_contract"] = {key: meta[key].iloc[0] for key in (
             "definition_id", "expanded_feature_set_version", "currency", "amount_unit")}
@@ -344,11 +416,12 @@ def _train(config):
     if simulator:
         requirement_checks = {
             "at_least_30_defined_features": len(x.columns) >= 30,
-            "five_relative_changes": sum(c.endswith("_relative_change_30d") for c in x) >= 5,
-            "three_session_quality_features": all(c in x for c in (
-                "mean_session_duration_minutes_30d", "views_per_session_30d", "orders_per_session_30d")),
+            "five_relative_changes": sum(c.endswith(("_relative_change_30d", "_relative_change_4w")) for c in x) >= 5,
+            "three_session_quality_features": any(all(c in x for c in names) for names in (
+                ("mean_session_duration_minutes_30d", "views_per_session_30d", "orders_per_session_30d"),
+                ("mean_session_duration_weeks_4w", "views_per_session_4w", "orders_per_session_4w"))),
             "two_sequence_summaries": all(c in x for c in ("action_group_transitions", "last_action_group_run")),
-            "three_tree_comparisons": all(c in results for c in ("lightgbm", "catboost", "xgboost")),
+            "three_tree_comparisons": all(c in results for c in TREES),
             "ml_test_auc_078": results[best_tree]["roc_auc"] >= .78,
             "five_tuning_folds": len(folds) == 5,
             "shared_ml_dl_test": all(len(p) == len(test_idx) for p in test_predictions.values())}
@@ -369,23 +442,29 @@ def _train(config):
     return out
 
 
+def stack_members(bundle):
+    stack = bundle.get("stack")
+    return [name for name, weight in zip(stack["members"], stack["weights"]) if weight > 0] if stack else []
+
+
 def score(bundle, x, seqs, names=None):
-    """Score only requested models and required ensemble components."""
-    requested = list(names) if names is not None else [*bundle["models"], *bundle.get("sequence_models", {"lstm": None}), "ensemble"]
-    needed = set(requested)
-    if "ensemble" in needed:
-        needed.update((bundle["best_tree"], bundle.get("best_sequence", "lstm")))
-    output = {}
-    calibrators = bundle.get("calibrators", {})
+    """Score only requested models and the components that the requested blends use."""
     sequence_models = bundle.get("sequence_models", {"lstm": bundle.get("sequence_model")})
-    for name in needed - {"ensemble"}:
-        if name in bundle["models"]:
-            raw = predict(bundle["models"][name], x[bundle["columns"][name]])
-        else:
-            raw = sequence_models[name].predict_proba(seqs)
-        output[name] = calibrated(raw, calibrators.get(name))
-    if "ensemble" in needed:
+    blends = ["ensemble", *(["stack"] if bundle.get("stack") else [])]
+    requested = list(names) if names is not None else [*bundle["models"], *sequence_models, *blends]
+    needed = set(requested) - {"ensemble", "stack"}
+    if "ensemble" in requested:
+        needed.update((bundle["best_tree"], bundle.get("best_sequence", "lstm")))
+    if "stack" in requested:
+        needed.update(stack_members(bundle))
+    raw = {name: predict(bundle["models"][name], x[bundle["columns"][name]]) if name in bundle["models"]
+           else sequence_models[name].predict_proba(seqs) for name in needed}
+    calibrators = bundle.get("calibrators", {})
+    output = {name: calibrated(raw[name], calibrators.get(name)) for name in needed}
+    if "ensemble" in requested:
         output["ensemble"] = (output[bundle["best_tree"]] + output[bundle.get("best_sequence", "lstm")]) / 2
+    if "stack" in requested:
+        output["stack"] = predict_stack(bundle["stack"], raw)
     return {name: output[name] for name in requested}
 
 
@@ -397,7 +476,9 @@ def infer(bundle_path, input_dir, as_of, output_dir=None):
         status = Path(bundle_path).parent / "run_status.json"
         if not status.exists() or json.loads(status.read_text(encoding="utf-8"))["status"] != "complete":
             raise ValueError("The model run is incomplete; inspect run_status.json")
-    config["_include_sequences"] = bundle["winner"] in ("lstm", "gru", "ensemble")
+    sequence_names = set(bundle.get("sequence_models", {"lstm": None}))
+    config["_include_sequences"] = (bundle["winner"] in (*sequence_names, "ensemble")
+                                    or bundle["winner"] == "stack" and bool(sequence_names & set(stack_members(bundle))))
     profile = {}
     if config.get("input_mode") == "simulator":
         meta, x, seqs, excluded = prediction_inputs(input_dir, as_of, config, profile=profile,

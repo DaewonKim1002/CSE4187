@@ -12,6 +12,8 @@ import numpy as np
 import pandas as pd
 
 from .features import ACTIONS, sequences
+from .activity import (ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES, activity_features, activity_frames,
+                       session_sequences)
 
 
 DEFINITION = "future_no_session_28d_active28d"
@@ -39,6 +41,8 @@ HISTORY_FEATURES = (
     "history_order_count", "history_view_share", "history_cart_share", "history_remove_share", "history_purchase_share",
 )
 EXTRAS.update(dict.fromkeys(HISTORY_FEATURES, "Observed historical summary; see the feature dictionary."))
+EXTRAS.update(dict.fromkeys((*ACTIVITY_FEATURES, *WEEKLY_ACTIVITY_FEATURES),
+                            "Observed activity summary; see the feature dictionary."))
 WEEKLY_HISTORY_RENAMES = {"history_active_days": "history_active_weeks",
                         "history_session_rate_30d": "history_session_rate_4w", "session_count_90d": "session_count_13w"}
 WEEKLY_HISTORY_FEATURES = tuple(WEEKLY_HISTORY_RENAMES.get(name, name) for name in HISTORY_FEATURES)
@@ -157,6 +161,27 @@ def read_training_raw(path, point):
     return tables, metadata
 
 
+def session_diagnostics(path, sessions):
+    """Return the generation's session-end record for these sessions, when it accompanies the ledger.
+
+    The official feature store marks a visit complete from this record. Using the same
+    record keeps raw-ledger scoring identical to the features the model was trained on.
+    """
+    path = Path(path)
+    database = path / "raw.sqlite" if path.is_dir() else path
+    sidecar = database.parent / "session_diagnostics.parquet"
+    if not sidecar.is_file():
+        return None
+    generation = database.parent / "manifest.json"
+    expected = (json.loads(generation.read_text(encoding="utf-8")).get("sidecar_sha256", {}).get("session_diagnostics")
+                if generation.is_file() else None)
+    if expected is not None and hashlib.sha256(sidecar.read_bytes()).hexdigest() != expected:
+        raise ValueError("session_diagnostics checksum disagrees with the generation manifest")
+    frame = pd.read_parquet(sidecar, columns=["customer_id", "session_id", "termination_reason", "truncated_session"])
+    frame = frame.loc[frame.session_id.isin(set(sessions.session_id))]
+    return frame if len(frame) == len(sessions) else None
+
+
 def read_prediction_raw(path, point):
     """Keep the full observed prefix needed by official cart/review feature replay."""
     if not _projectable(path):
@@ -181,8 +206,52 @@ def read_prediction_raw(path, point):
     for name, columns in clocks.items():
         for column in columns:
             tables[name][column] = pd.to_datetime(tables[name][column], utc=True)
+    diagnostics = session_diagnostics(path, tables["sessions"])
+    if diagnostics is not None:
+        tables["session_diagnostics"] = diagnostics
     tables["_metadata"] = metadata
     return tables, metadata
+
+
+def read_activity_raw(path, point):
+    """Project the strict-past rows behind the long-history activity summaries."""
+    if not _projectable(path):
+        tables, _ = read_raw(path)
+        return activity_frames(tables, point)
+    cutoff = point.isoformat(timespec="nanoseconds")
+    with _verified_database(path) as (connection, _):
+        frames = {
+            "customers": pd.read_sql_query("SELECT customer_id, signed_up_at FROM customers", connection),
+            "sessions": pd.read_sql_query(
+                "SELECT customer_id, session_id, started_at FROM sessions WHERE started_at < ?", connection, params=(cutoff,)),
+            "events": pd.read_sql_query(
+                "SELECT event_id, customer_id, session_id, event_at, event_type, unit_price_minor, offer_unit_price_minor "
+                "FROM events WHERE event_at < ? AND event_type IN ('view','cart','remove_from_cart','purchase')",
+                connection, params=(cutoff,)),
+            "purchase_units": pd.read_sql_query(
+                "SELECT o.purchase_event_id AS event_id, SUM(i.quantity) AS units FROM orders o "
+                "JOIN order_items i ON i.order_id=o.order_id JOIN events e ON e.event_id=o.purchase_event_id "
+                "WHERE e.event_at < ? GROUP BY o.purchase_event_id", connection, params=(cutoff,)),
+        }
+    for name, clock in (("customers", "signed_up_at"), ("sessions", "started_at"), ("events", "event_at")):
+        frames[name][clock] = pd.to_datetime(frames[name][clock], utc=True, format="ISO8601")
+    return frames
+
+
+def _weekly_public(metadata, config):
+    """Weekly data uses week names and units unless a model fitted before v2 is being served."""
+    from simulate.v4.time_spec import is_weekly
+    return is_weekly(metadata) and not config.get("_legacy_model_boundary", False)
+
+
+def _activity(frames, point, metadata, config):
+    _, windows = _feature_contract(metadata)
+    return activity_features(frames, point, windows, aware_utc(metadata["observation_start_at"]),
+                             weekly=_weekly_public(metadata, config))
+
+
+def _needs_activity_frames(config):
+    return config.get("activity_features", False) or config.get("sequence_scope", "events") == "sessions"
 
 
 def read_history_features(path, point, *, legacy_model=False):
@@ -223,13 +292,15 @@ def read_history_features(path, point, *, legacy_model=False):
 
 def enrich(tables, meta, x, config):
     """Join only strict-past behavior to the shared predictor matrix."""
-    from simulate.v4.time_spec import is_weekly
     from simulate.v4.weekly_features import legacy_model_feature_frame, weekly_feature_frame
-    weekly = is_weekly(tables["_metadata"]) and not config.get("_legacy_model_boundary", False)
+    weekly = _weekly_public(tables["_metadata"], config)
     if weekly:
         x = legacy_model_feature_frame(x)
     events = tables["events"]
-    _, (recent_days, _, _) = _feature_contract(tables["_metadata"])
+    _, windows = _feature_contract(tables["_metadata"])
+    recent_days = windows[0]
+    include_sequences = config.get("_include_sequences", True)
+    session_scope = config.get("sequence_scope", "events") == "sessions"
     earliest, latest = meta.as_of_at.min() - pd.Timedelta(days=recent_days), meta.as_of_at.max()
     behavior = events.loc[events.event_type.isin(ACTIONS) & events.customer_id.isin(meta.customer_id)
                           & events.event_at.ge(earliest) & events.event_at.lt(latest),
@@ -246,7 +317,7 @@ def enrich(tables, meta, x, config):
         ev = event_groups.get(user, behavior.iloc[:0])
         recent = ev.loc[ev.event_at.lt(point) & ev.event_at.ge(point - pd.Timedelta(days=recent_days))]
         cut = 0
-        if config.get("_include_sequences", True):
+        if include_sequences and not session_scope:
             seq, cut = sequences(recent, point, config.get("max_length", 128), time_unit="weeks" if weekly else "hours")
             seqs.append(seq)
         truncated.append(cut)
@@ -283,6 +354,13 @@ def enrich(tables, meta, x, config):
     if config.get("history_features", False):
         history = tables["_history"].set_index("customer_id").reindex(meta.customer_id).reset_index(drop=True)
         x = pd.concat([x, history[list(WEEKLY_HISTORY_FEATURES if weekly else HISTORY_FEATURES)]], axis=1)
+    if config.get("activity_features", False):
+        x = pd.concat([x, tables["_activity"].reindex(meta.customer_id).reset_index(drop=True)], axis=1)
+    if include_sequences and session_scope and len(meta):
+        if meta.as_of_at.nunique() != 1:
+            raise ValueError("Session sequences require one common cutoff")
+        seqs, truncated = session_sequences(tables["_activity_frames"], meta.as_of_at.iloc[0], meta.customer_id.tolist(),
+                                            windows, config.get("max_length", 128), weekly=weekly)
     meta = meta.assign(as_of=meta.as_of_at, truncated_groups=truncated)
     tenure = x.observed_tenure_weeks if weekly else x.observed_tenure_days
     meta["history_group"] = pd.cut(tenure, [-np.inf, 4, 13, np.inf] if weekly else [-np.inf, 30, 90, np.inf],
@@ -338,6 +416,10 @@ def training_inputs(config):
             raise ValueError("No mature control observations")
     if config.get("history_features", False):
         tables["_history"] = read_history_features(config["input_dir"], cutoff)
+    if _needs_activity_frames(config):
+        tables["_activity_frames"] = read_activity_raw(config["input_dir"], cutoff)
+    if config.get("activity_features", False):
+        tables["_activity"] = _activity(tables["_activity_frames"], cutoff, metadata, config)
     meta, x, seqs = enrich(tables, meta, x, config)
     validation = {"dataset_id": metadata["dataset_id"], "raw_database_sha256": metadata["raw_database_sha256"],
                   "currency": metadata["currency"], "amount_unit": str(metadata["amount_unit"]),
@@ -351,6 +433,36 @@ def training_inputs(config):
                                     "verified_raw_projection": raw_loaded-features_loaded,
                                     "contracts_extra_features_sequences": time.perf_counter()-raw_loaded}
     return meta, x, seqs, pd.DataFrame(columns=["customer_id", "as_of", "reason"]), validation
+
+
+POOLED_CONTRACT = ("feature_set_version", "currency", "amount_unit", "definition_id", "time_spec", "time_windows_days",
+                   "retention_mode", "configured_target_churn_rate")
+
+
+def pooled_training_inputs(config):
+    """Stack the verified samples of several runs generated under one contract.
+
+    `additional_inputs` lists further {input_dir, feature_dir} pairs. Every run passes the
+    same checks as a single run; customers are identified by dataset and customer ID.
+    """
+    runs = [config, *({**config, **run} for run in config.get("additional_inputs") or [])]
+    parts = [training_inputs(run) for run in runs]
+    if len(parts) == 1:
+        return parts[0]
+    primary = parts[0][4]
+    for _, x, _, _, validation in parts[1:]:
+        different = [key for key in POOLED_CONTRACT if validation.get(key) != primary.get(key)]
+        if different or list(x.columns) != list(parts[0][1].columns):
+            raise ValueError(f"Pooled training runs must share one data contract; differing: {different or 'predictors'}")
+    identities = [validation["dataset_id"] for *_, validation in parts]
+    if len(set(identities)) != len(identities):
+        raise ValueError("Pooled training runs must be different datasets")
+    validation = {**primary, "additional_training_runs": [part[4] for part in parts[1:]],
+                  "pooled_rows": {part[4]["dataset_id"]: len(part[0]) for part in parts}}
+    return (pd.concat([part[0] for part in parts], ignore_index=True),
+            pd.concat([part[1] for part in parts], ignore_index=True),
+            [sequence for part in parts for sequence in part[2]],
+            pd.concat([part[3] for part in parts], ignore_index=True), validation)
 
 
 def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_version=None, fitted_time_contract=None):
@@ -378,6 +490,10 @@ def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_versi
     config = {**config, "_legacy_model_boundary": legacy_boundary}
     raw_loaded = time.perf_counter()
     profile["verified_raw_prefix_seconds"] = raw_loaded-started
+    # The ledger's own completion contract, when declared, takes precedence in the feature builder.
+    profile["session_completion_basis"] = ("public_session_completion_contract" if metadata.get("session_completion")
+                                           else "generation_session_diagnostics" if "session_diagnostics" in tables
+                                           else "recorded_ended_at")
     customers = tables["customers"]
     eligible = eligible_customers(tables, point)
     excluded = customers.loc[~eligible, ["customer_id"]].assign(
@@ -406,6 +522,10 @@ def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_versi
         raise ValueError("Unexpected simulator feature version")
     if config.get("history_features", False):
         tables["_history"] = read_history_features(path, point, legacy_model=legacy_boundary)
+    if _needs_activity_frames(config):
+        tables["_activity_frames"] = activity_frames(tables, point)
+    if config.get("activity_features", False):
+        tables["_activity"] = _activity(tables["_activity_frames"], point, metadata, config)
     public_meta = frame[KEYS + PROVENANCE].copy()
     public_meta["expanded_feature_set_version"] = version
     meta, x, seqs = enrich(tables, public_meta, frame[list(columns)], config)

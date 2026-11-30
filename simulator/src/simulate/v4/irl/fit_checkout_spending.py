@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..simulator.cart_expiry import cart_expiry_period, expire_cart
+
 
 TYPE = "source_joint_gaussian_log_checkout_random_intercept"
 
@@ -52,6 +54,18 @@ def validate_spending_model(model):
             if fraction in seen:
                 raise ValueError("cart fulfillment fractions must be unique")
             seen.add(fraction)
+        if "schema_version" in fulfillment or "cart_expiry_weeks" in fulfillment:
+            fit = fulfillment.get("fit")
+            try:
+                cutoff = pd.Timestamp(fit.get("cutoff_at")) if isinstance(fit, dict) else pd.NaT
+                period = cart_expiry_period({"cart_expiry_weeks": fulfillment.get("cart_expiry_weeks")})
+            except (ValueError, TypeError, OverflowError) as error:
+                raise ValueError("cart fulfillment needs valid week-based expiry and training metadata") from error
+            if (type(fulfillment.get("schema_version")) is not int or fulfillment["schema_version"] != 2
+                    or period is None or pd.isna(cutoff) or cutoff.tzinfo is None
+                    or not isinstance(fit, dict) or type(fit.get("seed")) is not int
+                    or fulfillment.get("expiry_rule") != "entire SKU at most recent add + cart_expiry_weeks"):
+                raise ValueError("cart fulfillment needs version 2 week-based expiry, aware cutoff and integer seed")
 
 
 def spending_pool_weights(model, sourceweights, units, unitprices, preference):
@@ -87,7 +101,7 @@ def _log_density(value, mean, covariance):
                    + difference @ np.linalg.solve(covariance, difference))
 
 
-def fit_spending_model(episodes, cutoff, seed=42, *, purchase_rows=None):
+def fit_spending_model(episodes, cutoff, seed=42, *, purchase_rows=None, cart_expiry_weeks=None):
     """Method-of-moments random intercept; source users and future targets stay held out."""
     cutoff = pd.Timestamp(cutoff)
     if pd.isna(cutoff) or cutoff.tzinfo is None:
@@ -146,7 +160,7 @@ def fit_spending_model(episodes, cutoff, seed=42, *, purchase_rows=None):
         for name, losses in validation.items()}
     if purchase_rows is not None:
         model["assortment_price_copula"] = fit_assortment_price_copula(episodes, purchase_rows, cutoff, seed)
-        fulfillment = fit_cart_fulfillment(purchase_rows, cutoff, seed)
+        fulfillment = fit_cart_fulfillment(purchase_rows, cutoff, seed, cart_expiry_weeks=cart_expiry_weeks)
         if fulfillment is not None:
             model["cart_fulfillment"] = fulfillment
         validate_spending_model(model)
@@ -176,15 +190,18 @@ def fit_assortment_price_copula(episodes, rows, cutoff, seed=42):
             "limitation": "observed customer-average price ranks approximate latent budget ranks; not an identified causal link"}
 
 
-def fit_cart_fulfillment(rows, cutoff, seed=42):
+def fit_cart_fulfillment(rows, cutoff, seed=42, *, cart_expiry_weeks=None):
     """Replay observed SKU units; empty initial source inventory is only a lower bound."""
     cutoff = pd.Timestamp(cutoff)
+    if pd.isna(cutoff) or cutoff.tzinfo is None or type(seed) is not int:
+        raise ValueError("cart fulfillment needs an aware cutoff and integer seed")
+    period = cart_expiry_period({"cart_expiry_weeks": cart_expiry_weeks})
     selected = rows.loc[rows["at"].lt(cutoff) & rows.user_id.map(
         lambda uid: hashlib.sha256(f"{seed}:{uid}".encode()).digest()[0] < 205)]
     order = ["user_id", "at"] + (["source_event_id"] if "source_event_id" in selected else [])
     fractions, audit = Counter(), Counter()
     for _, history in selected.sort_values(order, kind="stable").groupby("user_id", sort=False):
-        cart = Counter()
+        cart, last_added = Counter(), {}
         active, before, units, matched = None, 0, 0, 0
 
         def finish():
@@ -199,6 +216,12 @@ def fit_cart_fulfillment(rows, cutoff, seed=42):
                     audit["known_cart_capacity_unit_proxies"] += capacity
 
         for row in history.itertuples(index=False):
+            if period is not None:
+                quantities = cart.copy()
+                expired = expire_cart(cart, last_added, row.at, period)
+                if expired:
+                    audit["expired_skus"] += len(expired)
+                    audit["expired_unit_proxies"] += sum(quantities[product] for product in expired)
             key = (row.session, row.at) if row.action == "purchase" else None
             if key is None or key != active:
                 finish()
@@ -206,6 +229,8 @@ def fit_cart_fulfillment(rows, cutoff, seed=42):
             product = str(row.product_id)
             if row.action == "cart":
                 cart[product] += 1
+                if period is not None:
+                    last_added[product] = row.at
             elif row.action == "remove":
                 if not cart[product]:
                     audit["remove_rows_without_known_unit"] += 1
@@ -218,13 +243,22 @@ def fit_cart_fulfillment(rows, cutoff, seed=42):
         finish()
     if not fractions:
         return None
-    return {"type": "source_observed_checkout_cart_fraction",
+    result = {"type": "source_observed_checkout_cart_fraction",
             "fraction_counts": [[value.numerator, value.denominator, count] for value, count in sorted(fractions.items())],
             "fit": dict(audit), "fraction": "matched observed SKU units / min(known cart units before checkout, checkout units)",
             "source_units": "one action row is a unit proxy; contiguous same-user/session/timestamp purchases form one checkout",
             "inventory": "unknown initial cart; replay observed adds and clip unmatched removals without fabricating units",
             "empty_cart": "no fraction observation when cart capacity is zero",
             "limitations": "Observed source cart is a lower bound; no cart lifetime, TTL, or causal abandonment rate is identified."}
+    if period is not None:
+        result.update(schema_version=2, cart_expiry_weeks=int(cart_expiry_weeks),
+            expiry_rule="entire SKU at most recent add + cart_expiry_weeks")
+        result["fit"].update(cutoff_at=cutoff.isoformat(), seed=seed, training_rows=len(selected),
+            training_users=int(selected.user_id.nunique()), user_rule="SHA256(seed:user_id) first byte <205",
+            targets="strictly before cutoff")
+        result["limitations"] = ("Observed source cart is a lower bound. Week-based expiry is an explicit simulator "
+            "inventory assumption replayed during fitting, not an identified cart lifetime or causal abandonment rate.")
+    return result
 
 
 if __name__ == "__main__":
@@ -235,6 +269,8 @@ if __name__ == "__main__":
     parser.add_argument("--source-model", type=Path, required=True)
     parser.add_argument("--source-cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cart-expiry-weeks", type=int, default=4,
+        help="Replay last-add SKU expiry when fitting fulfillment (default: 4 weeks).")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -244,7 +280,7 @@ if __name__ == "__main__":
     cutoff = source.get("source_contract", {}).get("training_cutoff_at",
         source.get("source", {}).get("training_cutoff_at", source.get("validation", {}).get("cutoff_at_utc")))
     result = fit_spending_model(build_checkout_episodes(rows, source["catalog"]),
-        cutoff, source["seed"], purchase_rows=rows)
+        cutoff, source["seed"], purchase_rows=rows, cart_expiry_weeks=args.cart_expiry_weeks)
     result["source"] = {"model_sha256": hashlib.sha256(content).hexdigest(), "prepared_cache": descriptor}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:

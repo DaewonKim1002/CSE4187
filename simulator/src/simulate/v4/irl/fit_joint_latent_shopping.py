@@ -1,4 +1,4 @@
-"""Customer-shared shopping IRL and observed 30-day activity likelihood.
+"""Customer-shared shopping IRL and observed activity likelihood.
 
 The shopping policy solves the existing soft Bellman model.  The activity head
 is a supervised, fixed-base logit with source-fitted component intercepts; it is
@@ -51,8 +51,12 @@ def build_activity_panel(rows, return_model, seed=42):
     """
     start = rows["at"].min().floor("D")
     end = rows["at"].max().floor("D") + pd.Timedelta(days=1)
-    snapshots = list(pd.date_range(start + pd.Timedelta(days=30),
-                                   end - pd.Timedelta(days=30), freq="30D"))
+    weekly = return_model.get('schema_version') == 2 and return_model.get('horizon_weeks') == 4
+    window = pd.Timedelta(weeks=4) if weekly else pd.Timedelta(days=30)
+    snapshots = list(pd.date_range(start + window, end - window, freq=window))
+    cutoff = pd.Timestamp(return_model['validation']['temporal_cutoff']) if weekly else None
+    if weekly and start < cutoff and cutoff + window <= end:
+        snapshots = sorted(set([*snapshots, cutoff]))
     result = []
     for uid, user in rows.groupby("user_id", sort=True):
         starts = user.groupby("session", sort=False)["at"].min().sort_values().tolist()
@@ -64,17 +68,18 @@ def build_activity_panel(rows, return_model, seed=42):
         for at in snapshots:
             if starts[0] >= at:
                 continue
-            context = return_context(starts, events, at)
-            result.append({"user_id": uid, "at": at, "target_at": at + pd.Timedelta(days=30),
-                "label": int(any(at <= value < at + pd.Timedelta(days=30) for value in starts)),
+            context = return_context(starts, events, at, **({'model': return_model} if weekly else {}))
+            result.append({"user_id": uid, "at": at, "target_at": at + window,
+                "label": int(any(at <= value < at + window for value in starts)),
                 "base_logit": baseline_logit(return_model, context), "train_user": train_user,
-                "active30d": bool(context["session_count_30d"] > 0)})
+                "active4w" if weekly else "active30d": bool(context['session_count_4w' if weekly else 'session_count_30d'] > 0)})
     if not result:
         raise ValueError("no fully observed non-entry activity windows")
-    return pd.DataFrame(result), {"horizon_days": 30,
+    return pd.DataFrame(result), {"horizon_days": int(window / pd.Timedelta(days=1)), **({'horizon_weeks': 4} if weekly else {}),
         "observation_start": start.isoformat(), "observation_end": end.isoformat(),
         "snapshots": [at.isoformat() for at in snapshots],
-        "window_rule": "nonoverlapping [as_of,as_of+30d); first_observed_session < as_of; full followup required",
+        "window_rule": ("calendar 4w windows plus explicit cutoff holdout; crossing-cutoff windows purged; first_observed_session < as_of; full followup required" if weekly
+                        else "nonoverlapping [as_of,as_of+30d); first_observed_session < as_of; full followup required"),
         "context_rule": "existing return_context strictly past source events and starts; exact runtime clipped baseline logit"}
 
 
@@ -340,7 +345,9 @@ def validate_model(model, return_model_sha256=None):
         raise ValueError("invalid latent activity head")
     values = np.asarray(head.get("component_logit_offsets"), dtype=float)
     sha = head.get("base_model_sha256")
-    if head.get("schema_version") != 1 or head.get("type") != ACTIVITY_TYPE or head.get("horizon_days") != 30:
+    legacy = head.get('schema_version') == 1 and head.get('horizon_days') == 30 and 'horizon_weeks' not in head
+    weekly = head.get('schema_version') == 2 and head.get('horizon_weeks') == 4 and head.get('horizon_days') == 28
+    if not (legacy or weekly) or head.get("type") != ACTIVITY_TYPE:
         raise ValueError("incompatible latent activity head")
     if values.shape != (len(block["mixture_weights"]),) or not np.isfinite(values).all():
         raise ValueError("invalid component activity offsets")
@@ -391,6 +398,8 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
                                  available_actions=available_actions, lifecycle_memory=lifecycle_memory)
     outer, _, split_audit = shopping.old.split_sessions(data, cutoff, cutoff - pd.DateOffset(months=1), "known-total")
     activity, activity_audit = build_activity_panel(rows, return_model, int(base.get("seed", 42)))
+    weekly = activity_audit.get('horizon_weeks') == 4
+    active_name = 'active4w' if weekly else 'active30d'
     activity_split = activity_masks(activity, cutoff)
     training_activity = activity.loc[activity_split["train"]].reset_index(drop=True)
     if training_activity.label.nunique() != 2:raise ValueError("joint activity fit needs both outcomes")
@@ -410,7 +419,7 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
                   for uid, q in zip(mixture["users"], mixture["responsibility"])}
     activity_audit["split_counts"] = {name: {"records": int(selected.sum()),
         "users": int(activity.loc[selected, "user_id"].nunique()), "positive": int(activity.loc[selected, "label"].sum()),
-        "active30d": int(activity.loc[selected, "active30d"].sum())} for name, selected in activity_split.items()}
+        active_name: int(activity.loc[selected, active_name].sum())} for name, selected in activity_split.items()}
     covered = np.logical_or.reduce([m.to_numpy() for m in activity_split.values()])
     activity_audit["purged_records"] = int((~covered).sum())
     result = {"schema_version": 1, "type": TYPE, "actions": list(shopping.ACTIONS),
@@ -422,7 +431,8 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
         "component_policies": policies.tolist(), "component_values": [s[1].tolist() for s in mixture["statistics"]],
         "profile_posteriors": posteriors,
         "posterior_bank_scope": f"training users only; shopping terminal and activity window_end strictly before {cutoff.isoformat()}; persistent anonymous customer effect",
-        "return_activity": {"schema_version": 1, "type": ACTIVITY_TYPE, "horizon_days": 30,
+        "return_activity": {"schema_version": 2 if weekly else 1, "type": ACTIVITY_TYPE,
+            "horizon_days": 28 if weekly else 30, **({'horizon_weeks': 4} if weekly else {}),
             "base_model_sha256": return_model_sha256, "component_logit_offsets": mixture["return_offsets"].tolist(),
             "cutoff_at": cutoff.isoformat(), "fit_label_available_rule": "window_end < cutoff",
             "posterior_available_rule": "window_end < decision_clock", "panel_audit": activity_audit,
@@ -440,7 +450,8 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
         "single_reward_control": {"fit": control["fit"], "validation": control_validation,
             "reward": control["base"].tolist(), "policy": control["statistics"][0][0].tolist(),
             "return_logit_offsets": control["return_offsets"].tolist()},
-        "choice_unit": "checkout decision, not purchased unit; inferred END internal; one Bernoulli per nonoverlapping completed 30d activity window",
+        "choice_unit": ("checkout decision, not purchased unit; inferred END internal; one Bernoulli per completed 4w activity window" if weekly else
+                        "checkout decision, not purchased unit; inferred END internal; one Bernoulli per nonoverlapping completed 30d activity window"),
         "history_clock": "completed session last_action+30m < decision clock; activity window_end < decision clock",
         "runtime_latent": "draw once from source training-prefix profile posterior, else population prior; same private component controls shopping policy and activity offset; never a public KIT39 predictor",
         "method_references": ["https://icml.cc/Conferences/2011/papers/478_icmlpaper.pdf",

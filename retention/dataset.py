@@ -81,9 +81,12 @@ def early_stop_split(meta, train):
 
 def experiment_splits(meta, seed):
     """Hold out customers for selection and test before the five tuning folds."""
-    if meta.customer_id.duplicated().any() or meta.as_of_at.nunique() != 1:
+    # Pooled runs reuse customer IDs, so a customer is one ID within one dataset.
+    keys = ["dataset_id", "customer_id"] if "dataset_id" in meta else ["customer_id"]
+    cutoffs = meta.groupby("dataset_id").as_of_at.nunique().max() if "dataset_id" in meta else meta.as_of_at.nunique()
+    if meta.duplicated(keys).any() or cutoffs != 1:
         raise ValueError("Experiment splits require one row per customer at a common cutoff")
-    rows = meta.sort_values("customer_id").index.to_numpy()
+    rows = meta.sort_values(keys).index.to_numpy()
     try:
         dev, test = train_test_split(rows, test_size=.2, stratify=meta.loc[rows, "y"], random_state=seed)
         fit, validation = train_test_split(dev, test_size=.25, stratify=meta.loc[dev, "y"], random_state=seed)

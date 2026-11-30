@@ -5,6 +5,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from .activity import ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES
+
 
 # Formulas follow the simulator's registered KIT39 definitions.
 DEFINITIONS = {
@@ -63,6 +65,7 @@ DEFINITIONS.update({
     "session_count_90d": ("Session starts in [cutoff-90d, cutoff)", "recent 90d", "incomplete window", "Medium-term visit frequency"),
     "history_order_count": ("Count of actual orders joined to past purchase events", "observed past", "unknown history", "Long-history purchase frequency"),
 })
+DEFINITIONS.update(ACTIVITY_FEATURES)
 for name in ("view", "cart", "remove", "purchase"):
     DEFINITIONS[f"history_{name}_share"] = (
         f"Observed {name} shopping actions / all four observed shopping actions", "observed past",
@@ -80,7 +83,8 @@ def write_dictionary(columns, out, *, time_windows_days=None):
     """Write a complete formula/window/missingness/business mapping."""
     windows = time_windows_days or {}
     recent, gap = windows.get("recent_days", 30), windows.get("gap_days", 90)
-    weekly = any(name.endswith(("_weeks", "_4w", "_13w", "_week_fraction")) for name in columns)
+    weekly = any(name.endswith(("_weeks", "_4w", "_13w", "_week_fraction")) or name in WEEKLY_ACTIVITY_FEATURES
+                 and name not in ACTIVITY_FEATURES for name in columns)
     definitions = DEFINITIONS
     if weekly:
         from simulate.v4.weekly_features import FEATURE_CONVERSION
@@ -93,7 +97,8 @@ def write_dictionary(columns, out, *, time_windows_days=None):
                 value = value.replace(old, new)
             return value.replace("90d", "13w").replace("30d", "4w").replace("Days", "Weeks").replace("days", "weeks")
         definitions = {rename.get(name, name): tuple(text(value) for value in values)
-                       for name, values in DEFINITIONS.items()}
+                       for name, values in DEFINITIONS.items() if name not in ACTIVITY_FEATURES}
+        definitions.update(WEEKLY_ACTIVITY_FEATURES)
         overrides = {
             "mean_session_duration_weeks_4w": "Mean completed session duration divided by 604800 seconds per week",
             "last_session_start_hour_week_fraction": "Asia/Seoul start hour divided by 168 hours per week",

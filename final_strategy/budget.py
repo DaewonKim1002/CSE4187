@@ -49,6 +49,16 @@ class CostMetadata:
     as_of_at: object
 
 
+DIAGNOSTIC_SIMULATOR_BILLING = "simulator_mapping_only_issue_fee_v1"
+UNAPPROVED_SIMULATOR_COST = "unapproved_simulator_coupon_cost"
+VERIFIED_SIMULATOR_COST = "verified_simulator_coupon_cost"
+
+
+def _require_planning_cost_source(metadata):
+    if metadata.definition_id == UNAPPROVED_SIMULATOR_COST:
+        raise InputValidationError("budget: unapproved Simulator cost evidence")
+
+
 @dataclass(frozen=True)
 class SolverConfig:
     time_limit: float = 10.0
@@ -167,6 +177,7 @@ def _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at):
         raise InputValidationError("budget: requires SegmentationResult")
     if not isinstance(cost_metadata, CostMetadata) or not isinstance(budget, Budget):
         raise InputValidationError("budget: requires CostMetadata and Budget")
+    _require_planning_cost_source(cost_metadata)
     dataset_id, point = _text(dataset_id, "dataset_id"), _clock(as_of_at, "as_of_at")
     for field in ("definition_id", "version"):
         _text(getattr(cost_metadata, field), f"cost_metadata.{field}")
