@@ -1,8 +1,10 @@
 """Long-history activity summaries computed from strict-past ledger rows.
 
 Every value uses only records before the cutoff. Windows follow the dataset's
-declared recent/delta/gap contract (28/56/91 days for weekly data), so no value
-depends on labels, coupon assignment or generator diagnostics.
+declared recent/delta/gap contract (4/8/13 weeks for weekly data), so no value
+depends on labels, coupon assignment or generator diagnostics. Weekly public data
+uses week names and units; the day-based form remains for calendar data and for
+models fitted before the weekly v2 contract.
 """
 import numpy as np
 import pandas as pd
@@ -58,6 +60,38 @@ ACTIVITY_FEATURES = {
     "previous_session_events": ("Shopping actions in the second most recently started session", "events before the cutoff", "fewer than two sessions", "Earlier session depth"),
 }
 
+# Weekly public data names elapsed time in weeks. Each entry maps a day-based name to its
+# weekly name and the factor that converts the weekly value back to the day-based one.
+# A factor of None marks a value that is counted again in week buckets, never rescaled.
+WEEKLY_ACTIVITY_CONVERSION = {
+    "sessions_last_7d": ("sessions_last_1w", 1.), "sessions_last_14d": ("sessions_last_2w", 1.),
+    "active_days_recent_window": ("active_weeks_recent_window", None),
+    "second_visit_recency_days": ("second_visit_recency_weeks", 7.),
+    "third_visit_recency_days": ("third_visit_recency_weeks", 7.),
+    "visit_gap_mean_days_lifetime": ("visit_gap_mean_weeks_lifetime", 7.),
+    "visit_gap_max_days_lifetime": ("visit_gap_max_weeks_lifetime", 7.),
+    "visit_gap_std_days_lifetime": ("visit_gap_std_weeks_lifetime", 7.),
+    "cart_recency_days": ("cart_recency_weeks", 7.),
+}
+_WEEKLY_FORMULAS = {
+    "session_rate_lifetime": "Session starts times 4 / weeks since the first observed session (at least one seventh of a week)",
+    "active_days_recent_window": "Distinct whole-week offsets before the cutoff with a session start",
+}
+
+
+def _weekly_text(value):
+    for old, new in (("recent 7d", "recent 1w"), ("recent 14d", "recent 2w"), ("90d", "13w"), ("30d", "4w"),
+                     ("Days since", "Weeks since")):
+        value = value.replace(old, new)
+    return value
+
+
+WEEKLY_ACTIVITY_FEATURES = {
+    WEEKLY_ACTIVITY_CONVERSION.get(name, (name,))[0]:
+        (_WEEKLY_FORMULAS.get(name, _weekly_text(formula)), *(_weekly_text(value) for value in rest))
+    for name, (formula, *rest) in ACTIVITY_FEATURES.items()
+}
+
 
 def _days(point, clock):
     return (point - clock).dt.total_seconds() / 86400
@@ -77,8 +111,11 @@ def activity_frames(tables, point):
             "events": events, "purchase_units": units.rename_axis("event_id").rename("units").reset_index()}
 
 
-def activity_features(frames, point, windows, observed_from=None):
-    """Return one row per customer, indexed by customer_id, in ACTIVITY_FEATURES order."""
+def activity_features(frames, point, windows, observed_from=None, *, weekly=False):
+    """Return one row per customer, indexed by customer_id, in ACTIVITY_FEATURES order.
+
+    `weekly` returns the weekly public names and units in WEEKLY_ACTIVITY_FEATURES order.
+    """
     recent, _, gap = windows
     customers = frames["customers"]
     ids = pd.Index(customers.customer_id, name="customer_id")
@@ -187,18 +224,28 @@ def activity_features(frames, point, windows, observed_from=None):
                                                .median().reindex(ids))
     earlier = ordered.loc[ordered["rank"].eq(1), "session_id"]
     out["previous_session_events"] = count(events, events.session_id.isin(set(earlier))).where(lifetime.ge(2))
-    frame = pd.DataFrame({name: np.asarray(out[name], dtype=float) for name in ACTIVITY_FEATURES}, index=ids)
+    names = ACTIVITY_FEATURES
+    if weekly:
+        # Active weeks are counted in their own buckets; elapsed days become weeks.
+        active_weeks = (sessions.loc[sessions.d < recent].assign(week=lambda f: np.floor(f.d / 7))
+                        .groupby("customer_id").week.nunique().reindex(ids, fill_value=0).astype(float))
+        for legacy, (public, factor) in WEEKLY_ACTIVITY_CONVERSION.items():
+            out[public] = active_weeks if factor is None else out[legacy] / factor
+        names = WEEKLY_ACTIVITY_FEATURES
+    frame = pd.DataFrame({name: np.asarray(out[name], dtype=float) for name in names}, index=ids)
     return frame.replace([np.inf, -np.inf], np.nan)
 
 
-def session_sequences(frames, point, customer_ids, windows, max_length=64):
+def session_sequences(frames, point, customer_ids, windows, max_length=64, *, weekly=False):
     """One token per past session, oldest first: action counts, visit gap and age.
 
     Columns: log counts of view/cart/remove/purchase, log days since the previous
     session, log days before the cutoff, first-observed-session flag and
     recent-window flag. Customers without a past session get one zero token.
+    `weekly` measures the gap and the age in weeks instead of days.
     """
     recent = windows[0]
+    unit = 7. if weekly else 1.
     sessions = frames["sessions"].loc[frames["sessions"].started_at.lt(point), ["customer_id", "session_id", "started_at"]]
     events = frames["events"]
     events = events.loc[events.event_at.lt(point) & events.event_type.isin(ACTIONS)]
@@ -209,8 +256,8 @@ def session_sequences(frames, point, customer_ids, windows, max_length=64):
     table = table.sort_values(["customer_id", "age", "session_id"], ascending=[True, False, True])
     gap = -table.groupby("customer_id").age.diff()
     first = gap.isna()
-    tokens = np.column_stack([np.log1p(table[list(ACTIONS)].to_numpy(float)), np.log1p(gap.fillna(0).to_numpy()),
-                              np.log1p(table.age.to_numpy()), first.to_numpy(float),
+    tokens = np.column_stack([np.log1p(table[list(ACTIONS)].to_numpy(float)), np.log1p(gap.fillna(0).to_numpy() / unit),
+                              np.log1p(table.age.to_numpy() / unit), first.to_numpy(float),
                               table.age.lt(recent).to_numpy(float)]).astype(np.float32)
     owners = table.customer_id.to_numpy()
     starts = np.flatnonzero(np.r_[True, owners[1:] != owners[:-1]])

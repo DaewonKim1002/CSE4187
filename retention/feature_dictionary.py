@@ -5,7 +5,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from .activity import ACTIVITY_FEATURES
+from .activity import ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES
 
 
 # Formulas follow the simulator's registered KIT39 definitions.
@@ -83,7 +83,8 @@ def write_dictionary(columns, out, *, time_windows_days=None):
     """Write a complete formula/window/missingness/business mapping."""
     windows = time_windows_days or {}
     recent, gap = windows.get("recent_days", 30), windows.get("gap_days", 90)
-    weekly = any(name.endswith(("_weeks", "_4w", "_13w", "_week_fraction")) for name in columns)
+    weekly = any(name.endswith(("_weeks", "_4w", "_13w", "_week_fraction")) or name in WEEKLY_ACTIVITY_FEATURES
+                 and name not in ACTIVITY_FEATURES for name in columns)
     definitions = DEFINITIONS
     if weekly:
         from simulate.v4.weekly_features import FEATURE_CONVERSION
@@ -96,7 +97,8 @@ def write_dictionary(columns, out, *, time_windows_days=None):
                 value = value.replace(old, new)
             return value.replace("90d", "13w").replace("30d", "4w").replace("Days", "Weeks").replace("days", "weeks")
         definitions = {rename.get(name, name): tuple(text(value) for value in values)
-                       for name, values in DEFINITIONS.items()}
+                       for name, values in DEFINITIONS.items() if name not in ACTIVITY_FEATURES}
+        definitions.update(WEEKLY_ACTIVITY_FEATURES)
         overrides = {
             "mean_session_duration_weeks_4w": "Mean completed session duration divided by 604800 seconds per week",
             "last_session_start_hour_week_fraction": "Asia/Seoul start hour divided by 168 hours per week",

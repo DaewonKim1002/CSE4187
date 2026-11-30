@@ -181,6 +181,42 @@ def test_weekly_public_inputs_and_frozen_v1_boundary_preserve_exact_inputs(tmp_p
                           fitted_time_contract=weekly_metadata())
 
 
+def test_weekly_activity_block_is_public_in_weeks_and_day_based_only_for_a_fitted_v1_model(tmp_path):
+    from retention import simulator_input as inputs
+    from retention.activity import ACTIVITY_FEATURES, WEEKLY_ACTIVITY_CONVERSION, WEEKLY_ACTIVITY_FEATURES
+    from simulate.v4.configuration import POPULATION_CONFIG
+    from simulate.v4.simulator.engine import EcommerceSimulator
+    from simulate.v4.storage import materialize_features
+    from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION, weekly_metadata
+    path = tmp_path / "weekly"
+    EcommerceSimulator(POPULATION_CONFIG).generate(n_customers=12, weeks=104, seed=17).save(path)
+    materialize_features(path, tmp_path / "features")
+    config = {"input_dir": path, "feature_dir": tmp_path / "features", "history_features": True,
+              "activity_features": True, "sequence_scope": "sessions", "max_length": 16}
+    meta, x, seqs, _, _ = training_inputs(config)
+    assert list(x.columns)[-len(WEEKLY_ACTIVITY_FEATURES):] == list(WEEKLY_ACTIVITY_FEATURES)
+    assert not any("_days" in name or name.endswith(("_7d", "_14d", "_30d", "_90d")) for name in x)
+    # Ledger scoring reproduces the trained weekly inputs.
+    point = meta.as_of_at.iloc[0]
+    predicted, scored, scored_seqs, _ = prediction_inputs(path, point, config)
+    order = predicted.reset_index().merge(meta[KEYS], on=KEYS, validate="one_to_one").set_index("customer_id")
+    indices = order.loc[meta.customer_id, "index"].to_numpy()
+    pd.testing.assert_frame_equal(x, scored.iloc[indices].reset_index(drop=True))
+    for i, seq in zip(indices, seqs):
+        np.testing.assert_array_equal(scored_seqs[i], seq)
+    # A model fitted before v2 keeps its day-based activity inputs at the declared boundary.
+    _, fitted, fitted_seqs, _ = prediction_inputs(path, point, config, fitted_feature_version=LEGACY_WEEKLY_FEATURE_VERSION,
+                                                  fitted_time_contract=weekly_metadata())
+    assert list(fitted.columns)[-len(ACTIVITY_FEATURES):] == list(ACTIVITY_FEATURES)
+    for name, (public, factor) in WEEKLY_ACTIVITY_CONVERSION.items():
+        if factor is not None:
+            np.testing.assert_allclose(scored[public] * factor, fitted[name])
+    known = fitted.second_visit_recency_days.notna()
+    assert known.any() and (fitted_seqs[int(np.flatnonzero(known)[0])][:, 5] >= scored_seqs[int(np.flatnonzero(known)[0])][:, 5]).all()
+    frames = inputs.activity_frames(inputs.read_raw(path)[0], point)
+    assert inputs._weekly_public(inputs.read_raw(path)[1], {}) and len(frames["sessions"])
+
+
 def test_activity_block_and_session_sequences_match_between_training_and_ledger_scoring(simulator_release):
     from retention.activity import ACTIVITY_FEATURES
     dataset, features = simulator_release

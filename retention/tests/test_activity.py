@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from retention.activity import ACTIVITY_FEATURES, activity_features, activity_frames, session_sequences
+from retention.activity import (ACTIVITY_FEATURES, WEEKLY_ACTIVITY_CONVERSION, WEEKLY_ACTIVITY_FEATURES,
+                                activity_features, activity_frames, session_sequences)
 from retention.feature_dictionary import write_dictionary
 from retention.models import fit_model, fit_stack, make_model, predict, predict_stack
 from retention.pipeline import score, validate_config
@@ -108,6 +109,41 @@ def test_every_activity_feature_has_a_dictionary_row_with_real_windows(tmp_path)
     text = (tmp_path / "feature_dictionary.md").read_text()
     assert all(f"`{name}`" in text for name in ACTIVITY_FEATURES)
     assert "the 28d before the recent 28d" in text and "recent 91d" in text and "recent 7d" in text
+
+
+def test_weekly_public_form_uses_week_names_and_units_without_rescaling_counts():
+    legacy = activity_features(frames(), AT, WEEKLY).loc["u"]
+    weekly = activity_features(frames(), AT, WEEKLY, weekly=True)
+    assert list(weekly.columns) == list(WEEKLY_ACTIVITY_FEATURES) and len(WEEKLY_ACTIVITY_FEATURES) == len(ACTIVITY_FEATURES)
+    assert not any("_days" in name or name.endswith(("_7d", "_14d", "_30d", "_90d")) for name in weekly)
+    row = weekly.loc["u"]
+    for name, (public, factor) in WEEKLY_ACTIVITY_CONVERSION.items():
+        if factor is not None:
+            assert row[public] * factor == pytest.approx(legacy[name])
+    assert (row.second_visit_recency_weeks, row.visit_gap_max_weeks_lifetime) == (pytest.approx(10 / 7), pytest.approx(60 / 7))
+    # Sessions 1 and 10 days back fall in two week buckets; active days are not divided by seven.
+    assert legacy.active_days_recent_window == 2 and row.active_weeks_recent_window == 2
+    packed = activity_features(frames(session_days=(100, 6, 5, 1)), AT, WEEKLY, weekly=True).loc["u"]
+    assert packed.active_weeks_recent_window == 1 and packed.sessions_last_1w == 3
+    unchanged = [name for name in ACTIVITY_FEATURES if name not in WEEKLY_ACTIVITY_CONVERSION]
+    pd.testing.assert_series_equal(row[unchanged], legacy[unchanged])
+    days, _ = session_sequences(frames(), AT, ["u"], WEEKLY)
+    weeks, _ = session_sequences(frames(), AT, ["u"], WEEKLY, weekly=True)
+    np.testing.assert_allclose(np.expm1(weeks[0][:, 4:6]) * 7, np.expm1(days[0][:, 4:6]), rtol=1e-5)
+    np.testing.assert_array_equal(np.delete(weeks[0], [4, 5], axis=1), np.delete(days[0], [4, 5], axis=1))
+
+
+def test_weekly_dictionary_describes_the_weekly_names(tmp_path):
+    from retention.simulator_input import simulator_imports
+    simulator_imports()
+    write_dictionary(list(WEEKLY_ACTIVITY_FEATURES), tmp_path, time_windows_days={"recent_days": 28, "gap_days": 91})
+    text = (tmp_path / "feature_dictionary.md").read_text()
+    assert all(f"`{name}`" in text for name in WEEKLY_ACTIVITY_FEATURES)
+    assert "the 4w before the recent 4w" in text and "recent 13w" in text and "recent 1w" in text
+    assert "Weeks since the second most recent session start" in text and "times 4 / weeks" in text
+    assert "28d" not in text and "Days since" not in text
+    with pytest.raises(ValueError, match="Missing feature definition"):
+        write_dictionary([*WEEKLY_ACTIVITY_FEATURES, "cart_recency_days"], tmp_path)
 
 
 def test_linear_model_accepts_missing_negative_and_heavy_tailed_values():

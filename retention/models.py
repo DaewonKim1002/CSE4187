@@ -100,7 +100,10 @@ def fit_model(model, x, y, name):
 
 
 def input_columns(name, columns):
-    return ["visit_recency_days"] if name == "recency" else columns
+    if name != "recency":
+        return columns
+    # Weekly public data names the same recency in weeks.
+    return ["visit_recency_weeks" if "visit_recency_weeks" in columns else "visit_recency_days"]
 
 
 def predict(model, x):

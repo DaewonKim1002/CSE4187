@@ -21,7 +21,7 @@ from .data import load_canonical, timestamp
 from .dataset import make_dataset, rolling_folds, early_stop_split, experiment_splits
 from .simulator_input import (pooled_training_inputs, prediction_inputs, DEFINITION, DAYS, CONTROL_POLICY,
                               KEYS, PROVENANCE, EXTRAS, HISTORY_FEATURES, aware_utc)
-from .activity import ACTIVITY_FEATURES
+from .activity import ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES
 from .models import (make_model, input_columns, predict, fit_model, calibrated, probability_input,
                      fit_stack, predict_stack)
 from .sequence import SequenceModel
@@ -356,7 +356,8 @@ def _train(config):
         if config.get("history_features", False):
             groups["without_history"] = [name for name in x if name not in (*HISTORY_FEATURES, *WEEKLY_HISTORY_FEATURES)]
         if config.get("activity_features", False):
-            groups["without_activity"] = [name for name in x if name not in ACTIVITY_FEATURES]
+            groups["without_activity"] = [name for name in x
+                                          if name not in (*ACTIVITY_FEATURES, *WEEKLY_ACTIVITY_FEATURES)]
         ablations = []
         for group_name, candidates in groups.items():
             cols = selected_columns(x.iloc[outer_train][candidates])
@@ -415,9 +416,10 @@ def _train(config):
     if simulator:
         requirement_checks = {
             "at_least_30_defined_features": len(x.columns) >= 30,
-            "five_relative_changes": sum(c.endswith("_relative_change_30d") for c in x) >= 5,
-            "three_session_quality_features": all(c in x for c in (
-                "mean_session_duration_minutes_30d", "views_per_session_30d", "orders_per_session_30d")),
+            "five_relative_changes": sum(c.endswith(("_relative_change_30d", "_relative_change_4w")) for c in x) >= 5,
+            "three_session_quality_features": any(all(c in x for c in names) for names in (
+                ("mean_session_duration_minutes_30d", "views_per_session_30d", "orders_per_session_30d"),
+                ("mean_session_duration_weeks_4w", "views_per_session_4w", "orders_per_session_4w"))),
             "two_sequence_summaries": all(c in x for c in ("action_group_transitions", "last_action_group_run")),
             "three_tree_comparisons": all(c in results for c in TREES),
             "ml_test_auc_078": results[best_tree]["roc_auc"] >= .78,
