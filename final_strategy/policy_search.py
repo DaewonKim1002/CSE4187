@@ -68,6 +68,14 @@ class PolicyCandidate:
         return _fingerprint([config, rules])
 
 
+def _restore_policy_candidate(config):
+    """Rebuild the typed policy validated by both plan consumers and JSON loading."""
+    return PolicyCandidate(
+        config["policy_id"], config["version"], config["description"], config["source"],
+        SegmentationConfig(**config["segmentation"]), tuple(SegmentPolicy(**rule) for rule in config["policies"]),
+    )
+
+
 @dataclass(frozen=True)
 class PolicyRun:
     decisions: pd.DataFrame

@@ -14,9 +14,7 @@ import numpy as np
 import pandas as pd
 
 from . import budget
-from .policy_search import PolicyCandidate, PolicyRun, _fingerprint
-from .retention_strategy import SegmentPolicy
-from .segmentation import SegmentationConfig
+from .policy_search import PolicyRun, _fingerprint, _restore_policy_candidate
 from .validation import InputValidationError, JOIN_KEYS
 
 
@@ -269,11 +267,7 @@ def _plan(run, table, point, provenance):
     approved = _flag(summary.get("accepted_for_planning"), "accepted_for_planning")
     _require(valid or not approved, "invalid plan cannot be approved")
     try:
-        config = summary["configuration"]
-        candidate = PolicyCandidate(
-            config["policy_id"], config["version"], config["description"], config["source"],
-            SegmentationConfig(**config["segmentation"]), tuple(SegmentPolicy(**rule) for rule in config["policies"]),
-        )
+        candidate = _restore_policy_candidate(summary["configuration"])
     except (AttributeError, KeyError, TypeError) as exc:
         raise InputValidationError("policy_value: invalid policy configuration") from exc
     _sha(summary.get("configuration_fingerprint"), "configuration_fingerprint")
