@@ -32,7 +32,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"  # clv needs xgboost>=3.4.1, which requires Python>=3.12
           cache: pip
           cache-dependency-path: |
             simulator/pyproject.toml
