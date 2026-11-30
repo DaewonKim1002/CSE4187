@@ -32,6 +32,43 @@ difference = compare_simulator_policy_values(source, policy, another_projected_p
 
 scored 행의 후보 플래그 및 정수 행동은 투영 전에 검사한다. 공식 Feature, 통합 예측의 실제 모델 선언, 고객별 cutoff와 모델별 예측 기간을 검증한다.
 
+## Phase C
+
+공식 Weekly v2 게시본과 같은 cutoff의 `WeeklyStrategyInputs`를 `analyze_simulator_uplift()`에 전달한다. 이 함수는 원천 파일과 KIT39 및 예측 인계를 소비 시점에 다시 확인하고, 원본 `experiment_log.parquet` 경로와 Manifest의 체크섬에 연결된 `ExperimentEvidence`로 기존 `analyze_uplift()`를 실행한다. 분석에는 최초 배정 명부 전원의 scored 예측과 완전 관측된 28일 구매값이 필요하다. 혼합 명부는 거절된다. Phase D 평가에서는 별도의 기존 전체 ITT 투영으로 제외 고객을 보존한다.
+
+```python
+from final_strategy.policy_candidates import generate_candidates
+from final_strategy.policy_model import ResidualConfig
+from final_strategy.simulator_policy_value_inputs import (
+    analyze_simulator_uplift,
+    load_simulator_policy_value_inputs,
+    search_simulator_weekly_fixed_log,
+)
+
+development = load_simulator_policy_value_inputs(dev_dataset, dev_features)
+analysis = analyze_simulator_uplift(
+    development, dev_handoff, roles=roles, split=split_evidence,
+    cuts=(0.1,), min_arm=20, min_events=5,
+    model_config=ResidualConfig(),
+)
+candidates = generate_candidates(
+    analysis, version="phase-c-development-1", max_candidates=12,
+    max_splits_per_feature=3, max_rule_groups=2,
+)
+evaluation = load_simulator_policy_value_inputs(eval_dataset, eval_features)
+result = search_simulator_weekly_fixed_log(
+    evaluation, candidates, handoff=eval_handoff,
+    method="exhaustive", seed=7, max_evaluations=12,
+    planning_inputs=eval_planning_inputs,
+)
+```
+
+`roles`는 전체 고객마다 정확히 한 행의 `customer_id, role`을 제공하는 DataFrame이다. 호출자가 `SplitEvidence`에 namespace, 분할·상류 모집단 출처, 필요한 상류 고객 명부 및 OOF 근거를 선언한다. `train`으로 선택적 잔차 모델을 학습하고, `discovery`에서 임계값을 발견하며, `confirmation`에서 지지를 확인한다. `model_config=None`이면 구간 진단만 수행한다. 양수 구매 지지가 부족하면 생성기는 지지되지 않은 규칙을 제외하고 P0를 유지한다. 기존 P1~P4 탐색 규칙과 사람이 설계한 H 계열 프로필은 각각의 출처를 유지한다. `candidates.policies`를 `run_policy_search()`에 전달한 결과는 기존 `evaluate_policy_value()`·`compare_policy_values()`에서도 사용할 수 있다.
+
+`selection`·`final` 역할이 개발 로그에 함께 있으면 초기 계약 검증이 해당 Outcome을 읽는다. 미열람 평가가 필요한 경우 개발에 포함하지 않은 공식 게시본을 따로 보관하고 후보를 동결한 뒤 평가한다. 동일한 개발 로그의 평가와 분할 선언은 탐색 근거로 해석한다. 위 표본·사건 기준은 호출 예시다.
+
+8명 공식 게시본은 원천 연결과 0사건 보류를 검증하는 데 쓰였다. 양수 구매 및 후보 지지는 합성 fixture로 검증한다. 공식 CLV 추론을 사용한 경우에도 합성 Retention·Uplift 입력과 구분한다. 로컬 Weekly v2 Retention 추론, 공식 Weekly 호환 Uplift 인계, 독립 최종 평가 코호트는 추가 검증이 필요하다.
+
 ## Phase D
 
 `search_simulator_fixed_log(source, candidate_set, handoff=..., method=..., seed=..., max_evaluations=..., search_inputs=...)`는 전원 scored인 경우 기존 Phase A와 Phase D를 호출한다. `search_inputs`는 기존 `run_policy_search()` 인수이며 `inputs`는 해당 handoff의 통합 예측이다.

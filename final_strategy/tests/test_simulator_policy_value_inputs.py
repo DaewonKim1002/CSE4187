@@ -15,19 +15,22 @@ from simulate.v4.storage import materialize_features
 
 from final_strategy.coupon_cost_estimation import EstimationConfig
 from final_strategy.inputs import load_feature_store
-from final_strategy.policy_candidates import CandidateSet
+from final_strategy.policy_candidates import CandidateSet, generate_candidates
+from final_strategy.policy_model import ResidualConfig, SplitEvidence, analyze_uplift
 from final_strategy.policy_comparison import ScopedPolicyFixation
 from final_strategy.pipeline import CUSTOMER_COLUMNS
 from final_strategy.policy_search import _decision_fingerprint, run_policy_search
-from final_strategy.policy_value import PolicyFixation
+from final_strategy.policy_value import PolicyFixation, compare_policy_values, evaluate_policy_value
 from final_strategy.simulator_cost_inputs import (
     _is_balanced_auto, estimate_simulator_coupon_costs, load_simulator_cost_inputs,
 )
 from final_strategy.simulator_policy_value_inputs import (
-    WeeklyITTFixation, compare_simulator_policy_values, evaluate_simulator_policy_value, load_simulator_policy_value_inputs,
+    WeeklyITTFixation, analyze_simulator_uplift, compare_simulator_policy_values,
+    evaluate_simulator_policy_value, load_simulator_policy_value_inputs,
     _seal, project_weekly_itt_policy, search_simulator_fixed_log, search_simulator_weekly_fixed_log,
 )
 from final_strategy.tests.test_policy_execution import fixture_inputs
+from final_strategy.tests.test_policy_model import case as phase_c_case
 from final_strategy.tests.test_simulator_cost_inputs import T0, publish_facts as _publish_facts
 from final_strategy.weekly_planning import _finance, build_strategy_decisions
 from final_strategy.weekly_prediction_adapter import adapt_weekly_predictions
@@ -664,6 +667,145 @@ def test_weekly_delayed_solver_replay_holds_only_affected_candidate_or_pair(publ
         assert report["evaluated_count"] == report["comparison_calls"] == 2
         assert report["comparison_holds"] == {"P0": "unsupported_delayed_send"}
         assert list(report["comparisons_to_p0"]) == ["none"]
+
+
+def _phase_c_options(inputs):
+    log = pd.read_parquet(inputs.experiment_log).sort_values("customer_id")
+    training = log.groupby("treatment").customer_id.first().tolist()
+    remaining = log.loc[~log.customer_id.isin(training), "customer_id"].tolist()
+    roles = pd.DataFrame(
+        [(c, "train") for c in training] + [(remaining[0], "discovery"), (remaining[1], "confirmation")],
+        columns=["customer_id", "role"],
+    )
+    split = SplitEvidence("fixture", "fixed role fixture", 43, "synthetic upstream", ())
+    return dict(roles=roles, split=split, cuts=(.2,), min_arm=1, min_events=1)
+
+
+@pytest.mark.parametrize("use_model", [False, True], ids=["bins", "xgboost"])
+def test_phase_c_weekly_publication_uses_verified_log_and_handoff(publication, monkeypatch, use_model):
+    from final_strategy import simulator_policy_value_inputs as adapter
+
+    if use_model:
+        pytest.importorskip("xgboost")
+    inputs = _load(publication)
+    handoff, _ = _handoff(publication)
+    options = _phase_c_options(inputs)
+    options.update(extra_features=("purchase_count_4w",),
+                   model_config=ResidualConfig(n_estimators=2) if use_model else None)
+    original = adapter.analyze_uplift
+    calls = []
+
+    def analyze(integrated, log, **kwargs):
+        assert log == inputs.experiment_log and log.is_file()
+        assert kwargs["evidence"] == inputs.evidence
+        assert kwargs["allow_unverified_log"] is False
+        assert kwargs["roles"] is options["roles"] and kwargs["split"] is options["split"]
+        pd.testing.assert_frame_equal(integrated.data, handoff.integrated.data)
+        calls.append(log)
+        return original(integrated, log, **kwargs)
+
+    monkeypatch.setattr(adapter, "analyze_uplift", analyze)
+    result = analyze_simulator_uplift(inputs, handoff, **options)
+    assert calls == [inputs.experiment_log]
+    assert (~pd.read_parquet(inputs.experiment_log).factual_no_order).sum() == 1
+    assert result["features"][-1] == "purchase_count_4w"
+    assert result["provenance"]["log_checksum_status"] == "verified_against_supplied_manifest"
+    assert result["split"]["counts"] == dict(train=2, discovery=1, confirmation=1, selection=0, final=0)
+    assert (result["residual_model"] is not None) == use_model
+    candidates = generate_candidates(result, version="weekly", max_candidates=4,
+                                     max_splits_per_feature=2, max_rule_groups=2)
+    assert [p.policy_id for p in candidates.policies] == ["P0"]
+    assert candidates.report["omitted"]["insufficient_support"] >= 1
+
+
+@pytest.mark.parametrize(("problem", "error"), [
+    ("excluded", "all-scored"), ("customer", "roster"), ("snapshot", "snapshot"),
+    ("feature", "policy Feature versus audited raw"), ("future", "future inputs"),
+    ("version", "producer model declarations differ"), ("checksum", "checksum"),
+])
+def test_phase_c_rejects_invalid_source_or_handoff(publication, problem, error):
+    inputs = _load(publication)
+    handoff, _ = _handoff(publication, excluded=int(problem == "excluded"))
+    options = _phase_c_options(inputs)
+    if problem == "checksum":
+        with inputs.experiment_log.open("ab") as log:
+            log.write(b"tampered")
+    elif problem != "excluded":
+        contents = handoff.snapshot()
+        if problem in ("customer", "snapshot"):
+            contents.roster.loc[0, problem + "_id"] = "different"
+        elif problem == "feature":
+            contents.integrated.data.loc[0, "purchase_count_4w"] += 1
+        elif problem == "future":
+            contents.integrated.prediction_context["churn"]["input_cutoff_at"] += pd.Timedelta(days=1)
+        else:
+            metadata = contents.integrated.prediction_metadata
+            metadata["churn"] = replace(metadata["churn"], model_version="different-model")
+        handoff = replace(handoff, _contents=contents)
+    with pytest.raises(ValueError, match=error):
+        analyze_simulator_uplift(inputs, handoff, **options)
+
+
+@pytest.mark.parametrize(("problem", "error"), [
+    ("duplicate", "split roster"), ("invalid", "split roster"), ("overlap", "OOF"),
+])
+def test_phase_c_keeps_existing_split_checks(publication, problem, error):
+    inputs = _load(publication)
+    handoff, _ = _handoff(publication)
+    options = _phase_c_options(inputs)
+    roles = options["roles"]
+    if problem == "duplicate":
+        options["roles"] = pd.concat([roles, roles.iloc[:1]], ignore_index=True)
+    elif problem == "invalid":
+        roles.loc[0, "role"] = "unknown"
+    else:
+        options["split"] = replace(options["split"], upstream_customer_ids=(roles.customer_id.iloc[0],))
+    with pytest.raises(ValueError, match=error):
+        analyze_simulator_uplift(inputs, handoff, **options)
+
+
+def test_phase_c_supported_candidate_feeds_a_b_and_mixed_weekly_d(publication, phase_c_case):
+    development, log, config = phase_c_case
+    log = log.copy(deep=True)
+    # Give both treatment cells a positive event on each side of the cut.
+    added_buyers = log.customer_id.str.rsplit("-", n=1).str[-1].astype(int).mod(8).isin([1, 2])
+    log.loc[added_buyers, ["factual_no_order", "factual_no_session"]] = False
+    log.loc[added_buyers, "factual_outcome_net_revenue_minor"] = 1
+    analysis = analyze_uplift(development, log, **dict(config, min_events=1))
+    candidates = generate_candidates(analysis, version="supported-fixture", max_candidates=2,
+                                     max_splits_per_feature=2, max_rule_groups=2)
+    p0, candidate = candidates.policies
+    assert p0.policy_id == "P0" and candidate.policy_id.startswith("P1-")
+
+    inputs = _load(publication)
+    handoff, options = _handoff(publication)
+    first = handoff.roster.iloc[0]
+    runs = run_policy_search(
+        handoff.integrated, candidates.policies, dataset_id=first.dataset_id, as_of_at=first.as_of_at,
+        **{key: value for key, value in options.items() if key not in ("profile", "reporting")},
+    ).runs
+    assert all(run.summary["accepted_for_planning"] for run in runs.values())
+    p0_value, candidate_value = [
+        evaluate_policy_value(runs[p.policy_id], inputs.experiment_log, evidence=inputs.evidence)
+        for p in (p0, candidate)
+    ]
+    paired = compare_policy_values(runs[candidate.policy_id], runs["P0"], inputs.experiment_log,
+                                   evidence=inputs.evidence)
+    assert paired.metrics["purchase_rate_28d"]["difference"] == (
+        candidate_value.metrics["purchase_rate_28d"]["estimate"] -
+        p0_value.metrics["purchase_rate_28d"]["estimate"]
+    )
+
+    mixed, options = _handoff(publication, excluded=1)
+    result = _weekly_search(inputs, mixed, options, candidates=candidates)
+    assert result["order"] == ["P0", candidate.policy_id]
+    assert result["evaluated_count"] == result["comparison_calls"] == 2
+    for policy in candidates.policies:
+        summary = result["results"][policy.policy_id]["result"]["summary"]
+        assert summary["population_count"] == 4
+        assert summary["itt_projection"]["configuration_fingerprint"] == policy.configuration_fingerprint()
+        assert len(summary["itt_projection"]["model_exclusions"]) == 1
+    assert result["independent_observations"] == 0 and result["dispatch_authorized"] is False
 
 
 def test_small_real_auto_publication(tmp_path):

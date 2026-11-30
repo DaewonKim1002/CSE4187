@@ -1,9 +1,11 @@
-"""Connect audited Weekly Simulator publications to existing IPS consumers."""
+"""Connect audited Weekly Simulator publications to policy analysis and evaluation."""
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 from weakref import WeakKeyDictionary
+
+import pandas as pd
 
 from clv.bundle import file_sha256
 from simulate.v4.storage import FEATURE_KEYS
@@ -14,6 +16,7 @@ from .inputs import IntegratedInputs
 from .policy_bandit import _FixedLogPlanHeld, _search_fixed_log, search_fixed_log
 from .policy_comparison import ScopedPolicyFixation, _digest, evaluation_fingerprint
 from .policy_execution import _frozen_plan, _same
+from .policy_model import ResidualConfig, SplitEvidence, analyze_uplift
 from .policy_search import PolicyRun, _decision_fingerprint, _fingerprint, _json_value
 from .policy_value import (
     ASSIGNMENT_DESIGN, IDENTITY, INTERVENTION_SPEC, MONEY_KEYS, ExperimentEvidence,
@@ -350,6 +353,20 @@ def compare_simulator_policy_values(inputs, left, right, *, left_fixation=None, 
     for side in ("left", "right"):
         result.summary[side].update(exploratory=True, pre_outcome_freeze="unverified")
     return result
+
+
+def analyze_simulator_uplift(inputs: SimulatorPolicyValueInputs, handoff: WeeklyStrategyInputs, *,
+                             roles: pd.DataFrame, split: SplitEvidence, cuts=(), quantiles=(), churn_cuts=(),
+                             min_arm: int, min_events: int, extra_features=(),
+                             model_config: ResidualConfig | None = None) -> dict:
+    """Run Phase C on a verified publication with an all-scored decision roster."""
+    source, features = _verified(inputs)
+    handoff = _validated_handoff(handoff, features, all_scored=True)
+    return analyze_uplift(
+        handoff.integrated, source.experiment_log, evidence=source.evidence, roles=roles, split=split,
+        cuts=cuts, quantiles=quantiles, churn_cuts=churn_cuts, min_arm=min_arm, min_events=min_events,
+        extra_features=extra_features, model_config=model_config, allow_unverified_log=False,
+    )
 
 
 def search_simulator_fixed_log(inputs, candidate_set, *, handoff, method, seed, max_evaluations, search_inputs):
