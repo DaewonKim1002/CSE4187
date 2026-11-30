@@ -82,9 +82,49 @@ COUPON_HISTORY_FEATURES = KIT39[24:27]
 # 모델 입력. 쿠폰 이력이 있는 시나리오에서는 KIT39 전체를 쓴다.
 FEATURES = [name for name in KIT39 if name not in COUPON_HISTORY_FEATURES]
 
+LEGACY_SHOPPING_FEATURE_SET = "shopping-funnel-v1"
+SHOPPING_FEATURE_SET = "shopping-funnel-v2"
+SHOPPING_EXCLUDED_FEATURES = (
+    "purchase_count_4w",
+    "orders_per_session_4w",
+    "unique_purchase_products_4w",
+    "purchased_qty_4w",
+    "mean_net_order_value_delta_4w",
+)
+SHOPPING_FEATURES = (
+    "observed_session_count_13w",
+    "active_week_share_13w",
+    "purchase_session_share_13w",
+    "view_to_cart_same_session_share_13w",
+    "cart_to_purchase_same_session_share_13w",
+    "cart_without_purchase_session_share_4w",
+    "cart_removal_share_13w",
+    "repeated_product_view_share_13w",
+    "view_to_purchase_unit_price_ratio_13w",
+    "buy_now_order_share_13w",
+)
+
 
 def features_for_version(version):
     """Keep legacy fits separate from the public weekly KIT36 contract."""
     from simulate.v4.weekly_features import feature_names_for_version
     names = feature_names_for_version(version)
     return [name for i, name in enumerate(names) if i not in (24, 25, 26)]
+
+
+def features_for_contract(contract):
+    """Resolve the ordered predictors of a fitted Uplift model."""
+    from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION
+
+    version = contract["feature_version"]
+    names = features_for_version(version)
+    feature_set = contract.get("uplift_feature_set")
+    if feature_set is None:
+        return names
+    if version != WEEKLY_FEATURE_VERSION:
+        raise ValueError("Shopping funnel predictors require the current weekly feature contract")
+    if feature_set == SHOPPING_FEATURE_SET:
+        names = [name for name in names if name not in SHOPPING_EXCLUDED_FEATURES]
+    elif feature_set != LEGACY_SHOPPING_FEATURE_SET:
+        raise ValueError(f"Unknown Uplift feature set: {feature_set!r}")
+    return [*names, *SHOPPING_FEATURES]

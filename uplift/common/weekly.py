@@ -44,8 +44,8 @@ def read_table(path, metadata, name):
     return frame
 
 
-def load_features(path, *, ledger=None):
-    """Return all decision customers, provenance and KIT39; do not read future labels."""
+def load_features(path, *, ledger=None, feature_set=None):
+    """Return all decision customers and predictors without reading future labels."""
     meta = manifest(path)
     version = meta.get("feature_version")
     names = list(feature_names_for_version(version))
@@ -118,6 +118,15 @@ def load_features(path, *, ledger=None):
         "time_windows_days": meta["time_windows_days"]}
     if version == WEEKLY_FEATURE_VERSION and any(meta.get(key) != value for key, value in contract.items()):
         raise ValueError("Uplift requires the weekly v2 feature units contract")
+    if feature_set is not None:
+        from .shopping import shopping_history_features
+
+        contract = {**contract, "uplift_feature_set": feature_set}
+        S.features_for_contract(contract)
+        if ledger is None:
+            raise ValueError("Shopping funnel features require the verified source raw.sqlite (--ledger)")
+        predictors = shopping_history_features(ledger, features, source)
+        features = features.join(predictors)
     features.attrs = {"input_contract": contract,
         "feature_manifest": meta, "source_metadata": source,
         "raw_database_sha256_verified": ledger is not None,
@@ -137,8 +146,8 @@ def assignment_probability(assignments, source):
     return float(p.iloc[0])
 
 
-def load_dataset(path, *, for_training=True, ledger=None):
-    features = load_features(path, ledger=ledger)
+def load_dataset(path, *, for_training=True, ledger=None, feature_set=None):
+    features = load_features(path, ledger=ledger, feature_set=feature_set)
     attrs = dict(features.attrs)
     meta, source = attrs["feature_manifest"], attrs["source_metadata"]
     labels = read_table(path, meta, "labels.parquet")
