@@ -192,3 +192,49 @@ def test_paper_effects_use_existing_actor_persona_transport_and_fixed_type_sign(
             assert np.sign(at_receipt["purchase"]) == effect_sign(kind)
             assert np.sign(at_receipt["return"]) == effect_sign(kind)
             assert response_offsets(private, [35.]) == {"purchase": 0., "return": 0.}
+
+
+@pytest.mark.parametrize("field", ["component_logit_offsets", "persona_logit_offsets"])
+def test_paper_effect_loading_tolerates_platform_roundoff(response, tmp_path, field):
+    model, shopping, gmm = response
+    model = deepcopy(model)
+    effects = model["coupon_effects"]
+    rows = effects[field].values() if isinstance(effects[field], dict) else effects[field]
+    for row in rows:
+        for i, value in enumerate(row):
+            row[i] = float(np.nextafter(np.nextafter(value, np.inf), np.inf))
+    path = tmp_path / "roundoff.json"
+    path.write_text(json.dumps(model))
+    assert load_response(path, shopping, gmm) == model
+
+
+@pytest.mark.parametrize("change", ["component_value", "persona_value", "kernel", "missing", "extra",
+                                    "component_shape", "persona_shape", "role_keys", "nan", "numeric_string"])
+def test_paper_effect_loading_still_rejects_real_tampering(response, tmp_path, change):
+    model, shopping, gmm = response
+    model = deepcopy(model)
+    effects = model["coupon_effects"]
+    if change == "component_value":
+        effects["component_logit_offsets"][0][0] += 1e-6
+    elif change == "persona_value":
+        effects["persona_logit_offsets"]["P0"][0] += 1e-6
+    elif change == "kernel":
+        effects["kernel"] = "other kernel"
+    elif change == "missing":
+        effects.pop("paper_sha256")
+    elif change == "extra":
+        effects["unknown"] = 1
+    elif change == "component_shape":
+        effects["component_logit_offsets"][0].append(0.)
+    elif change == "persona_shape":
+        effects["persona_logit_offsets"]["P0"].append(0.)
+    elif change == "role_keys":
+        effects["persona_logit_offsets"]["unknown"] = effects["persona_logit_offsets"].pop("P0")
+    elif change == "nan":
+        effects["component_logit_offsets"][0][0] = float("nan")
+    else:
+        effects["component_logit_offsets"][0][0] = str(effects["component_logit_offsets"][0][0])
+    path = tmp_path / "changed_effects.json"
+    path.write_text(json.dumps(model))
+    with pytest.raises(ValueError, match="paper formula"):
+        load_response(path, shopping, gmm)

@@ -227,7 +227,7 @@ def load_response(path, shopping_model, gmm_model):
             raise ValueError("canonical P1 target evidence changed")
         effects = model.get("coupon_effects")
         expected_effects = _paper_effects(transport, {name: spec["target_probabilities"] for name, spec in model["personas"].items()}, evidence)
-        if (not isinstance(effects, dict) or effects != expected_effects):
+        if not _paper_effects_match(effects, expected_effects):
             raise ValueError("canonical coupon offsets must retain the paper formula and bound persona magnitudes")
     for key, shape in (("weights", (5, 4)), ("intercept", (4,)), ("latent_mean", (5,)), ("latent_scale", (5,))):
         values = np.asarray(model.get(key), float)
@@ -242,6 +242,28 @@ def load_response(path, shopping_model, gmm_model):
                     or not np.isclose(probability.sum(), 1., rtol=0, atol=1e-10)):
                 raise ValueError(f"invalid canonical persona distribution: {persona}")
     return model
+
+
+def _paper_effects_match(actual, expected):
+    """SciPy logit/BLAS may differ by a few ULP; semantic/source fields stay exact."""
+    numeric = {"component_logit_offsets", "persona_logit_offsets"}
+    if (not isinstance(actual, dict) or actual.keys() != expected.keys()
+            or any(actual[key] != expected[key] for key in expected.keys() - numeric)):
+        return False
+
+    def close(values, reference):
+        try:
+            array, target = np.asarray(values), np.asarray(reference)
+            return (array.dtype.kind in "iuf" and array.shape == target.shape
+                    and np.isfinite(array).all() and np.allclose(array, target, rtol=0, atol=1e-12))
+        except (TypeError, ValueError):
+            return False
+
+    roles = expected["persona_logit_offsets"]
+    observed = actual["persona_logit_offsets"]
+    return (close(actual["component_logit_offsets"], expected["component_logit_offsets"])
+            and isinstance(observed, dict) and observed.keys() == roles.keys()
+            and all(close(observed[role], roles[role]) for role in roles))
 
 
 def fit_response(shopping_model, gmm_model, *, seed=42, draws_per_component=512, persona_transport=None, p1_target=None):
