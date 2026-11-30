@@ -31,7 +31,7 @@ from .config import CLVConfig
 from .dataset import SPLITS, build_dataset, complete_grid, find_eligible_cutoffs, labeled_rows, select_cutoff, split_customers
 from .evaluation import (
     decile_table, evaluate_by_history, evaluate_gross_4w, evaluate_predictions, gross_by_assignment, regression_metrics,
-    top_n_table,
+    select_final_model, top_n_table,
 )
 from .features import WEEK, fully_observed, select_predictors, to_cutoff
 from .gross4w import (
@@ -554,12 +554,14 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
     # 같은 분할 안에서 13주 이력 완전/미완전 고객을 따로 평가한다(미완전 고객은 학습 대상이 아닐 수 있다).
     evaluation["by_history"] = {name: evaluate_by_history(scored.loc[scored["split"].eq(name)], trained,
                                                           config.top_fraction) for name in ("validation", "test")}
-    # 최종 모델: Validation 지표(기본 RMSE)가 가장 낮은 모델, 동률이면 MODEL_NAMES 순서. Test는 보고에만 쓴다.
+    # 최종 모델: Validation 지표(기본 RMSE)가 가장 낮은 모델과 bootstrap으로 구분되지 않는 모델 중 Validation
+    # Spearman이 가장 높은 모델(``select_final_model``). Test는 보고에만 쓴다.
     if config.final_model == "auto":
-        metric = config.selection_metric
-        final = min(trained, key=lambda name: (evaluation["validation"]["models"][name][metric], MODEL_NAMES.index(name)))
+        final, final_selection = select_final_model(scored.loc[scored["split"].eq("validation") & primary], trained,
+                                                    config.selection_metric, config.final_tie_bootstrap, config.seed)
     elif config.final_model in trained:
         final = config.final_model
+        final_selection = {"rule": "configured", "chosen": final}
     else:
         raise ValueError(f"final_model {config.final_model} was not trained: {status.get(config.final_model)}")
 
@@ -605,7 +607,7 @@ def train(weekly, orders=None, output_dir: str | Path = "results/clv", config: C
         "training_population": (f"{config.population_policy} customers" + (
             " with a complete 13-week history" if config.require_complete_history else "")),
         "model_status": status, "model_details": details, "trained_models": trained, "final_model": final,
-        "selection": f"lowest validation {config.selection_metric}" if config.final_model == "auto" else "configured",
+        "selection": final_selection["rule"], "final_selection": final_selection,
         "test_metrics": {name: {key: evaluation["test"]["models"][name][key] for key in ("mae", "rmse")}
                          | {"top20_overlap_rate": evaluation["test"]["models"][name]["top"]["overlap_rate"]}
                          for name in trained},

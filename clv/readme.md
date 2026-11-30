@@ -162,7 +162,12 @@ clv = predict_clv("artifacts/features", ledger="artifacts/small/raw.sqlite", mod
   * 2파트: 구매한 학습 고객만으로 결제액을 회귀한다(`squarederror`/`gamma`, 구매한 Validation 고객의 RMSE로 선택).
   * 예측 변수는 XGBoost와 같다(`registry.json → predictors`). 학습 구매 고객이 20명 미만이면 `failed`로 기록한다.
   * 예측 CSV에 `purchase_probability_52w`, `expected_amount_if_purchase` 보조 열을 붙이고, 1파트의 AUC·로그 손실·Brier 점수를 `evaluation.json → two_part_classifier`에 남긴다.
-* 최종 모델(`final_model="auto"`)은 4개 모델 중 Validation RMSE가 가장 낮은 모델이다. Test는 보고에만 쓴다.
+* 최종 모델(`final_model="auto"`)은 Validation 고객만으로 고른다. Test는 보고에만 쓴다.
+  1. Validation RMSE가 가장 낮은 모델(best)을 찾는다.
+  2. 각 모델과 best의 RMSE 차이를 Validation 고객 단위 paired bootstrap(2,000회, `final_tie_bootstrap`)으로 다시 계산해, 95% 구간이 0을 포함하면 best와 구분되지 않는 것으로 본다.
+  3. 구분되지 않는 모델 중 Validation Spearman이 가장 높은 모델을 고른다. 최종 전략은 CLV를 `uplift × CLV` 순위와 상위 20% 구분에만 쓰므로(예산 안에서 그 합을 최대화하므로 전체 배율은 결과를 바꾸지 않는다), 오차로 구분되지 않으면 순위를 더 잘 맞히는 모델이 낫다.
+
+  선택 표(모델별 Validation RMSE, best와의 차이와 95% 구간, Spearman, 예측 평균/실제 평균)는 `registry.json`의 `final_selection`에 있다. `final_tie_bootstrap: 0`이면 이전 규칙(Validation RMSE 최저)이다. 현재 전달 번들(`...-37cc4f0`)은 이전 규칙으로 고른 XGBoost이고, 같은 Validation 고객에 이 규칙을 적용하면 두 파트 XGBoost다(api.md 8장).
 * **4주 조건부 총구매액 후보 넷**: 학습 대상(Control) 중 4주 안에 구매한 고객의 `actual_gross_4w_if_purchase`를 예측한다. 52주 모델과 독립적으로 학습·저장·평가하며 52주 최종 모델 선택에 들어가지 않는다. 52주 정답을 나누거나 두 파트 모델의 금액 파트를 재사용하지 않는다.
   * 후보: `mean_gross_4w`(Train 구매 고객 평균), `gamma_gamma_gross_4w`(Gamma-Gamma 기대 거래 금액 × Train 배율, 원장 필요), `xgboost_gross_4w`(XGBoost 제곱오차), `xgboost_gamma_gross_4w`(XGBoost gamma, 금액 0인 구매 고객이 있으면 `skipped`). 모두 번들에 저장하고 추론에서 `gross_4w_model`로 고를 수 있다.
   * 기본 모델: Train + Validation 구매 고객의 반복 5겹 교차검증 제곱오차에 1-표준오차 규칙을 적용해, 최선과 잡음 수준 차이인 후보 중 가장 단순한 것을 고른다([model_spec.md](model_spec.md) 3장). Test는 후보별 보고(Bootstrap 95% 구간 포함)에만 쓴다.

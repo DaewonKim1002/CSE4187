@@ -343,7 +343,7 @@ artifacts/population-104w-n20000-seed42-none-37cc4f0/
 | 항목 | 내용 |
 | --- | --- |
 | `model_versions` | 모델별 버전. `clv-<CLV 버전>+<모델>.<registry·splits·모델 파일 체크섬 요약>`이므로 파일이 하나라도 바뀌면 달라진다 |
-| `final_model` | Validation RMSE가 가장 낮은 모델 |
+| `final_model` | 52주 기본 모델. 선택 규칙은 [readme 모델 절](readme.md#모델-wbs-4445), 선택 표는 `registry.json`의 `final_selection`(규칙 변경 뒤 학습한 번들) |
 | `target`, `policy_condition` | 1장 계약. `policy_condition`은 학습 모집단 정책이다 |
 | `gross_4w` | 4주 기본 모델 이름·상태(`trained`, `failed: ...`)·버전·대상·Test 지표(형식 2부터), 후보별 버전·상태와 선택 규칙(형식 3) |
 | `code` | 학습 당시 CLV 버전, git 커밋, `clv/` 미커밋 변경 여부 |
@@ -450,9 +450,15 @@ Gamma-Gamma 11,184, XGBoost 11,106(최선), XGBoost gamma 11,227). Gamma-Gamma�
 
 해석:
 
-- 52주 최종 모델(Validation RMSE 기준)은 XGBoost다. 학습에 쓰지 않은 seed 43에서 두 파트 XGBoost가 RMSE·Spearman이
-  조금 낫고 MAE는 XGBoost가 낫다. 차이가 작아 평가 데이터를 보고 기본을 바꾸지 않았다(`model="xgboost_two_part"`로 고를 수 있다).
-- R²는 0.05 수준이다. 13주 이력으로 52주 금액을 맞추는 정확도는 낮으므로 점수는 순위·규모 신호로 해석한다.
+- 52주 최종 모델은 이전 규칙(Validation RMSE 최저)으로 고른 XGBoost다. Validation RMSE는 XGBoost 6,742, 두 파트
+  6,748로 고객 단위 bootstrap 95% 구간(두 파트 − XGBoost −18 ~ +32)에서 구분되지 않고, Validation 순위는 두 파트가
+  높다(Spearman 0.245 vs 0.231). 다음 학습부터는 이런 경우 순위가 높은 모델을 고른다([readme 모델 절](readme.md#모델-wbs-4445)).
+  이 번들은 평가 데이터를 본 뒤 바꾸지 않았으며, 두 파트가 필요하면 `model="xgboost_two_part"`로 고른다.
+- XGBoost는 평균을 낮게 예측한다(예측 평균/실제 평균: Train 0.88, Validation 0.92, Test 0.83, seed 43 0.84). 두 파트는
+  0.99, 1.01, 0.93, 0.94다. 최종 전략은 예산 안에서 `uplift × CLV` 합을 최대화하고 상위 20%를 순위로 정하므로 전체 배율은
+  결과를 바꾸지 않지만, CLV를 금액 그대로 읽으면 실제보다 16% 정도 적다.
+- R²는 0.05 수준이다. t0 이전 이력(13주 활동, 52주 주문)으로 52주 금액을 맞추는 정확도는 낮으므로 점수는 순위·규모
+  신호로 해석한다.
 - MAE는 BG/NBD가 가장 낮지만 평균 예측이 실제보다 22% 적다. 실제값 대부분이 0원이라 MAE는 작게 예측할수록 유리하다.
 - Baseline(직전 13주 결제를 52주로 늘린 값)은 평균을 4.5배 과대 예측한다. 이 시뮬레이터에서는 기준 시각 직전이 고객 활동이
   가장 많은 구간이다.

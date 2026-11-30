@@ -288,7 +288,9 @@ class CLVModel:
     def info(self) -> dict:
         """사람이 읽는 요약: 모델·버전·예측 대상·학습 데이터·입력 요구·Test 지표."""
         return {"model_name": self.name, "model_version": self.model_version, "bundle": str(self.model_dir),
-                "final_model": self.registry["final_model"], "target": TARGET, "code": self.card["code"],
+                "final_model": self.registry["final_model"],
+                "final_selection": self.registry.get("final_selection", self.registry.get("selection")),
+                "target": TARGET, "code": self.card["code"],
                 "training_data": self.card["training_data"], "policy_condition": self.card["policy_condition"],
                 "needs_ledger": self.needs_ledger, "predictors": self.card["predictors"],
                 "test_metrics": self.registry["test_metrics"].get(self.name),

@@ -42,6 +42,18 @@ def _number(value, digits=0) -> str:
     return "–" if value is None else f"{value:,.{digits}f}"
 
 
+def _final_rule(registry: dict) -> str:
+    """README에 쓰는 52주 최종 모델 선택 규칙 한 줄."""
+    selection = registry.get("final_selection") or {}
+    metric = (selection.get("metric") or registry["config"].get("selection_metric", "rmse")).upper()
+    if selection.get("rule") == "configured":
+        return "설정으로 지정"
+    if selection.get("table") and selection.get("draws"):
+        return (f"Validation {metric}가 가장 낮은 모델과 고객 단위 bootstrap {selection['draws']:,}회로 구분되지 않는 "
+                f"모델 중 Validation Spearman 최고, `registry.json`의 `final_selection`")
+    return f"Validation {metric} 최저"
+
+
 def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout: dict | None, base: dict | None,
             compare: dict | None) -> str:
     code, data, gross = card["code"], card["training_data"], registry.get("gross_4w") or {}
@@ -76,7 +88,7 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
         f"- 예측 변수 {len(registry['predictors'])}개(`feature_set: {registry['config'].get('feature_set', 'base')}`), "
         f"빠진 묶음: {', '.join(skipped) if skipped else '없음'}",
         f"- 고객 분할 Train {split['train']:,}명, Validation {split['validation']:,}명, Test {split['test']:,}명",
-        f"- 52주 최종 모델 `{registry['final_model']}`(Validation RMSE 기준)",
+        f"- 52주 최종 모델 `{registry['final_model']}`({_final_rule(registry)})",
         "- 환경 " + ", ".join(f"{key} {value}" for key, value in card["environment"].items()),
     ]
     if holdout:

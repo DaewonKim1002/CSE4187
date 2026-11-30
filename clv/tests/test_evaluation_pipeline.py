@@ -8,7 +8,8 @@ import pytest
 from clv.api import load_clv_predictions, predict_clv, run_clv
 from clv.cli import main
 from clv.config import CLVConfig
-from clv.evaluation import evaluate_predictions, regression_metrics, top_count, top_flags, top_overlap
+from clv.evaluation import (evaluate_predictions, regression_metrics, select_final_model, top_count, top_flags,
+                            top_overlap)
 from clv.pipeline import evaluate, predict, train, write_predictions
 from clv.schema import OUTPUT_COLUMNS
 
@@ -24,6 +25,47 @@ def test_mae_rmse_on_known_values():
     assert metrics["bias"] == pytest.approx(-1 / 3)
     with pytest.raises(ValueError):  # NaN이 섞인 입력은 거부한다
         regression_metrics([1.0, np.nan], [1.0, 2.0])
+
+
+def _selection_frame(**predictions):
+    """정답 0원 900명, 100원 99명, 10,000원 1명. 예측 열은 ``pred_<이름>``."""
+    actual = np.r_[np.zeros(900), np.full(99, 100.0), 10_000.0]
+    return pd.DataFrame({"customer_id": [f"U{i:04d}" for i in range(len(actual))], "actual_clv_12m": actual,
+                         **{f"pred_{name}": values for name, values in predictions.items()}})
+
+
+def test_final_model_rule_breaks_validation_error_ties_by_rank():
+    """Validation RMSE가 bootstrap으로 구분되지 않으면 Spearman이 높은 모델, 확실히 낮으면 그 모델을 고른다."""
+    # flat: 순위 신호가 거의 없지만 고액 1명을 조금 더 가깝게 맞혀 RMSE가 근소하게 낮다.
+    flat = np.r_[np.full(999, 10.0), 200.0]
+    # ranked: 구매 고객을 모두 위로 올리지만 고액 1명을 놓친다. RMSE 차이는 그 1명이 표본에 들었는지에 달려 있다.
+    ranked = np.r_[np.zeros(900), np.full(100, 100.0)]
+    frame = _selection_frame(flat=flat, ranked=ranked)
+    chosen, record = select_final_model(frame, ["flat", "ranked"], "rmse", draws=500, seed=0)
+    rows = {row["model"]: row for row in record["table"]}
+    assert record["best"] == "flat" and rows["ranked"]["minus_best"] > 0
+    assert rows["ranked"]["tied_with_best"] and rows["ranked"]["difference_ci95"][0] <= 0
+    assert rows["ranked"]["spearman"] > rows["flat"]["spearman"]
+    assert chosen == "ranked" and rows["ranked"]["selected"] and not rows["flat"]["selected"]
+    assert "Spearman" in record["rule"] and record["customers"] == 1000 and record["draws"] == 500
+
+    # close: 구매 고객 금액을 이웃끼리 바꿔 순위는 조금 틀리지만 오차가 작다. scaled: 순위는 완벽하지만 금액이 3배다.
+    # RMSE가 확실히 낮은 모델은 순위가 더 나빠도 그대로 고른다(한 고객에 달린 차이가 아님).
+    buyers = np.linspace(10.0, 1_000.0, 500)
+    actual = np.r_[np.zeros(500), buyers]
+    close = np.r_[np.zeros(500), buyers.reshape(-1, 2)[:, ::-1].ravel()]
+    spread = pd.DataFrame({"customer_id": [f"U{i:04d}" for i in range(1000)], "actual_clv_12m": actual,
+                           "pred_scaled": 3 * actual, "pred_close": close})
+    chosen, record = select_final_model(spread, ["scaled", "close"], "rmse", draws=500, seed=0)
+    rows = {row["model"]: row for row in record["table"]}
+    assert chosen == "close" and not rows["scaled"]["tied_with_best"]
+    assert rows["scaled"]["spearman"] > rows["close"]["spearman"]
+
+    # draws=0은 이전 규칙(Validation RMSE 최저)이다.
+    chosen, record = select_final_model(frame, ["flat", "ranked"], "rmse", draws=0)
+    assert chosen == "flat" and record["rule"] == "lowest validation rmse"
+    with pytest.raises(ValueError):
+        select_final_model(frame, [], "rmse")
 
 
 def test_top_20_percent_count_ties_and_overlap():
@@ -65,6 +107,10 @@ def test_training_registry_and_reports(trained):
     assert registry["model_status"] == {"baseline": "trained", "bgnbd_gg": "trained", "xgboost": "trained",
                                         "xgboost_two_part": "trained"}
     assert registry["final_model"] in registry["trained_models"]
+    selection = registry["final_selection"]
+    assert selection["chosen"] == registry["final_model"] and registry["selection"] == selection["rule"]
+    assert [row["model"] for row in selection["table"]] == registry["trained_models"]
+    assert selection["customers"] == registry["split_counts"]["validation"] and selection["draws"] == 2000
     assert registry["provenance"]["currency"] == "SOURCE_UNSPECIFIED"
     assert sum(registry["split_counts"].values()) == registry["dataset"]["labelled_customers"]
     for name in ("registry.json", "splits.csv", "models/baseline.json", "models/bgnbd_gg.json",

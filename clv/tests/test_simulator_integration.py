@@ -17,9 +17,9 @@ from clv.schema import EXTENDED_FEATURES, PREDICTOR_FEATURES
 
 from .simulator_fixture import generate, import_simulator
 
-# 배선 확인용 최소 XGBoost 설정
+# 배선 확인용 최소 XGBoost 설정. 추론 계약을 XGBoost 번들로 검사한다(작은 데이터에서는 선택 규칙이 다른 모델을 고를 수 있다).
 FAST = {"xgb_grid": {"objective": ["reg:squarederror"], "max_depth": [2], "learning_rate": [0.1]},
-        "xgb_fixed": {"n_estimators": 100, "early_stopping_rounds": 10, "n_jobs": 1}}
+        "xgb_fixed": {"n_estimators": 100, "early_stopping_rounds": 10, "n_jobs": 1}, "final_model": "xgboost"}
 
 
 @pytest.fixture(scope="module")

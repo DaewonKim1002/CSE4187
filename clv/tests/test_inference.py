@@ -22,7 +22,9 @@ FAST = {"xgb_grid": {"objective": ["reg:squarederror"], "max_depth": [3], "learn
         "xgb_fixed": {"n_estimators": 100, "early_stopping_rounds": 10, "n_jobs": 1},
         "two_part_classifier_grid": {"max_depth": [3], "learning_rate": [0.1]},
         "two_part_regressor_grid": {"objective": ["reg:squarederror"], "max_depth": [3], "learning_rate": [0.1]},
-        "gross_4w_cv_folds": 3, "gross_4w_cv_repeats": 1, "gross_4w_bootstrap": 200}
+        "gross_4w_cv_folds": 3, "gross_4w_cv_repeats": 1, "gross_4w_bootstrap": 200,
+        # 추론 계약을 XGBoost 번들로 검사한다. 작은 합성 데이터에서는 선택 규칙이 다른 모델을 고를 수 있다.
+        "final_model": "xgboost"}
 # 합성 Fixture의 실험 시점(서울 2024-10-07 월요일 00:00)
 AS_OF = pd.Timestamp("2024-10-06T15:00:00Z")
 

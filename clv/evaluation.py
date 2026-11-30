@@ -154,6 +154,63 @@ def evaluate_predictions(frame: pd.DataFrame, models, fraction: float = 0.2) -> 
     return report
 
 
+FINAL_SELECTION_RULE = ("lowest validation {metric}; models whose paired customer-bootstrap 95% interval of the "
+                        "{metric} difference to it includes zero are tied, and the tied model with the highest "
+                        "validation Spearman is chosen")
+
+
+def select_final_model(frame: pd.DataFrame, models, metric: str = "rmse", draws: int = 2000,
+                       seed: int = 42) -> tuple[str, dict]:
+    """52주 최종 모델을 Validation 고객(``frame``)만으로 고른다.
+
+    지표(``metric``)가 가장 낮은 모델(best)과 각 모델의 지표 차이를 같은 고객 bootstrap으로 다시 계산해, 95% 구간이
+    0을 포함하면 best와 구분되지 않는 동률로 본다. 동률 모델 중 Spearman이 가장 높은 모델을 고른다(같으면
+    ``models`` 순서). 최종 전략은 CLV를 ``uplift × CLV`` 순위와 상위 비율 구분에 쓰므로, 오차로 구분되지 않으면 순위를
+    더 잘 맞히는 모델이 낫다. ``draws=0``이면 동률 판정 없이 지표가 가장 낮은 모델이다(이전 규칙).
+
+    Returns:
+        (고른 모델, 선택 기록: rule, metric, draws, seed, customers, table, chosen).
+    """
+    models = list(models)
+    if not models:
+        raise ValueError("no trained 52-week model to select from")
+    actual = frame[LABEL_COLUMN].to_numpy(dtype=float)
+    metrics = {name: regression_metrics(actual, frame[f"pred_{name}"].to_numpy(dtype=float)) for name in models}
+    best = min(models, key=lambda name: (metrics[name][metric], models.index(name)))
+    record = {"metric": metric, "draws": int(draws), "seed": int(seed), "customers": int(len(actual))}
+    if draws <= 0 or len(actual) < 2:
+        record.update(rule=f"lowest validation {metric}", chosen=best,
+                      table=[{"model": name, f"validation_{metric}": metrics[name][metric],
+                              "spearman": metrics[name]["spearman"], "selected": name == best} for name in models])
+        return best, record
+    # 모든 모델이 같은 고객 재표본을 쓴다(고객 단위 paired bootstrap). 메모리를 아끼려고 나눠 계산한다.
+    errors = {name: frame[f"pred_{name}"].to_numpy(dtype=float) - actual for name in models}
+    loss = ((lambda error: np.sqrt(np.mean(error ** 2, axis=1))) if metric == "rmse"
+            else (lambda error: np.mean(np.abs(error), axis=1)))
+    rng, differences = np.random.default_rng(seed), {name: [] for name in models}
+    for start in range(0, draws, 100):
+        index = rng.integers(0, len(actual), size=(min(100, draws - start), len(actual)))
+        reference = loss(errors[best][index])
+        for name in models:
+            differences[name].append(loss(errors[name][index]) - reference)
+    table = []
+    for name in models:
+        low, high = np.percentile(np.concatenate(differences[name]), [2.5, 97.5])
+        table.append({"model": name, f"validation_{metric}": metrics[name][metric],
+                      "minus_best": metrics[name][metric] - metrics[best][metric],
+                      "difference_ci95": [float(low), float(high)], "tied_with_best": bool(name == best or low <= 0),
+                      "spearman": metrics[name]["spearman"],
+                      "mean_predicted_over_actual": (metrics[name]["mean_predicted"] / metrics[name]["mean_actual"]
+                                                     if metrics[name]["mean_actual"] > 0 else None)})
+    tied = [row for row in table if row["tied_with_best"]]
+    rank = lambda row: row["spearman"] if row["spearman"] is not None else -math.inf
+    chosen = max(tied, key=lambda row: (rank(row), -models.index(row["model"])))["model"]
+    for row in table:
+        row["selected"] = row["model"] == chosen
+    record.update(rule=FINAL_SELECTION_RULE.format(metric=metric), best=best, chosen=chosen, table=table)
+    return chosen, record
+
+
 HISTORY_SEGMENTS = {"complete": True, "incomplete": False}
 
 

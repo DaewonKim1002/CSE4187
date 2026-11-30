@@ -28,7 +28,7 @@ CLV 예측 기간은 팀 합의로 **52주(364일)**로 통일했다. 공식 요
 | 금액 기준 | 할인 후 실결제액 | 할인 전 총구매액 |
 | 의미 | 쿠폰을 보내지 않았을 때의 장기 고객가치 | 쿠폰을 보내지 않았을 때, 구매한다면 기대되는 단기 구매 규모 |
 | 대상 정의 ID | `clv_paid_amount_52w_v1` | `gross_amount_4w_if_purchase_v1` |
-| 모델 | Baseline, BG/NBD + Gamma-Gamma, XGBoost, 두 파트 XGBoost 중 Validation RMSE 최소 | 후보 넷을 모두 저장하고 교차검증 1-표준오차 규칙으로 기본 모델을 고른다(아래) |
+| 모델 | Baseline, BG/NBD + Gamma-Gamma, XGBoost, 두 파트 XGBoost 중 Validation RMSE 최저 모델과 bootstrap으로 구분되지 않는 모델 가운데 Validation Spearman 최고([readme](readme.md#모델-wbs-4445)) | 후보 넷을 모두 저장하고 교차검증 1-표준오차 규칙으로 기본 모델을 고른다(아래) |
 
 두 모델은 같은 `customer_id`와 같은 `t0`를 쓴다. 추론은 같은 13주 예측 변수 행 하나에서 두 값을 함께 계산한다.
 
