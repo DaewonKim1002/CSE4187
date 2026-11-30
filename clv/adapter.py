@@ -367,8 +367,11 @@ def adapt_orders(frame: pd.DataFrame, *, currency: str | None = None, amount_uni
     if {"units", "item_value", "products"} <= set(frame):
         result["units"] = pd.to_numeric(frame["units"], errors="raise").astype(float)
         result["item_value"] = pd.to_numeric(frame["item_value"], errors="raise").astype(float)
-        result["products"] = frame["products"].map(lambda value: tuple(value) if isinstance(value, (list, tuple, np.ndarray))
-                                                   else ())
+        if not frame["products"].map(lambda value: isinstance(value, (list, tuple, np.ndarray))).all():
+            # CSV는 주문별 상품 목록을 담지 못한다. 빈 목록으로 두면 상품 종류 수가 조용히 0이 된다.
+            raise ValueError("orders.products must hold a list of product IDs per order; read order_items from "
+                             "raw.sqlite or parquet (a CSV ledger cannot carry it)")
+        result["products"] = frame["products"].map(tuple)
     currency = _provenance(frame, "currency", currency)
     amount_unit = _provenance(frame, "amount_unit", amount_unit)
     dataset_id = _provenance(frame, "dataset_id", dataset_id)

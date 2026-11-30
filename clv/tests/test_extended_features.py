@@ -97,9 +97,18 @@ def test_cart_state_comes_from_the_feature_store_snapshot_at_t0_only(tmp_path):
     features = build_features(panel, T0)
     assert features.loc["a", "cart_qty_current"] == 4 and features.loc["a", "cart_gross_value_current"] == 900
     assert features.loc["b", "cart_sku_current"] == 0
-    # 다른 기준시점에는 그 시각의 장바구니 상태를 모르므로 묶음을 만들지 않는다.
-    later = build_features(panel, T0 + pd.Timedelta(weeks=1))
-    assert not set(CART_STATE_FEATURES) & set(later)
+    # 다른 기준시점에는 그 시각의 장바구니 상태를 모르므로 묶음을 만들지 않는다. 이전 시점에 t0 스냅숏이 새면 누수다.
+    for other in (T0 + pd.Timedelta(weeks=1), T0 - pd.Timedelta(weeks=1)):
+        assert not set(CART_STATE_FEATURES) & set(build_features(panel, other))
+
+
+def test_ledger_without_product_lists_is_rejected():
+    """CSV처럼 주문별 상품 목록을 담지 못한 원장은 상품 종류 수를 0으로 두지 않고 거절한다."""
+    frame = pd.DataFrame({"order_id": ["o1"], "customer_id": ["a"], "order_at": [T0 - pd.Timedelta(days=1)],
+                          "gross_amount": [300], "discount_amount": [0], "paid_amount": [300], "units": [3],
+                          "item_value": [300], "products": ["('p1', 'p2')"]})
+    with pytest.raises(ValueError, match="list of product IDs"):
+        adapt_orders(frame, currency="SOURCE_UNSPECIFIED", amount_unit="0.01")
 
 
 def test_cart_state_from_another_raw_database_is_rejected(tmp_path):

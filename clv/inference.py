@@ -27,8 +27,8 @@ from .gross4w import GROSS_CANDIDATES, score_gross
 from .io import read_json, write_json
 from .pipeline import _check_units, _models_for, _score as score_model, default_reference_week, prepare_inputs
 from .schema import (
-    BASKET_FEATURES, GROSS_PREDICTION_COLUMN, GROSS_WEEKS, HIGH_VALUE_COLUMN, LABEL_WEEKS, LONG_HISTORY_FEATURES,
-    PREDICTION_COLUMN, SEOUL,
+    BASKET_FEATURES, CART_STATE_FEATURES, GROSS_PREDICTION_COLUMN, GROSS_WEEKS, HIGH_VALUE_COLUMN, LABEL_WEEKS,
+    LONG_HISTORY_FEATURES, PREDICTION_COLUMN, SEOUL,
 )
 
 # Feature Store에서 가져오는 고객·기준 시각 키와 출처 열(전략 batch에 그대로 복사한다)
@@ -334,6 +334,12 @@ class CLVModel:
             features = features.loc[customers]
         if features.empty:
             raise ValueError(f"no customer has observed history before {t0.isoformat()}")
+        # 장바구니 상태는 Feature Store에 없는 고객이면 결측이다. 학습에는 없던 값이라 그대로 예측하지 않는다.
+        cart = [name for name in CART_STATE_FEATURES if name in used]
+        missing_cart = features.index[features[cart].isna().any(axis=1)] if cart else features.index[:0]
+        if len(missing_cart):
+            raise ValueError(f"{len(missing_cart)} customers have no cart snapshot at {t0.isoformat()} in "
+                             f"feature_store.parquet (e.g. {list(missing_cart[:5])}); this bundle needs {cart}")
         features = features.reset_index()
         scored = features[["customer_id", "feature_window_complete", "history_weeks_13w"]].rename(
             columns={"feature_window_complete": "history_complete"})

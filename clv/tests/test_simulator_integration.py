@@ -112,37 +112,69 @@ def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_pa
         shutil.copy(features / name, bare / name)
     with pytest.raises(ValueError, match="cart_qty_current"):
         predict(bare, dataset, tmp_path / "clv")
+    with pytest.raises(ValueError, match="need the order ledger"):
+        predict(features, None, tmp_path / "clv")
+    # Feature Store에 없는 고객은 장바구니 상태가 결측이다. 학습에 없던 값이라 그 고객을 예측하지 않는다.
+    partial = tmp_path / "features-partial-store"
+    partial.mkdir()
+    for name in ("weekly_panel.parquet", "manifest.json"):
+        shutil.copy(features / name, partial / name)
+    pd.read_parquet(features / "feature_store.parquet").iloc[1:].to_parquet(partial / "feature_store.parquet")
+    with pytest.raises(ValueError, match="1 customers have no cart snapshot"):
+        predict(partial, dataset, tmp_path / "clv", verify_checksum=False)
     base = train(features, dataset, tmp_path / "clv-base", CLVConfig.from_dict({**FAST, "feature_set": "base"}))
     assert base["predictors"] == list(PREDICTOR_FEATURES) and base["skipped_feature_groups"] == []
     assert len(predict(bare, dataset, tmp_path / "clv-base")) > 0
 
 
 def test_packaged_bundle_holds_only_checksummed_files_and_predicts(simulated, tmp_path):
-    """패키징한 번들은 체크섬 대상·모델 카드·평가 보고서만 담고 바로 예측한다. 있는 디렉터리나 바뀐 번들은 거부한다."""
+    """패키징한 번들은 체크섬 대상·모델 카드·보고서만 담고 바로 예측한다. 있는 디렉터리, 바뀐 번들, 학습 데이터가 아닌
+    출처는 거부하고, 중간에 실패하면 임시 디렉터리를 남기지 않는다."""
     pytest.importorskip("xgboost")
     from clv.bundle import read_model_card
+    from clv.pipeline import evaluate
     from clv.scripts.package_bundle import main as package
 
     dataset, features = simulated
-    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    source = tmp_path / "clv"
+    train(features, dataset, source, CLVConfig.from_dict(FAST))
+    holdout = tmp_path / "evaluate.json"
+    evaluate(features, dataset, source, population="all", output=holdout)
+    compare = tmp_path / "compare.json"
+    compare.write_text(json.dumps({"clv_52w": {"new:xgboost - old:xgboost": {
+        "mae_diff": -12.5, "mae_diff_ci95": [-20.0, -5.0], "rmse_diff": -3.0, "rmse_diff_ci95": [-9.0, 2.0]}}}))
     run = tmp_path / "run"
     (run / "features").mkdir(parents=True)
     shutil.copy(features / "manifest.json", run / "features" / "manifest.json")
     (run / "validate.json").write_text('{"valid": true}')
-    target = tmp_path / "artifacts" / "candidate"
-    target.parent.mkdir()
-    package([str(tmp_path / "clv"), str(target), "--simulator-commit", "abc1234def", "--data", f"학습={run}"])
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    target = artifacts / "candidate"
+    package([str(source), str(target), "--simulator-commit", "abc1234def", "--data", f"학습={run}",
+             "--holdout-eval", str(holdout), "--base-eval", str(holdout), "--compare", str(compare)])
     card = read_model_card(target)
     files = {path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()}
-    assert files == {*card["files_sha256"], "model_card.json", "reports/evaluation.json", "README.md",
-                     "reports/verification/data.json"}
+    verification = {f"reports/verification/{name}" for name in (
+        "data.json", "evaluate_holdout.json", "evaluate_base_holdout.json", "compare_base_vs_bundle_holdout.json")}
+    assert files == {*card["files_sha256"], "model_card.json", "reports/evaluation.json", "README.md", *verification}
     sources = json.loads((target / "reports/verification/data.json").read_text())
     assert sources["runs"]["학습"]["valid"] is True and sources["simulator_commit"] == "abc1234def"
-    assert "`abc1234`" in (target / "README.md").read_text()
-    assert predict(features, dataset, target).equals(predict(features, dataset, tmp_path / "clv"))
+    readme = (target / "README.md").read_text()
+    assert "`abc1234`" in readme and "| 기본 피처 번들 | `xgboost` |" in readme
+    assert "| `new:xgboost - old:xgboost` | -12 | [-20, -5] | -3 | [-9, 2] |" in readme
+    assert predict(features, dataset, target).equals(predict(features, dataset, source))
+
     with pytest.raises(FileExistsError, match="never overwritten"):
-        package([str(tmp_path / "clv"), str(target)])
-    (tmp_path / "clv" / "splits.csv").write_text("changed")
+        package([str(source), str(target)])
+    other = tmp_path / "other-run"
+    (other / "features").mkdir(parents=True)
+    manifest = json.loads((features / "manifest.json").read_text())
+    (other / "features" / "manifest.json").write_text(json.dumps({**manifest, "raw_database_sha256": "f" * 64}))
+    with pytest.raises(ValueError, match="training data"):
+        package([str(source), str(artifacts / "wrong-data"), "--data", f"학습={other}"])
+    with pytest.raises(FileNotFoundError):  # 모델 파일을 복사한 뒤 실패
+        package([str(source), str(artifacts / "missing-report"), "--compare", str(tmp_path / "absent.json")])
+    (source / "splits.csv").write_text("changed")
     with pytest.raises(ValueError, match="changed after training"):
-        package([str(tmp_path / "clv"), str(tmp_path / "artifacts" / "other")])
-    assert sorted(path.name for path in target.parent.iterdir()) == ["candidate"]  # 실패한 임시 디렉터리를 남기지 않는다
+        package([str(source), str(artifacts / "changed")])
+    assert sorted(path.name for path in artifacts.iterdir()) == ["candidate"]  # 실패한 임시 디렉터리를 남기지 않는다

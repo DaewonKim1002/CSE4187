@@ -9,7 +9,8 @@ usage: python -m clv.scripts.package_bundle <학습 번들> <대상 디렉터리
   ``--data``(예: ``학습=<seed 42 실행>``)는 각 실행의 ``features/manifest.json``·``validate.json``에서 데이터 출처를 모아
   ``reports/verification/data.json``으로 쓴다.
 - 수치만 옮긴 ``README.md``를 만든다. 해석과 전달 여부는 사람이 덧붙인다.
-- 대상 디렉터리가 이미 있으면 멈춘다(덮어쓰지 않음). 임시 디렉터리에 만든 뒤 체크섬 대조와 모든 모델 로드를 통과해야
+- 대상 디렉터리가 이미 있으면 멈춘다(덮어쓰지 않음). ``--data`` 실행 중 하나는 번들의 학습 데이터
+  (``raw_database_sha256``)여야 한다. 임시 디렉터리에 만든 뒤 체크섬 대조와 모든 모델 로드를 통과해야
   대상 이름으로 옮긴다. 전달 번들(``HANDOFF_BUNDLE``)은 바꾸지 않는다.
 """
 from __future__ import annotations
@@ -145,6 +146,10 @@ def package(source: str | Path, destination: str | Path, *, simulator_commit: st
                 shutil.copy2(path, target)
         sources = _data_sources(data, simulator_commit) if data else None
         if sources:
+            # README가 이 번들의 학습 데이터가 아닌 실행을 적지 않게 한다.
+            trained_on = card["training_data"]["raw_database_sha256"]
+            if trained_on not in {run["raw_database_sha256"] for run in sources["runs"].values()}:
+                raise ValueError(f"no --data run is this bundle's training data (raw_database_sha256 {trained_on})")
             write_json(staging / "reports" / "verification" / "data.json", sources)
         (staging / "README.md").write_text(_readme(destination.name, card, registry, sources, reports.get("holdout_eval"),
                                                    reports.get("base_eval"), reports.get("compare")), encoding="utf-8")
