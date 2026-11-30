@@ -5,7 +5,7 @@
 * ``predicted_clv_12m``: ``t0``부터 **52주(364일)** 동안의 할인 후 실결제액 합. 열 이름은 호환성 때문에 유지하는
   이름이며 달력 12개월이 아니다. 새 학습(``control_no_coupon``)에서는 쿠폰을 보내지 않았을 때의 값이다.
 * ``predicted_gross_4w_if_purchase``: ``t0``부터 **4주** 안에 한 번 이상 구매한다면 기대되는 할인 전 총구매액
-  (반복 주문 포함). 4주 모델이 없는 번들(기존 전달 번들)에서는 결측이며 ``gross_4w_status``로 상태를 알린다.
+  (반복 주문 포함). 4주 모델이 없는 번들(이전 전달 번들)에서는 결측이며 ``gross_4w_status``로 상태를 알린다.
 
 결과 파일만 읽을 때::
 
@@ -16,7 +16,7 @@
 
     from clv.api import HANDOFF_BUNDLE, load_model
     model = load_model(HANDOFF_BUNDLE)            # 저장소의 전달 번들, 체크섬 대조 후 최종 모델
-    clv = model.predict("<features 디렉터리>", reference_week="2025-01-06")
+    clv = model.predict("<features 디렉터리>", "<dataset 디렉터리>", reference_week="2024-12-30")
 
 전략 모듈 입력 batch(Feature Store와 같은 고객·기준 시각)를 만들 때::
 

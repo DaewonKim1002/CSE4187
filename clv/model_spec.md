@@ -113,8 +113,8 @@ predicted_gross_4w_if_purchase(x) = E[ 4주 할인 전 총구매액 | 4주 안�
 
 | 정책 | 정의 | 쓰는 곳 |
 | --- | --- | --- |
-| `control_no_coupon` | `treatment == 0`이고 52주 정답 구간의 관측 주에 받은 쿠폰이 0건인 고객. Treatment와 배정 값이 없는 고객은 `unused` | 새 학습의 기본값 |
-| `observed_experiment_mix` | 배정과 무관하게 모든 고객. 정답에 학습 실험의 쿠폰 효과가 섞인다 | 기존 전달 번들(`artifacts/population-24m-n20000-seed42`) |
+| `control_no_coupon` | `treatment == 0`이고 52주 정답 구간의 관측 주에 받은 쿠폰이 0건인 고객. Treatment와 배정 값이 없는 고객은 `unused` | 새 학습의 기본값, 현재 전달 번들(`artifacts/population-104w-n20000-seed42-none-37cc4f0`) |
+| `observed_experiment_mix` | 배정과 무관하게 모든 고객. 정답에 학습 실험의 쿠폰 효과가 섞인다 | 이전 전달 번들(`artifacts/population-24m-n20000-seed42`) |
 
 - 정책은 고객 분할 **전에** 한 번 적용하고(`population.policy_mask`), 52주 모델 4종과 4주 모델이 같은 결과를 쓴다.
 - 정책은 학습·선택·평가 대상만 정한다. 최종 추론은 Treatment와 Control을 포함한 전체 고객을 예측한다.
@@ -177,14 +177,16 @@ KRW 환산·환율 적용·원화 예산과의 정합성은 CLV 범위에서 제
 
 ## 7. 번들과 재학습 상태
 
-- 기존 전달 번들은 그대로 보존한다(`policy_condition = observed_experiment_mix`, 번들 형식 1, 4주 모델 없음).
+- 현재 전달 번들(`HANDOFF_BUNDLE`)은 [`artifacts/population-104w-n20000-seed42-none-37cc4f0/`](artifacts/population-104w-n20000-seed42-none-37cc4f0/README.md)다. 시뮬레이터 `main` 37cc4f0
+  (#18 수정 반영)의 쿠폰 미발송 104주 데이터(seed 42 20,000명)로 학습했고, 확장 피처 38개, 52주 모델 4종, 4주 후보 4종이
+  들어 있다. seed 43 평가와 기본 17개 번들과의 비교는 그 README와 [api.md 8장](api.md#8-현재-번들-성능)에 있다.
+- 이전 전달 번들은 그대로 보존한다(`policy_condition = observed_experiment_mix`, 번들 형식 1, 4주 모델 없음).
   52주 추론은 이전과 같은 값을 내고, 4주 값은 만들지 않는다(결측 + `gross_4w_status = "not_trained"`).
 - 새 번들(형식 2)은 정책, 4주 모델의 버전·체크섬·Test 지표를 `model_card.json`의 `policy_condition`과 `gross_4w`에 남긴다.
-- 시뮬레이터 `d1992c4`의 쿠폰 미발송 104주 데이터(20,000명, seed 42)로 최종 학습한 후보 번들이
-  [`artifacts/population-104w-n20000-seed42-none/`](artifacts/population-104w-n20000-seed42-none/README.md)에 있다.
-  데이터 생성 명령, seed 43 평가, 기존 번들과의 같은 고객 비교, 4주 기준선 비교는 그 README에 있다.
-- 전달 번들 교체(`HANDOFF_BUNDLE`, `api.md` 수치)는 아직 하지 않았다. 이 데이터에서는 4주 후보 모두 고객별 차이를
-  예측하지 못해 기본 모델이 Train 구매 고객 평균(`mean_gross_4w`)으로 정해졌다. 시뮬레이터 의도를 확인한 뒤 진행한다.
+- 시뮬레이터 `d1992c4`의 쿠폰 미발송 104주 데이터로 학습한 첫 후보 번들(기본 17개)은
+  [`artifacts/population-104w-n20000-seed42-none/`](artifacts/population-104w-n20000-seed42-none/README.md)에 남겨 둔다.
+  그 데이터에서는 4주 후보 모두 고객별 차이를 예측하지 못해 기본 모델이 Train 구매 고객 평균(`mean_gross_4w`)이었다.
+- 시뮬레이터가 바뀌면 `clv/scripts/retrain_on_simulator.sh`가 데이터 생성부터 패키징까지 다시 한다(readme 참조).
 - 재학습 명령은 다음과 같다. 이미 번들이 있는 디렉터리에는 `--overwrite` 없이 쓰지 않는다. `--require-gross-4w`는
   4주 모델을 학습하지 못하면 아무것도 저장하지 않게 한다.
 

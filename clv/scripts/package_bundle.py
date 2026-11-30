@@ -48,11 +48,12 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
     split, policy = registry["split_counts"], card["policy_condition"]
     skipped = registry.get("skipped_feature_groups") or []
     lines = [
-        f"# 후보 번들 `{name}`", "",
+        f"# {'전달' if HANDOFF_BUNDLE.name == name else '후보'} 번들 `{name}`", "",
         "`clv/scripts/package_bundle.py`가 만든 문서다. 수치는 `model_card.json`, `registry.json`, "
         "`reports/verification/`에서 그대로 옮겼다. 해석과 전달 여부는 사람이 판단해 덧붙인다.", "",
-        f"**상태: 후보.** 전달 번들(`clv.api.HANDOFF_BUNDLE` = `artifacts/{HANDOFF_BUNDLE.name}`)은 바꾸지 않았다. "
-        "지금 쓰려면 `model_dir`로 이 디렉터리를 직접 넘긴다.", "",
+        (f"**상태: 전달 번들.** `clv.api.HANDOFF_BUNDLE`이 이 디렉터리다." if HANDOFF_BUNDLE.name == name else
+         f"**상태: 후보.** 전달 번들(`clv.api.HANDOFF_BUNDLE` = `artifacts/{HANDOFF_BUNDLE.name}`)은 바꾸지 않았다. "
+         "지금 쓰려면 `model_dir`로 이 디렉터리를 직접 넘긴다."), "",
         "```python",
         "from clv.api import predict_for_strategy",
         f'result = predict_for_strategy(FEATURES, ledger=DATASET, model_dir="clv/artifacts/{name}",',

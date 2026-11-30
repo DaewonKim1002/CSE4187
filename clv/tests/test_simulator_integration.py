@@ -178,3 +178,19 @@ def test_packaged_bundle_holds_only_checksummed_files_and_predicts(simulated, tm
     with pytest.raises(ValueError, match="changed after training"):
         package([str(source), str(artifacts / "changed")])
     assert sorted(path.name for path in artifacts.iterdir()) == ["candidate"]  # 실패한 임시 디렉터리를 남기지 않는다
+
+
+def test_handoff_bundle_serves_strategy_batches_on_simulator_outputs(simulated):
+    """저장소의 전달 번들(확장 피처 38개, Control-only)이 현재 시뮬레이터 출력으로 52주·4주 batch를 같은 행에 낸다."""
+    pytest.importorskip("xgboost")
+    from clv.api import HANDOFF_BUNDLE, load_model
+
+    dataset, features = simulated
+    model = load_model(HANDOFF_BUNDLE)
+    assert model.name == "xgboost" and model.policy_condition == "control_no_coupon"
+    assert model.registry["predictors"] == list(EXTENDED_FEATURES) and model.gross_4w_status == "trained"
+    result = predict_for_strategy(features, ledger=dataset, model_dir=HANDOFF_BUNDLE, require_gross_4w=True,
+                                  require_control_only=True)
+    assert len(result.frame) == len(pd.read_parquet(features / "feature_store.parquet"))
+    assert result.frame["predicted_clv_12m"].ge(0).all()
+    assert result.gross_4w["predicted_gross_4w_if_purchase"].notna().all()

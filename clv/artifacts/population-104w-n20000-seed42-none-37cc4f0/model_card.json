@@ -1,0 +1,211 @@
+{
+  "bundle_schema_version": 3,
+  "created_at": "2026-11-30T05:09:24+00:00",
+  "final_model": "xgboost",
+  "model_versions": {
+    "baseline": "clv-0.4.0+baseline.ed6a25a431c2",
+    "bgnbd_gg": "clv-0.4.0+bgnbd_gg.8cbd1e6a2241",
+    "xgboost": "clv-0.4.0+xgboost.7bfc87326bf5",
+    "xgboost_two_part": "clv-0.4.0+xgboost_two_part.a83b332032e4",
+    "mean_gross_4w": "clv-0.4.0+mean_gross_4w.e843319e0e84",
+    "gamma_gamma_gross_4w": "clv-0.4.0+gamma_gamma_gross_4w.8f628407cea5",
+    "xgboost_gross_4w": "clv-0.4.0+xgboost_gross_4w.b9a83cd4bd2c",
+    "xgboost_gamma_gross_4w": "clv-0.4.0+xgboost_gamma_gross_4w.618ad2d8bdcf"
+  },
+  "model_status": {
+    "baseline": "trained",
+    "bgnbd_gg": "trained",
+    "xgboost": "trained",
+    "xgboost_two_part": "trained"
+  },
+  "target": {
+    "definition_id": "clv_paid_amount_52w_v1",
+    "column": "predicted_clv_12m",
+    "horizon_value": 52,
+    "horizon_unit": "weeks",
+    "window": "[t0, t0 + 52 weeks) = 364 days; not 12 calendar months",
+    "input_window": "[t0 - 13 weeks, t0)",
+    "definition": "sum of paid amount (gross_revenue - redemption_discount_cost) per customer; coupon send cost is not deducted",
+    "value_semantics": "nonnegative_amount",
+    "column_name_note": "predicted_clv_12m keeps its historical name; the horizon is 52 weeks"
+  },
+  "predictors": [
+    "purchase_count_4w",
+    "purchase_count_13w",
+    "session_count_4w",
+    "session_count_13w",
+    "net_spend_4w",
+    "net_spend_13w",
+    "weeks_since_last_purchase",
+    "purchase_active_weeks_13w",
+    "zero_purchase_streak",
+    "purchase_trend",
+    "spend_trend",
+    "purchase_per_session_13w",
+    "weeks_since_last_session",
+    "session_active_weeks_13w",
+    "session_trend",
+    "avg_paid_per_purchase_13w",
+    "coupon_sent_13w",
+    "views_4w",
+    "views_13w",
+    "cart_adds_4w",
+    "cart_adds_13w",
+    "cart_removes_4w",
+    "cart_removes_13w",
+    "net_cart_13w",
+    "cart_qty_current",
+    "cart_sku_current",
+    "cart_gross_value_current",
+    "purchased_qty_4w",
+    "purchased_qty_13w",
+    "mean_basket_qty_4w",
+    "mean_basket_qty_13w",
+    "unique_products_4w",
+    "unique_products_13w",
+    "mean_unit_price_13w",
+    "purchase_count_52w",
+    "avg_gross_per_purchase_52w",
+    "mean_unit_price_52w",
+    "mean_basket_qty_52w"
+  ],
+  "code": {
+    "clv_version": "0.4.0",
+    "git_commit": "f136cc3200937ac6134a239819e7462470a62c72",
+    "clv_dirty": false
+  },
+  "environment": {
+    "python": "3.12.3",
+    "numpy": "2.5.5",
+    "pandas": "2.3.3",
+    "scipy": "1.18.1",
+    "xgboost": "3.4.1",
+    "pyarrow": "26.0.1"
+  },
+  "training_data": {
+    "reference_week": "2024-12-30T00:00:00+09:00",
+    "dataset_id": "cosmetics-source-v15-six-event-checkout-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-5f2cbd6cf275e166-completion-b11992ebfdb011df4f88d7b19c88dfeea1cf98e985eff9ba497ffa737cdd0e1f",
+    "currency": "SOURCE_UNSPECIFIED",
+    "amount_unit": "0.01",
+    "raw_database_sha256": "bc70b2794cf736cc78a3f13a56e297b9a9612b3fe48bf8eff377024fa93ff2cc",
+    "weekly_panel_sha256": "dd1f9ab4c38c50c0df48d51811573469eee502ce5971471c06882e24427be4ee",
+    "simulator": {
+      "dataset_id": "cosmetics-source-v15-six-event-checkout-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-5f2cbd6cf275e166-completion-b11992ebfdb011df4f88d7b19c88dfeea1cf98e985eff9ba497ffa737cdd0e1f",
+      "seed": 42,
+      "months": null,
+      "eligible_customers": 20000,
+      "simulator_version": "source-shopping-v15",
+      "configuration_sha256": "fd365e79e0b4b6b5f3985716632c44b4e95487e3bde0662e2ef6ef7ed01a0337",
+      "simulator_code_sha256": "17611f297c0792d4272260b89fc9d6722401b472cefc4a8eae328ae011e8999a",
+      "as_of_at": "2024-12-29T15:00:00+00:00",
+      "observation_start_at": "2023-12-31T15:00:00+00:00",
+      "observation_end_at": "2025-12-28T15:00:00+00:00",
+      "retention_mode": "source",
+      "distribution": "source_conditioned_without_retention_intercept_shift",
+      "min_customer_history_days": 91,
+      "eligibility_window_days": 28,
+      "coupon_validity_days": 28
+    },
+    "training_population": "control_no_coupon customers",
+    "split_counts": {
+      "train": 12000,
+      "validation": 4000,
+      "test": 4000
+    },
+    "labelled_customers": 20000,
+    "treatment_in_label_window": 0,
+    "population": {
+      "policy": "control_no_coupon",
+      "definition": "control customers (treatment == 0) with no coupon sent in the observed weeks of [t0, t0 + 52 weeks); treatment and unassigned customers are unused for training, selection and evaluation",
+      "customers": 20000,
+      "eligible": 20000,
+      "unused": 0,
+      "control": 20000,
+      "treatment": 0,
+      "unassigned": 0,
+      "control_with_coupon_excluded": 0
+    }
+  },
+  "policy_condition": "control_no_coupon",
+  "test_metrics": {
+    "baseline": {
+      "mae": 7823.52925,
+      "rmse": 32564.206685028425,
+      "top20_overlap_rate": 0.335
+    },
+    "bgnbd_gg": {
+      "mae": 2516.570573481639,
+      "rmse": 8334.114323002534,
+      "top20_overlap_rate": 0.335
+    },
+    "xgboost": {
+      "mae": 2574.9616353225706,
+      "rmse": 7663.797806295757,
+      "top20_overlap_rate": 0.345
+    },
+    "xgboost_two_part": {
+      "mae": 2676.7225399300787,
+      "rmse": 7674.964644348086,
+      "top20_overlap_rate": 0.35875
+    }
+  },
+  "gross_4w": {
+    "model": "gamma_gamma_gross_4w",
+    "status": "trained",
+    "model_version": "clv-0.4.0+gamma_gamma_gross_4w.8f628407cea5",
+    "target": {
+      "definition_id": "gross_amount_4w_if_purchase_v1",
+      "column": "predicted_gross_4w_if_purchase",
+      "horizon_value": 4,
+      "horizon_unit": "weeks",
+      "window": "[t0, t0 + 4 weeks) = 28 days, same customer_id and t0 as predicted_clv_12m",
+      "input_window": "[t0 - 13 weeks, t0)",
+      "definition": "E[sum of gross amount before discount (gross_revenue, repeat orders included) | at least one purchase in the window, X(t0)]; discount and coupon send cost are not deducted",
+      "value_semantics": "nonnegative_amount",
+      "condition": "conditional on purchase; multiply by a purchase probability or uplift before comparing to amounts"
+    },
+    "policy_condition": "control_no_coupon",
+    "split_counts": {
+      "train": 729,
+      "validation": 240,
+      "test": 263
+    },
+    "test_metrics": {
+      "n": 263,
+      "mae": 6288.94171130668,
+      "rmse": 11619.583011967792,
+      "mean_actual": 7943.67680608365,
+      "mean_predicted": 7749.506192033185
+    },
+    "candidates": {
+      "mean_gross_4w": "clv-0.4.0+mean_gross_4w.e843319e0e84",
+      "gamma_gamma_gross_4w": "clv-0.4.0+gamma_gamma_gross_4w.8f628407cea5",
+      "xgboost_gross_4w": "clv-0.4.0+xgboost_gross_4w.b9a83cd4bd2c",
+      "xgboost_gamma_gross_4w": "clv-0.4.0+xgboost_gamma_gross_4w.618ad2d8bdcf"
+    },
+    "candidate_status": {
+      "mean_gross_4w": "trained",
+      "gamma_gamma_gross_4w": "trained",
+      "xgboost_gross_4w": "trained",
+      "xgboost_gamma_gross_4w": "trained"
+    },
+    "selection_rule": "one-standard-error rule on repeated K-fold out-of-fold squared error over train + validation buyers: the simplest candidate whose mean squared error is within one paired standard error of the best candidate"
+  },
+  "files_sha256": {
+    "registry.json": "ec41d4961add7237c1d767a715a3f7a931003af0a99c41ab68f1bce7281feee9",
+    "splits.csv": "709c14c50cc9e43f97fac3d4eae5c2fe19b86af7b533b6891de2cdb6375ee58f",
+    "models/baseline.json": "9f074f952900208f0db96f9068dd91c6971acdc3daf8dae2883f9c1a7141635c",
+    "models/bgnbd_gg.json": "b99c774fa7650ace962481c713bab4a46c9c67a71e0cf18711a2cc3ceaf1f0fe",
+    "models/xgboost/xgboost_model.json": "7ecb4e1e64d4f5212428e418855aee9e68ea5802b8c1a4222ca70060d06decd6",
+    "models/xgboost/xgboost_meta.json": "92b0ba1c07db1a730723cb01d3c7ec9201564a59b171ace6f76ce5b93d733efc",
+    "models/xgboost_two_part/classifier.json": "bdcacfb196d2de44f3be2412183b6a6d5d8d63f686ca852de5d7eaca568f1640",
+    "models/xgboost_two_part/regressor.json": "7a899c161ffbbbbaea592d0c0ee86ae566136e1cbcd319f1813c38de886a4575",
+    "models/xgboost_two_part/two_part_meta.json": "b4c201606002d285152b2914d1c3e9f15669660b5d5752ab422fd2464a678878",
+    "models/mean_gross_4w.json": "627f9f9d1e3b4063a15afcd255eefc185052f59a171a1c419b9f5daa77b63819",
+    "models/gamma_gamma_gross_4w.json": "24d61c8bd21b80edab7714296d9b9d0e805ba8069c227c6d162db17ec12f41fd",
+    "models/xgboost_gross_4w/regressor.json": "85fa6c72ec73dfb3ddee82929aec004dd3dc0a91306122cf7aeb7ec449d96557",
+    "models/xgboost_gross_4w/gross_4w_meta.json": "b3e9463a28afd2741820db3082df8deb2a37af43151ff1703d52d0f155761e5f",
+    "models/xgboost_gamma_gross_4w/regressor.json": "36249a81bb67ecde7daa8f2a783b09369c19f011a533f1d585f4fb9abab5b169",
+    "models/xgboost_gamma_gross_4w/gross_4w_meta.json": "17e3eb261e19658ea436dae18cbc08bf6ef5a4948725698ad78a8e3fd22c76a6"
+  }
+}
