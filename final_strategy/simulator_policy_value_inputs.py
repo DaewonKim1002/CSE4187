@@ -1,9 +1,11 @@
-"""Connect audited Weekly Simulator publications to existing IPS consumers."""
+"""Connect audited Weekly Simulator publications to policy analysis and evaluation."""
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 from weakref import WeakKeyDictionary
+
+import pandas as pd
 
 from clv.bundle import file_sha256
 from simulate.v4.storage import FEATURE_KEYS
@@ -11,9 +13,10 @@ from simulate.v4.weekly_features import WEEKLY_FEATURES
 
 from .budget import _clock
 from .inputs import IntegratedInputs
-from .policy_bandit import search_fixed_log
+from .policy_bandit import _FixedLogPlanHeld, _search_fixed_log, search_fixed_log
 from .policy_comparison import ScopedPolicyFixation, _digest, evaluation_fingerprint
 from .policy_execution import _frozen_plan, _same
+from .policy_model import ResidualConfig, SplitEvidence, analyze_uplift
 from .policy_search import PolicyRun, _decision_fingerprint, _fingerprint, _json_value
 from .policy_value import (
     ASSIGNMENT_DESIGN, IDENTITY, INTERVENTION_SPEC, MONEY_KEYS, ExperimentEvidence,
@@ -207,8 +210,31 @@ def _validate_scored_actions(audit):
         _flag(row.budget_candidate, "budget_candidate")
 
 
+class _PlanningReplayMismatch(InputValidationError):
+    """The official Solver replay did not reproduce the submitted plan."""
+
+
+def _same_replayed_rows(label, expected, actual):
+    expected, actual = _snapshot_rows(expected), _snapshot_rows(actual)
+    try:
+        _same(label, expected, actual)
+    except ValueError as exc:
+        raise _PlanningReplayMismatch(str(exc)) from exc
+
+
+def _has_delayed_sends(plan):
+    audit = plan.decision_audit
+    timed_sends = audit.loc[audit.send.eq(1) & audit.planned_sent_at.notna()]
+    return not timed_sends.empty and timed_sends.planned_sent_at.gt(timed_sends.as_of_at).any()
+
+
 def _replay(handoff, options, features):
     plan = build_strategy_decisions(handoff, **options)
+    summary = plan.budget_summary
+    if not summary["has_valid_solution"] or not summary["accepted_for_planning"]:
+        raise _PlanningReplayMismatch(f"budget_100 Solver replay held: {summary['status']}")
+    if _has_delayed_sends(plan):
+        raise _PlanningReplayMismatch("unsupported_delayed_send")
     _frozen_plan(plan, features, options)
     return plan
 
@@ -222,11 +248,11 @@ def project_weekly_itt_policy(inputs, plan, handoff, *, planning_inputs):
     _validate_scored_actions(submitted.decision_audit)
     _frozen_plan(submitted, features, options)
     expected = _replay(handoff, options, features)
-    _same("budget_100 versus Solver replay", _snapshot_rows(expected.decision_audit),
-          _snapshot_rows(submitted.decision_audit))
+    _same_replayed_rows("budget_100 versus Solver replay", expected.decision_audit, submitted.decision_audit)
     for left, right in ((expected.budget_summary, submitted.budget_summary),
                         (expected.metadata["scenarios"]["budget_100"], submitted.metadata["scenarios"]["budget_100"])):
-        _require(_stable_summary(left) == _stable_summary(right), "budget_100 Solver evidence differs from replay")
+        if _stable_summary(left) != _stable_summary(right):
+            raise _PlanningReplayMismatch("budget_100 Solver evidence differs from replay")
     for name in ("configuration", "prediction_metadata", "producer_metadata", "cost_metadata", "cost_estimation"):
         _require(expected.metadata[name] == submitted.metadata[name], f"budget_100 {name} differs from replay")
     policy = _project_replayed_policy(source, expected, _digest((handoff.snapshot(), options)))
@@ -286,9 +312,10 @@ def _verified_policy(policy, source, features, fixation):
     planning_sha256 = _digest((handoff.snapshot(), options))
     handoff = _validated_handoff(handoff, features)
     expected = _project_replayed_policy(source, _replay(handoff, deepcopy(options), features), planning_sha256)
-    _same("ITT policy versus Solver replay", _snapshot_rows(expected.decisions), _snapshot_rows(run.decisions))
-    _require(_stable_summary(run.summary) == _stable_summary(expected._run.summary)
-             and audit_json == expected._audit_json and policy._seal == expected._seal,
+    _same_replayed_rows("ITT policy versus Solver replay", expected.decisions, run.decisions)
+    if _stable_summary(run.summary) != _stable_summary(expected._run.summary):
+        raise _PlanningReplayMismatch("ITT policy Solver evidence differs from replay")
+    _require(audit_json == expected._audit_json and policy._seal == expected._seal,
              "ITT policy summary or audit differs from replay")
     if fixation is not None:
         _require(type(fixation) is WeeklyITTFixation and type(fixation.scope) is ScopedPolicyFixation,
@@ -328,6 +355,20 @@ def compare_simulator_policy_values(inputs, left, right, *, left_fixation=None, 
     return result
 
 
+def analyze_simulator_uplift(inputs: SimulatorPolicyValueInputs, handoff: WeeklyStrategyInputs, *,
+                             roles: pd.DataFrame, split: SplitEvidence, cuts=(), quantiles=(), churn_cuts=(),
+                             min_arm: int, min_events: int, extra_features=(),
+                             model_config: ResidualConfig | None = None) -> dict:
+    """Run Phase C on a verified publication with an all-scored decision roster."""
+    source, features = _verified(inputs)
+    handoff = _validated_handoff(handoff, features, all_scored=True)
+    return analyze_uplift(
+        handoff.integrated, source.experiment_log, evidence=source.evidence, roles=roles, split=split,
+        cuts=cuts, quantiles=quantiles, churn_cuts=churn_cuts, min_arm=min_arm, min_events=min_events,
+        extra_features=extra_features, model_config=model_config, allow_unverified_log=False,
+    )
+
+
 def search_simulator_fixed_log(inputs, candidate_set, *, handoff, method, seed, max_evaluations, search_inputs):
     """Reuse Phase D for a verified all-scored Weekly handoff."""
     source, features = _verified(inputs)
@@ -352,4 +393,56 @@ def search_simulator_fixed_log(inputs, candidate_set, *, handoff, method, seed, 
                               search_inputs=options, experiment_log=source.experiment_log, evidence=source.evidence)
     result.report.update(exploratory=True, pre_outcome_freeze="unverified",
                          evaluation_fingerprint=source.audit["evaluation_fingerprint"])
+    return result
+
+
+def search_simulator_weekly_fixed_log(inputs, candidate_set, *, handoff, method, seed, max_evaluations,
+                                      planning_inputs):
+    """Compare official Weekly budget_100 candidates on the full, verified ITT log."""
+    source, features = _verified(inputs)
+    handoff = _validated_handoff(handoff, features)
+    _require(isinstance(planning_inputs, dict), "planning_inputs must be a dictionary")
+    _require("segmentation_eligibility" not in planning_inputs,
+             "segmentation_eligibility is unsupported for Weekly planning")
+    _require("handoff" not in planning_inputs, "pass handoff separately from planning_inputs")
+    common = deepcopy(planning_inputs)
+
+    def build(profile):
+        options = deepcopy(common)
+        options["profile"] = profile
+        plan = build_strategy_decisions(handoff, **options)
+        summary = plan.budget_summary
+        if not summary["has_valid_solution"] or not summary["accepted_for_planning"]:
+            raise _FixedLogPlanHeld(summary["status"])
+        if _has_delayed_sends(plan):
+            raise _FixedLogPlanHeld("unsupported_delayed_send")
+        try:
+            return project_weekly_itt_policy(source, plan, handoff, planning_inputs=options)
+        except _PlanningReplayMismatch as exc:
+            raise _FixedLogPlanHeld(str(exc)) from exc
+
+    def evaluate(policy):
+        try:
+            return evaluate_simulator_policy_value(source, policy)
+        except _PlanningReplayMismatch as exc:
+            raise _FixedLogPlanHeld(str(exc)) from exc
+
+    def compare(left, right):
+        try:
+            return compare_simulator_policy_values(source, left, right)
+        except _PlanningReplayMismatch as exc:
+            raise _FixedLogPlanHeld(str(exc)) from exc
+
+    result = _search_fixed_log(candidate_set, method=method, seed=seed, max_evaluations=max_evaluations,
+                               build=build, evaluate=evaluate, compare=compare)
+    report = result.report
+    p0 = report["results"].get("P0")
+    if p0 is None:
+        registered = any(arm["policy_id"] == "P0" for arm in report["arms"])
+        p0_reason = "p0_not_attempted" if registered else "p0_not_registered"
+    else:
+        p0_reason = p0["reason"]
+    report.update(planning_path="weekly_budget_100", p0_hold_reason=p0_reason, exploratory=True,
+                  pre_outcome_freeze="unverified", causal_interpretation="unverified",
+                  evaluation_fingerprint=source.audit["evaluation_fingerprint"])
     return result

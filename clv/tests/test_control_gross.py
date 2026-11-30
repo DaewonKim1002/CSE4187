@@ -17,6 +17,7 @@ from clv.config import CLVConfig
 from clv.dataset import build_dataset, build_gross_labels, complete_grid
 from clv.pipeline import evaluate, train
 from clv.population import policy_mask
+from clv.gross4w import GROSS_CANDIDATES
 from clv.xgboost_model import GrossXGBoost4w
 
 from .conftest import clv_rows
@@ -24,6 +25,8 @@ from .fixtures import synthetic_outputs
 from .test_inference import FAST
 
 FAST = {**FAST, "gross_4w_grid": {"objective": ["reg:squarederror"], "max_depth": [3], "learning_rate": [0.1]}}
+# 이전 전달 번들(배정군 혼합, 기본 17개, 4주 모델 없음). 전달 번들을 바꾼 뒤에도 그대로 읽히는지 확인한다.
+LEGACY_BUNDLE = HANDOFF_BUNDLE.parent / "population-24m-n20000-seed42"
 # 아래 Fixture의 실험 시점(배정 주 30 = 서울 2024-07-29 월요일 00:00). 이 t0에서 52주 정답이 관측된다.
 AS_OF = pd.Timestamp("2024-07-28T15:00:00Z")
 T0 = "2024-07-29"
@@ -223,14 +226,14 @@ def test_strategy_batch_adds_a_four_week_batch_with_the_same_keys(bundle, tmp_pa
 
 
 def test_existing_bundle_still_predicts_and_reports_no_four_week_model(outputs, raw_dir):
-    """기존 전달 번들(배정군 혼합, 4주 모델 없음): 52주 예측 값이 변경 전 코드와 같고, 4주 값은 만들지 않는다."""
+    """이전 전달 번들(배정군 혼합, 4주 모델 없음): 52주 예측 값이 변경 전 코드와 같고, 4주 값은 만들지 않는다."""
     pytest.importorskip("xgboost")
     weekly, _, _ = outputs
     # 변경 전 코드(clv 0.2.0)로 같은 입력에서 기록한 예측 합계와 customer_id 순 첫 세 고객의 순위
     expected = {"baseline": (2072164.2862, [76, 108, 105]), "bgnbd_gg": (684977.2282, [8, 108, 77]),
                 "xgboost": (1171207.2465, [64, 169, 105]), "xgboost_two_part": (1458785.7341, [55, 130, 100])}
     for name, (total, ranks) in expected.items():
-        model = load_model(HANDOFF_BUNDLE, name)
+        model = load_model(LEGACY_BUNDLE, name)
         assert model.policy_condition == "observed_experiment_mix" and not model.has_gross_4w
         assert model.gross_4w_status == "not_trained" and model.gross_4w_metadata is None
         assert model.config.population_policy == "observed_experiment_mix"
@@ -241,8 +244,8 @@ def test_existing_bundle_still_predicts_and_reports_no_four_week_model(outputs, 
         # 4주 값은 0이나 52주 값으로 채우지 않고 결측 + 상태로 표시한다.
         assert predictions["predicted_gross_4w_if_purchase"].isna().all()
         assert predictions["gross_4w_status"].eq("not_trained").all()
-    with pytest.raises(ValueError, match="no trained xgboost_gross_4w"):
-        load_model(HANDOFF_BUNDLE).predict(weekly, reference_week="2024-10-07", require_gross_4w=True)
+    with pytest.raises(ValueError, match="no trained 4-week model"):
+        load_model(LEGACY_BUNDLE).predict(weekly, reference_week="2024-10-07", require_gross_4w=True)
 
 
 def test_xgboost_loaders_reject_runtime_older_than_recorded_training(tmp_path, monkeypatch):
@@ -251,7 +254,7 @@ def test_xgboost_loaders_reject_runtime_older_than_recorded_training(tmp_path, m
     error = r"older.*training version 3\.4\.1.*pip install xgboost==3\.4\.1"
     for name in ("xgboost", "xgboost_two_part"):
         with pytest.raises(ValueError, match=error):
-            load_model(HANDOFF_BUNDLE, name)
+            load_model(LEGACY_BUNDLE, name)
     # Reject before reading a booster, including the separate 4-week money loader.
     (tmp_path / "gross_4w_meta.json").write_text(json.dumps({
         "model": "xgboost_gross_4w", "xgboost_version": "3.4.1"}))
@@ -261,7 +264,7 @@ def test_xgboost_loaders_reject_runtime_older_than_recorded_training(tmp_path, m
 
 def test_existing_bundle_strategy_batch_has_no_four_week_batch(outputs, tmp_path):
     weekly, _, _ = outputs
-    model = load_model(HANDOFF_BUNDLE)
+    model = load_model(LEGACY_BUNDLE)
     ids = model.predict(weekly, reference_week="2024-10-07")["customer_id"].tolist()[:10]
     as_of = pd.Timestamp("2024-10-06T15:00:00Z")
     population = pd.DataFrame({
@@ -271,7 +274,7 @@ def test_existing_bundle_strategy_batch_has_no_four_week_batch(outputs, tmp_path
     result = model.predict_for_strategy(population, weekly)
     assert list(result.frame.columns) == list(STRATEGY_COLUMNS)
     assert result.gross_4w is None and result.gross_4w_metadata is None and result.gross_4w_status == "not_trained"
-    assert any("xgboost_gross_4w" in warning for warning in result.producer_metadata["warnings"])
+    assert any("no trained 4-week model" in warning for warning in result.producer_metadata["warnings"])
     assert result.producer_metadata["policy_condition"] == "observed_experiment_mix"
     # Uplift 결합용 검증을 켜면 혼합 번들은 거절한다(끄면 위처럼 그대로 추론한다).
     with pytest.raises(ValueError, match="require_control_only: .* not 'control_no_coupon'"):
@@ -281,6 +284,31 @@ def test_existing_bundle_strategy_batch_has_no_four_week_batch(outputs, tmp_path
     path = result.save(tmp_path / "batch.parquet")
     assert not (tmp_path / "batch_gross_4w.parquet").exists()
     assert load_strategy_predictions(path).gross_4w is None
+
+
+CANDIDATE_BUNDLE = HANDOFF_BUNDLE.parent / "population-104w-n20000-seed42-none"
+
+
+def test_candidate_no_coupon_bundle_gives_both_horizons(outputs):
+    """쿠폰 미발송 데이터(시뮬레이터 d1992c4)로 학습한 첫 후보 번들(기본 17개): 체크섬 대조 후 52주와 4주 batch를 함께 낸다."""
+    pytest.importorskip("xgboost")
+    weekly, _, _ = outputs
+    assert HANDOFF_BUNDLE.name == "population-104w-n20000-seed42-none-37cc4f0" and LEGACY_BUNDLE.is_dir()
+    model = load_model(CANDIDATE_BUNDLE)
+    assert model.name == "xgboost_two_part" and model.policy_condition == "control_no_coupon"
+    assert model.has_gross_4w and model.gross_4w_status == "trained"
+    ids = model.predict(weekly, reference_week="2024-10-07")["customer_id"].tolist()[:10]
+    as_of = pd.Timestamp("2024-10-06T15:00:00Z")
+    population = pd.DataFrame({
+        "customer_id": ids, "as_of_at": as_of, "snapshot_id": ids, "reference_week": "2024-10-07",
+        "dataset_id": "synthetic-fixture-seed0", "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01",
+        "raw_database_sha256": "0" * 64})
+    result = model.predict_for_strategy(population, weekly, require_gross_4w=True, require_control_only=True)
+    assert list(result.frame.columns) == list(STRATEGY_COLUMNS)
+    assert list(result.gross_4w.columns) == list(GROSS_STRATEGY_COLUMNS) and result.gross_4w_status == "trained"
+    assert pd.to_datetime(result.gross_4w["prediction_end_at"], utc=True).eq(as_of + pd.Timedelta(weeks=4)).all()
+    assert result.gross_4w["predicted_gross_4w_if_purchase"].notna().all()
+    assert result.producer_metadata["policy_condition"] == "control_no_coupon"
 
 
 def test_existing_bundle_directory_is_not_overwritten(bundle, experiment):
@@ -366,16 +394,19 @@ def test_four_week_model_needs_control_only_policy_and_surfaces_errors(experimen
                                                                               "observed_experiment_mix"}), cutoff=T0)
     assert mixed["gross_4w"]["status"].startswith("skipped: the 4-week model is defined for")
     assert not (tmp_path / "mix" / "models" / "xgboost_gross_4w").exists()
+    assert not (tmp_path / "mix" / "models" / "mean_gross_4w.json").exists() and mixed["gross_4w"]["trained_models"] == []
     card = json.loads((tmp_path / "mix" / "model_card.json").read_text())
     assert card["policy_condition"] == "observed_experiment_mix" and card["gross_4w"]["model_version"] is None
     # 구매 고객 부족만 failed로 남기고, 그 밖의 오류는 그대로 낸다. require_gross_4w면 부족해도 저장하지 않고 멈춘다.
-    from clv import xgboost_model
-    monkeypatch.setattr(xgboost_model, "MIN_GROSS_BUYERS", 10_000)
+    from clv import pipeline
+    monkeypatch.setattr(pipeline, "MIN_GROSS_BUYERS", 10_000)
     few = train(experiment, None, tmp_path / "few", CLVConfig.from_dict(FAST), cutoff=T0)
-    assert few["gross_4w"]["status"].startswith("failed: xgboost_gross_4w needs at least")
+    assert few["gross_4w"]["status"].startswith("failed: 4-week models need at least")
+    assert few["gross_4w"]["model"] is None and set(few["gross_4w"]["candidate_status"]) == set(GROSS_CANDIDATES)
     with pytest.raises(ValueError, match="require_gross_4w"):
         train(experiment, None, tmp_path / "required", CLVConfig.from_dict(FAST), cutoff=T0, require_gross_4w=True)
     assert not (tmp_path / "required").exists()
+    monkeypatch.undo()
     monkeypatch.setattr(GrossXGBoost4w, "fit", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("boom")))
     with pytest.raises(ValueError, match="boom"):
         train(experiment, None, tmp_path / "broken", CLVConfig.from_dict(FAST), cutoff=T0)

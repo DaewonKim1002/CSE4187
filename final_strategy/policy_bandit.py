@@ -67,9 +67,30 @@ def _register(candidate_set):
     return [arms[k] for k in keys], registration
 
 
+class _FixedLogPlanHeld(Exception):
+    """A candidate could not produce or reproduce an approved plan."""
+
+
 def search_fixed_log(candidate_set, *, method, seed, max_evaluations, search_inputs, experiment_log,
                      evidence, fixation=None, allow_unverified_log=False):
     """Run A and B once per chosen configuration. Compare against P0 only if evaluated."""
+    def build(policy):
+        return run_policy_search(candidates=[policy], **search_inputs).runs[policy.policy_id]
+
+    def evaluate(plan):
+        return evaluate_policy_value(plan, experiment_log, evidence=evidence, fixation=fixation,
+                                     allow_unverified_log=allow_unverified_log)
+
+    def compare(left, right):
+        return compare_policy_values(left, right, experiment_log, evidence=evidence, left_fixation=fixation,
+                                     right_fixation=fixation, allow_unverified_log=allow_unverified_log)
+
+    return _search_fixed_log(candidate_set, method=method, seed=seed, max_evaluations=max_evaluations,
+                             build=build, evaluate=evaluate, compare=compare, capture_candidate_errors=True)
+
+
+def _search_fixed_log(candidate_set, *, method, seed, max_evaluations, build, evaluate, compare,
+                      capture_candidate_errors=False):
     start = perf_counter()
     value_calls = 0
     arms, report = _register(candidate_set)
@@ -80,14 +101,18 @@ def search_fixed_log(candidate_set, *, method, seed, max_evaluations, search_inp
         random.Random(seed).shuffle(arms)
     order = [p.policy_id for p in arms[:max_evaluations]]
     runs, results, comparisons = {}, {}, {}
-    options = dict(evidence=evidence, fixation=fixation, allow_unverified_log=allow_unverified_log)
     for policy in arms[:max_evaluations]:
         key = policy.policy_id
         try:
-            plan = run_policy_search(candidates=[policy], **search_inputs).runs[key]
+            plan = build(policy)
             value_calls += 1
-            value = evaluate_policy_value(plan, experiment_log, **options)
+            value = evaluate(plan)
+        except _FixedLogPlanHeld as exc:
+            results[key] = dict(status="held", reason=str(exc), hold_stage="planning")
+            continue
         except InputValidationError as exc:
+            if not capture_candidate_errors:
+                raise
             results[key] = dict(status="contract_violation", reason=str(exc))
             continue
         runs[key] = plan
@@ -95,14 +120,17 @@ def search_fixed_log(candidate_set, *, method, seed, max_evaluations, search_inp
         results[key] = dict(status="observed_ips" if metric["estimable"] else "held",
                             reason=metric["hold_reason"], result=value.to_dict())
     comparison_start = perf_counter()
+    comparison_calls = 0
     if "P0" in runs:
         for key, plan in runs.items():
-            comparisons[key] = compare_policy_values(
-                plan, runs["P0"], experiment_log, evidence=evidence, left_fixation=fixation,
-                right_fixation=fixation, allow_unverified_log=allow_unverified_log).to_dict()
+            comparison_calls += 1
+            try:
+                comparisons[key] = compare(plan, runs["P0"]).to_dict()
+            except _FixedLogPlanHeld as exc:
+                report.setdefault("comparison_holds", {})[key] = str(exc)
     return SearchResult(dict(report, environment="fixed_log_ips", method=method, seed=seed,
-                             policy_run_calls=len(order), value_calls=value_calls, comparison_calls=len(comparisons),
-                             comparison_seconds=perf_counter() - comparison_start if comparisons else 0.,
+                             policy_run_calls=len(order), value_calls=value_calls, comparison_calls=comparison_calls,
+                             comparison_seconds=perf_counter() - comparison_start if comparison_calls else 0.,
                              elapsed_seconds=perf_counter() - start, limit=max_evaluations, order=order, target_count=len(arms),
                              attempted_count=len(order), evaluated_count=len(runs),
                              coverage_complete=len(order) == len(arms), results=results,
