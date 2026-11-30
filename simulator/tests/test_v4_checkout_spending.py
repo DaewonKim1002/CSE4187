@@ -163,6 +163,42 @@ def test_cart_fulfillment_keeps_same_timestamp_nonpurchase_separator():
     assert fitted['fraction_counts'] == [[1, 1, 2]] and fitted['fit']['training_checkouts'] == 2
 
 
+def test_cart_fulfillment_weekly_expiry_refreshes_sku_and_expires_at_boundary():
+    uid = next(str(n) for n in range(100) if hashlib.sha256(f"42:{n}".encode()).digest()[0] < 205)
+    actions = [(0, 'cart', 'A'), (3, 'cart', 'A'), (4, 'purchase', 'A'),
+               (4, 'cart', 'B'), (7, 'purchase', 'A'), (8, 'purchase', 'B'),
+               (8, 'cart', 'C'), (8, 'purchase', 'C')]
+    rows = pd.DataFrame([{'user_id': uid, 'at': pd.Timestamp('2020-01-01', tz='UTC') + pd.Timedelta(weeks=week),
+        'action': action, 'product_id': product, 'session': str(week), 'source_event_id': f'{n:04}'}
+        for n, (week, action, product) in enumerate(actions)])
+    fitted = fit_cart_fulfillment(rows, '2020-03-01T00:00:00Z', cart_expiry_weeks=4)
+    assert fitted['fraction_counts'] == [[0, 1, 1], [1, 1, 2]]
+    assert fitted['fit']['expired_skus'] == fitted['fit']['expired_unit_proxies'] == 2
+    assert fitted['fit']['matched_cart_unit_proxies'] == 2
+    assert fitted['schema_version'] == 2 and fitted['cart_expiry_weeks'] == 4
+    assert fitted['fit']['cutoff_at'] == '2020-03-01T00:00:00+00:00'
+    future = rows.copy(); future['at'] += pd.Timedelta(weeks=52)
+    heldout = rows.copy()
+    heldout['user_id'] = next(str(n) for n in range(100) if hashlib.sha256(f"42:{n}".encode()).digest()[0] >= 205)
+    assert fit_cart_fulfillment(pd.concat([rows, future, heldout]), '2020-03-01T00:00:00Z',
+        cart_expiry_weeks=4) == fitted
+    model = {'schema_version': 1, 'type': TYPE, 'mean': [0., 0.],
+        'within_covariance': [[1., 0.], [0., 1.]], 'between_covariance': [[0., 0.], [0., 0.]],
+        'cart_fulfillment': fitted}
+    validate_spending_model(model)
+    for key, value in [('cart_expiry_weeks', True), ('cart_expiry_weeks', 0), ('schema_version', 1),
+                       ('expiry_rule', 'unversioned')]:
+        invalid = copy.deepcopy(model)
+        invalid['cart_fulfillment'][key] = value
+        with pytest.raises(ValueError, match='cart fulfillment'):
+            validate_spending_model(invalid)
+    for key, value in [('cutoff_at', '2020-01-01'), ('seed', True)]:
+        invalid = copy.deepcopy(model)
+        invalid['cart_fulfillment']['fit'][key] = value
+        with pytest.raises(ValueError, match='cart fulfillment'):
+            validate_spending_model(invalid)
+
+
 @pytest.mark.parametrize('fractions', [[[True, 1, 1]], [[1, 0, 1]], [[2, 1, 1]], [[0, 1, 0]],
     [[1, 2, 1], [2, 4, 1]], []])
 def test_cart_fulfillment_rejects_invalid_fraction_counts(fractions):

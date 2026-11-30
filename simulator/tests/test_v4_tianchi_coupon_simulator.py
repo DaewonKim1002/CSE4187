@@ -70,7 +70,7 @@ def test_calibrated_redemption_cannot_create_a_purchase(checkout_fixture, tmp_pa
     settings = config["source_simulation"]
     model = json.loads(Path(settings["model_path"]).read_text())
     clock_path = tmp_path / "timing.json"
-    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture"}))
+    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture", "horizon_days": 30}))
     settings.update(visit_timing_model_path=str(clock_path), coupon_effect_calibration={
         "contact_days": 14, "contact_visit_lift": .1, "induced_purchase_log_odds": 1.,
         "price_days": 12, "price_purchase_log_odds": 1., "redemption_odds_multiplier": 1.,
@@ -98,7 +98,7 @@ def test_price_odds_use_purchase_event_timestamp(checkout_fixture, tmp_path, mon
         profile["choice_gap_seconds"] = [gap]
     model_path.write_text(json.dumps(model))
     clock_path = tmp_path / "timing.json"
-    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture"}))
+    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture", "horizon_days": 30}))
     settings.update(visit_timing_model_path=str(clock_path), coupon_effect_calibration={
         "contact_days": 14, "contact_visit_lift": 0., "induced_purchase_log_odds": 0.,
         "price_days": 1, "price_purchase_log_odds": 40., "redemption_odds_multiplier": 0.,
@@ -313,7 +313,9 @@ def test_coupon_checkout_reconciles_persistent_cart_and_integer_money(checkout_f
         before=Counter(cart_at(tables,event.customer_id,event.event_at,order.purchase_event_id,metadata=result.metadata))
         items=tables["order_items"].loc[tables["order_items"].order_id.eq(order.order_id)]
         basket=Counter(dict(zip(items.product_id,items.quantity.astype(int))))
-        assert before and basket == before and order.checkout_source == "cart"
+        held_units = sum(min(quantity, basket[pid]) for pid, quantity in before.items())
+        assert before and held_units > 0
+        assert order.checkout_source == ("cart" if held_units == sum(basket.values()) else "mixed")
         expected={pid:quantity-min(quantity,basket[pid]) for pid,quantity in before.items()
                   if quantity-min(quantity,basket[pid])>0}
         assert cart_at(tables,event.customer_id,event.event_at+pd.Timedelta(nanoseconds=1),metadata=result.metadata)==expected

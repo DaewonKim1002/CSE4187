@@ -18,6 +18,7 @@ from ..simulator.raw_store import RAW_COLUMNS, load_raw_dataset
 from ..storage import _sql_frame, materialize_features
 from ..time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
 from ..simulator.coupon_assignment import resolve_coupon_assignment, assign_coupons
+from ..simulator.outcomes import NATIVE_TIME_SPEC, generation_window_days
 
 
 def _json(path,value):
@@ -138,6 +139,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
                 'initial_candidate_attempts':env.records['_metadata'].get('initial_candidate_attempts')})
             if env.model_shas!=model_shas:raise ValueError('campaign assets changed between customers')
             tables=env.tables;metadata=deepcopy(tables['_metadata']);end=env.now
+            native_generation=metadata.get('generation_time_spec')==NATIVE_TIME_SPEC
+            if native_generation:generation_window_days(metadata)
             issued=tables.get('coupons',pd.DataFrame())
             if action:
                 if len(issued)!=1:raise ValueError('assigned customers require exactly one t0 coupon')
@@ -171,7 +174,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
                 purchased=int(paid.event_at.ge(t0).where(paid.event_at.lt(follow),False).any())
                 def revenue(days):
                     return int(paid.loc[paid.event_at.ge(t0)&paid.event_at.lt(t0+pd.Timedelta(days=days)),'paid_minor'].sum())
-                revenue28,revenue30=revenue(28),revenue(30)
+                revenue28=revenue(28)
+                revenue30=None if native_generation else revenue(30)
                 annual_revenue=revenue(364) if not action else np.nan;annual_days=np.nan
                 # Per-episode IDs are local integers; global references must move together.
                 lookup=dict(zip(events.event_id,range(event_offset+1,event_offset+len(events)+1)))
@@ -182,10 +186,11 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
                 event_offset+=len(events)
             labels.append(dict(customer_id=uid,as_of_at=t0,snapshot_id=f'{uid}:{t0.isoformat()}',churn=1-retained,
                 retained=retained,future_retained=retained,purchased_28d=purchased,
-                future_revenue_28d=revenue28,future_revenue_30d=revenue30,future_revenue_12m=annual_revenue,
+                future_revenue_28d=revenue28,future_revenue=revenue28,future_revenue_12m=annual_revenue,
                 future_purchase_days_52w=annual_days,outcome_end_at=follow,outcome_window_days=28,
                 eligibility_window_days=28,definition_id='future_no_session_28d_active28d' if not daily else 'future_no_active_date_28d_active28d',
                 is_censored=False,observation_end_at=end,clv_outcome_end_at=end,policy_id=policy_id))
+            if not native_generation:labels[-1]['future_revenue_30d']=revenue30
             for name,frame in tables.items():
                 if name=='_metadata':continue
                 if name=='products' and name in frames:

@@ -1,11 +1,12 @@
 # Source-calibrated synthetic profiles with bundled aggregate assets.
 simulation:
   seed: 42
-  start_at: '2024-01-01T00:00:00'
+  start_at: '2024-01-01T00:00:00+09:00'
 churn:
   definition: no_visit
   inactive_days: 28
 source_simulation:
+  domain: cosmetics
   min_customer_history_days: 0
   outcome_days: 28
   eligibility_window_days: 28
@@ -18,18 +19,14 @@ source_simulation:
   visit_timing_model_path: population_visit_timing.json
   reward_gmm_model_path: population_gmm.json
   reward_gmm_return_only: true
+  choice_model: fixed_irl_critic
+  canonical_type_model_path: population_canonical.json
   retention_mode: source
   signup_mode: full_history_uniform
-  full_months: 24
   max_events_per_session: 782
   coupon_discount: 0.1
   coupon_send_cost_minor: 100
   coupon_effect_calibration:
-    contact_days: 14
-    contact_visit_lift: 0.06088195726098464
-    induced_purchase_log_odds: -0.12
-    price_days: 12
-    price_purchase_log_odds: 0.2509314922644025
     redemption_odds_multiplier: 2.9609030250900616
 toy:
   message_model_path: message_response_model.json

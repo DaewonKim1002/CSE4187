@@ -1,5 +1,6 @@
 """Aggregate Main profiles and opt-in coupon logit shifts preserve the IRL baseline."""
 import copy
+import json
 
 import numpy as np
 import pandas as pd
@@ -149,3 +150,133 @@ def test_private_conditioning_matches_joint_home_actor_given_role(factory,monkey
     native._reset_candidate(21,0);explicit._reset_candidate(21,0)
     assert native.profile==explicit.profile and native.component==explicit.component
     assert native.rng.bit_generator.state==explicit.rng.bit_generator.state
+
+
+def _canonical_env(factory, tmp_path, monkeypatch, kind="P"):
+    monkeypatch.setattr(population_timing, 'materialize_visit_timing', lambda value, source: value)
+    def edit(model):
+        population_edit(model)
+        model['latent_shopping']['component_offsets'] = [[1., 2., 3., 4.], [5., 6., 7., 8.]]
+    native = factory(edit=edit, horizon_days=28)
+    config = copy.deepcopy(native.config)
+    artifact = tmp_path / 'canonical.json'
+    artifact.write_text('{}')
+    receipt = tmp_path / 'receipt.json'
+    group = {'receipts': 1, 'redeemed': 1, 'response_probability': 1., 'redemption_delay_days': [0]}
+    receipt.write_text(json.dumps({'schema_version': 1, 'type': 'tianchi_o2o_descriptive_response',
+        'discount_rate': .1, 'window_days': 30, 'inactivity_days': 28,
+        'groups': {name: group for name in ('pooled', 'no_observed_purchase', 'purchased_within_28d', 'lapsed_purchase')}}))
+    config['source_simulation'].update(choice_model='fixed_irl_critic', canonical_type_model_path=str(artifact),
+        coupon_response_model_path=str(receipt), coupon_effect_calibration={'contact_days': 14,
+            'contact_visit_lift': .06, 'induced_purchase_log_odds': -.12, 'price_days': 12,
+            'price_purchase_log_odds': .25, 'redemption_odds_multiplier': 1.})
+    monkeypatch.setattr(main.population_response, 'load_response', lambda *args: {'fixture': True})
+    calls = []
+    def sample(model, coefficients, persona, rng):
+        calls.append((coefficients.copy(), persona, float(rng.random())))
+        return {'canonical_type': kind, 'canonical_probabilities': [.1, .4, .2, .3],
+                'latent_coefficients': coefficients.tolist()}
+    monkeypatch.setattr(main.population_response, 'sample_response', sample)
+    def effect(model, kind, component):
+        sign = main.population_response.effect_sign(kind)
+        return {'purchase_offset': sign * .25, 'return_offset': sign * .5, 'strength': 4.}
+    monkeypatch.setattr(main.population_response, 'effect_response', effect)
+    env = main.MainCampaignEnv(config, warmup_days=30, min_history_days=0, horizon_days=28)
+    return env, native, calls
+
+
+def test_canonical_irl_type_precedes_warmup_persists_and_stays_private(factory, tmp_path, monkeypatch):
+    env, native, calls = _canonical_env(factory, tmp_path, monkeypatch)
+    original_run = env._run_until
+    def run(until):
+        assert 'canonical_type_response' in env.state
+        original_run(until)
+    monkeypatch.setattr(env, '_run_until', run)
+    native.reset(7)
+    env.reset(7)
+    assert len(calls) == 1 and calls[0][1] == 'buyer'
+    np.testing.assert_array_equal(calls[0][0][:4], env.latent['component_offsets'][env.component])
+    np.testing.assert_array_equal(env.theta[:4], np.zeros(4))
+    for name in main.RAW_COLUMNS:
+        pd.testing.assert_frame_equal(env.tables[name], native.tables[name])
+    private = copy.deepcopy(env.state['canonical_type_response'])
+    clone = copy.deepcopy(env)
+    assert clone.state['canonical_type_response'] is not env.state['canonical_type_response']
+    clone.state['canonical_type_response']['latent_coefficients'][0] = 999.
+    assert env.state['canonical_type_response'] == private
+    env.advance(1, 7)
+    assert env.state['canonical_type_response'] == private and len(calls) == 1
+    assert env.tables['orders'].empty  # A selected redemption never manufactures a purchase.
+    assert env._features().shape == (39,)
+    assert all(not {'canonical_type', 'latent_coefficients', 'canonical_probabilities', 'purchase_offset', 'return_offset', 'strength'} & set(env.tables[name])
+               for name in main.RAW_COLUMNS)
+    monkeypatch.setattr(env, '_run_until', original_run)
+    env.reset(7)
+    assert len(calls) == 2 and calls[0][2] == calls[1][2]
+    assert env.state['canonical_type_response'] == private
+    with pytest.raises(ValueError, match='explicit coupon hooks'):
+        main.MainCampaignEnv(env.config, warmup_days=30, min_history_days=0,
+            response_sampler=lambda *_: {})
+
+
+@pytest.mark.parametrize('kind, sign', [('P', 1), ('SD', -1), ('ST', 0), ('LC', 0)])
+def test_canonical_types_control_native_purchase_and_return_signs(factory, tmp_path, monkeypatch, kind, sign):
+    env, _, _ = _canonical_env(factory, tmp_path, monkeypatch, kind)
+    env.reset(7)
+    at = env.now
+    assert env._offsets(at) == {env.purchase_shift_name: 0., 'return_logit_shift': 0.}
+    env.advance(1, 1)
+    env._window['logit'] = 0.
+    shifts = env._offsets(at + pd.Timedelta(days=1))
+    assert shifts[env.purchase_shift_name] == pytest.approx(sign)
+    assert np.sign(shifts['return_logit_shift']) == sign
+    assert env._offsets(at + pd.Timedelta(days=35)) == {env.purchase_shift_name: 0., 'return_logit_shift': 0.}
+    # The default hook reaches the actual fixed-critic action distribution.
+    env._policy = np.array([[.5, 0., 0., .5, 0.], [0., 0., 0., 0., 1.]])
+    env._shifted_policies = {0.: env._policy}
+    env._active = {'decisions': 0, 'last_at': env.now, 'window_upper': env.episode_end, 'next_start': None}
+    monkeypatch.setattr(env, '_context', lambda session: {})
+    monkeypatch.setattr(main.shopping, 'policy', lambda *args, **kwargs: dict(zip(main.shopping.ACTIONS, [0., 0., 0., 0., 1.])))
+    monkeypatch.setattr(env, '_close_session', lambda reason: None)
+    env._plan()
+    shifted = env._shifted_policies[float(sign)][0, 3]
+    assert np.sign(shifted - .5) == sign
+
+
+def test_paper_kernel_decays_by_receipt_week_and_keeps_used_expired_receipt_memory(factory, tmp_path, monkeypatch):
+    env, _, _ = _canonical_env(factory, tmp_path, monkeypatch)
+    env.reset(7)
+    at = env.now
+    env.advance(1, 1)
+    for day, exposure in ((0, 1.), (7, .8), (14, .6), (21, .4), (28, .2), (35, 0.), (42, 0.)):
+        offsets = env._offsets(at + pd.Timedelta(days=day))
+        assert offsets[env.purchase_shift_name] == pytest.approx(exposure)
+        assert offsets['return_logit_shift'] == pytest.approx(2 * exposure)
+    env._receipts[0]['used'] = True
+    env._receipts[0]['expires_at'] = at
+    assert env._offsets(at + pd.Timedelta(days=28))[env.purchase_shift_name] == pytest.approx(.2)
+    env._receipts.append({**env._receipts[0], 'sent_at': at + pd.Timedelta(days=7)})
+    assert env._offsets(at)[env.purchase_shift_name] == pytest.approx(1.)  # Future sending is unavailable.
+    assert env._offsets(at + pd.Timedelta(days=7))[env.purchase_shift_name] == pytest.approx(np.sqrt(.8**2 + 1.))
+    env.state['canonical_type_response']['strength'] = 0.
+    assert env._offsets(at + pd.Timedelta(days=7)) == {env.purchase_shift_name: 0., 'return_logit_shift': 0.}
+
+
+def test_receipt_decay_refreshes_cached_gate_at_actual_start_without_new_noise(factory, tmp_path, monkeypatch):
+    env, _, _ = _canonical_env(factory, tmp_path, monkeypatch)
+    env.reset(7)
+    at = env.now
+    env.advance(1, 1)
+    env._active = None
+    candidates = [at + pd.Timedelta(days=day) for day in (7, 14, 21, 28)]
+    env._window = {'lower': at, 'upper': at + pd.Timedelta(days=30), 'potential': candidates,
+        'index': 0, 'logit': 0., 'draw': .65, 'entry': False, 'scope': 'fixture'}
+    env._next_window = env._window['upper']
+    env._last_start = at
+    started = []
+    monkeypatch.setattr(env, '_start_session', lambda when, next_start: started.append(when))
+    visit_noise = copy.deepcopy(env.visit_rng.bit_generator.state)
+    for day in (7, 14, 21, 28):
+        env._run_until(at + pd.Timedelta(days=day, seconds=1))
+    assert started == candidates[:3]  # The decayed effect fails the same .65 draw in week 5.
+    assert env._window['draw'] == .65 and env.visit_rng.bit_generator.state == visit_noise
