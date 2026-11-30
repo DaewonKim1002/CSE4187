@@ -140,7 +140,7 @@ clv = predict_clv("artifacts/features", ledger="artifacts/small/raw.sqlite", mod
 * 학습은 입력이 있는 묶음만 쓰고, 뺀 묶음을 `registry.json → skipped_feature_groups`에 남긴다. 번들은 학습한 피처 목록을 저장하므로, 그 입력이 없는 데이터로 예측하면 조용히 넘어가지 않고 오류를 낸다. 기존 17개 번들은 그대로 예측된다.
 * 기본 17개만 쓰려면 `--config clv/configs/base_features.json`을 쓴다.
 * 고른 근거: 시뮬레이터 세 버전(`d1992c4`, `5ed518a`, `4587ea9`)에서 seed 42 교차검증으로 묶음 조합을 비교하고 seed 43으로 확인했다. 세션 길이·방문 간격과 리뷰 묶음은 세 번 모두 이득이 없어 뺐다. 활동은 구매 횟수, 52주 이력은 주문 금액 예측을 일관되게 개선했고, `cart_state`는 PR #15 이후 주문 금액·4주 금액 순위를 개선했다. `4587ea9`는 장바구니 대량 결제 문제(이슈 #18)로 금액 꼬리가 비정상이라 최종 성능은 수정된 시뮬레이터에서 다시 확인한다.
-* 시뮬레이터가 바뀌면 `clv/scripts/retrain_on_simulator.sh <simulator 디렉터리> <출력 루트>`로 seed 42·43 데이터를 다시 만들고 확장·기본 번들을 새 경로에 학습·평가·비교한다(이어 달리기, 기존 전달 번들은 건드리지 않음).
+* 시뮬레이터가 바뀌면 `clv/scripts/retrain_on_simulator.sh <simulator 디렉터리> <출력 루트>`로 seed 42·43 데이터를 다시 만들고 확장·기본 번들을 새 경로에 학습·평가·비교한다(이어 달리기). 마지막에 확장 번들을 `artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>`으로 패키징한다(`clv/scripts/package_bundle.py`: 체크섬 대상 파일·모델 카드·평가 보고서, seed 43 검증 보고서, 데이터 출처, 수치만 옮긴 README). 같은 이름이 있으면 덮어쓰지 않고, 체크섬 대조와 모든 모델 로드를 통과해야 만든다. `PACKAGE=0`이면 패키징을 건너뛴다.
 
 ## 모델 (WBS 4.4\~4.5)
 

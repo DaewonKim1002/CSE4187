@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # 시뮬레이터가 바뀌면 같은 조건(population.yaml, 20,000명, 104주, 쿠폰 없음)으로 seed 42(학습)·43(평가) 데이터를
-# 다시 만들고, CLV 확장 피처(38개) 번들과 기본 17개 비교 번들을 새 경로에 학습·평가한다.
-# 저장소의 기존 전달 번들(clv/artifacts)은 읽지도 바꾸지도 않는다.
+# 다시 만들고, CLV 확장 피처(38개) 번들과 기본 17개 비교 번들을 새 경로에 학습·평가한 뒤, 확장 번들을
+# clv/artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>에 후보 번들로 패키징한다
+# (clv/scripts/package_bundle.py). 기존 번들과 전달 번들(HANDOFF_BUNDLE)은 바꾸지 않는다.
 #
 # 사용: clv/scripts/retrain_on_simulator.sh <시뮬레이터 checkout의 simulator 디렉터리> <출력 루트>
 #   예: clv/scripts/retrain_on_simulator.sh ../CSE4187-sim/simulator results/retrain
-#   PYTHON 환경 변수로 인터프리터를 바꿀 수 있다(기본 python). 완료된 단계는 건너뛴다(이어 달리기).
-#   데이터 생성에 시드당 30분 안팎이 걸리므로 tmux 안에서 실행한다.
+#   PYTHON 환경 변수로 인터프리터를 바꿀 수 있다(기본 python). PACKAGE=0이면 패키징을 건너뛴다.
+#   완료된 단계는 건너뛴다(이어 달리기). 데이터 생성에 시드당 30분 안팎이 걸리므로 tmux 안에서 실행한다.
 set -euo pipefail
-[ $# -eq 2 ] || { sed -n '2,9p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,10p' "$0"; exit 2; }
 py=${PYTHON:-python}
 sim=$(cd "$1" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -84,4 +85,19 @@ for name in ("extended", "base"):
           f" | 4w default {gross.get('model')}")
 print("details:", out)
 PY
+artifact=$repo/clv/artifacts/population-104w-n20000-seed42-none-$rev
+if [ "${PACKAGE:-1}" = 0 ]; then
+  log "PACKAGE=0: skip packaging"
+elif [ -d "$artifact" ]; then
+  # 같은 학습 결과를 이미 패키징했으면 건너뛰고, 다른 내용이면 덮어쓰지 않고 멈춘다.
+  cmp -s "$out/bundle-extended/model_card.json" "$artifact/model_card.json" \
+    || { log "$artifact holds a different bundle; not overwritten"; exit 1; }
+  log "already packaged: $artifact"
+else
+  log "package bundle-extended -> $artifact"
+  "$py" -m clv.scripts.package_bundle "$out/bundle-extended" "$artifact" \
+    --simulator-commit "$(git -C "$sim" rev-parse HEAD)" --data "학습=$train" --data "평가=$holdout" \
+    --holdout-eval "$out/evaluate_extended_seed43.json" --base-eval "$out/evaluate_base_seed43.json" \
+    --compare "$out/compare_base_vs_extended_seed43.json" > /dev/null
+fi
 log "done"

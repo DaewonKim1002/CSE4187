@@ -115,3 +115,34 @@ def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_pa
     base = train(features, dataset, tmp_path / "clv-base", CLVConfig.from_dict({**FAST, "feature_set": "base"}))
     assert base["predictors"] == list(PREDICTOR_FEATURES) and base["skipped_feature_groups"] == []
     assert len(predict(bare, dataset, tmp_path / "clv-base")) > 0
+
+
+def test_packaged_bundle_holds_only_checksummed_files_and_predicts(simulated, tmp_path):
+    """패키징한 번들은 체크섬 대상·모델 카드·평가 보고서만 담고 바로 예측한다. 있는 디렉터리나 바뀐 번들은 거부한다."""
+    pytest.importorskip("xgboost")
+    from clv.bundle import read_model_card
+    from clv.scripts.package_bundle import main as package
+
+    dataset, features = simulated
+    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    run = tmp_path / "run"
+    (run / "features").mkdir(parents=True)
+    shutil.copy(features / "manifest.json", run / "features" / "manifest.json")
+    (run / "validate.json").write_text('{"valid": true}')
+    target = tmp_path / "artifacts" / "candidate"
+    target.parent.mkdir()
+    package([str(tmp_path / "clv"), str(target), "--simulator-commit", "abc1234def", "--data", f"학습={run}"])
+    card = read_model_card(target)
+    files = {path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()}
+    assert files == {*card["files_sha256"], "model_card.json", "reports/evaluation.json", "README.md",
+                     "reports/verification/data.json"}
+    sources = json.loads((target / "reports/verification/data.json").read_text())
+    assert sources["runs"]["학습"]["valid"] is True and sources["simulator_commit"] == "abc1234def"
+    assert "`abc1234`" in (target / "README.md").read_text()
+    assert predict(features, dataset, target).equals(predict(features, dataset, tmp_path / "clv"))
+    with pytest.raises(FileExistsError, match="never overwritten"):
+        package([str(tmp_path / "clv"), str(target)])
+    (tmp_path / "clv" / "splits.csv").write_text("changed")
+    with pytest.raises(ValueError, match="changed after training"):
+        package([str(tmp_path / "clv"), str(tmp_path / "artifacts" / "other")])
+    assert sorted(path.name for path in target.parent.iterdir()) == ["candidate"]  # 실패한 임시 디렉터리를 남기지 않는다
