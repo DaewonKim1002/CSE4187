@@ -159,7 +159,11 @@ def load_run_spec(path: str | Path) -> RunSpec:
         if "planning" in options:
             plan = options["planning"]
             if stage == "final_runner":
-                _object(plan, "planning", {"reporting", "history_policy"}, {"solver_config"})
+                cohort_fields = _TABLES | {"history_context"}
+                _object(plan, "planning", {"reporting", "history_policy"}, {"solver_config"} | cohort_fields)
+                _require(not (plan.keys() & cohort_fields) or cohort_fields <= plan.keys(),
+                         "Runner requires eligibility, coupons, redemptions and history_context together")
+                _paths(plan, _TABLES, path.parent)
             else:
                 _object(plan, "planning", _TABLES | {"budget", "algorithm", "history_context", "reporting", "history_policy"},
                         {"solver_config", "hybrid_config", "cost_inputs", "cost_metadata"})
@@ -350,13 +354,13 @@ def _policy(document):
     return policy
 
 
-def _plan(options, *, tables):
+def _plan(options):
     types = _PLANNING | _DECLARATIONS | {"hybrid_config": HybridConfig}
     result = {name: _construct(types[name], value) for name, value in options.items() if name in types}
-    if tables:
+    if "algorithm" in options:
         result["algorithm"] = options["algorithm"]
-        for name in options.keys() & (_TABLES | {"cost_inputs"}):
-            result[name] = pd.read_parquet(_existing(options[name], name))
+    for name in options.keys() & (_TABLES | {"cost_inputs"}):
+        result[name] = pd.read_parquet(_existing(options[name], name))
     return result
 
 
@@ -384,7 +388,7 @@ def _runner_stage(document, options, models, profile):
     if "training_customer_ids" in options:
         runner["training_customer_ids"] = _customer_ids(
             _read_json(_existing(options["training_customer_ids"], "training_customer_ids")), "training_customer_ids")
-    return {"runner": runner, "models": models, "planning": _plan(options["planning"], tables=False) | {"profile": profile}}
+    return {"runner": runner, "models": models, "planning": _plan(options["planning"]) | {"profile": profile}}
 
 
 def resolve_stage_inputs(spec: RunSpec, stage: str) -> dict:
@@ -422,7 +426,7 @@ def resolve_stage_inputs(spec: RunSpec, stage: str) -> dict:
                 analysis["model_config"] = _construct(ResidualConfig, options["model_config"])
             result.update(analysis=analysis, candidates=options["candidates"])
         else:
-            plan = _plan(options["planning"], tables=True)
+            plan = _plan(options["planning"])
             if stage == "final_evaluation":
                 result.update(source=source, planning=plan | {"profile": profile})
             else:

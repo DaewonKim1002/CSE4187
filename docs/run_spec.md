@@ -86,3 +86,55 @@ Each publication takes `dataset_directory` and `feature_directory`. Optional `da
 The Runner already produces a Manifest, analysis and a verification receipt. Use its existing reader and analyzers in the authorized evaluation stage. The run declaration does not run inference, search, generate simulator data, choose a winning policy, or grant execution approval. The selected policy is stored in the existing policy JSON format. Its configuration fingerprint can be pinned separately. Previous decisions and costs belong to their original population.
 
 Official Weekly Uplift and independent cost/evaluation publications must be supplied before the corresponding real stages can run. The configuration and fixture tests do not attest actual model performance, independent assignment, or the time at which a policy or cost estimate was frozen.
+
+## Execute stages with the CLI
+
+Install the project's supported Python dependencies in an existing environment. The verified Simulator imports must be importable, for example from an editable Simulator installation or with the repository root and `simulator/src` on `PYTHONPATH`. The report uses the existing Matplotlib dependency. For production model inference install the dependencies for each declared official producer and supply compatible frozen artifacts. The cost and report commands do not need model inference.
+
+Run from the repository root or within the installed environment. The legacy `python -m final_strategy --features ... --predictions ... --config ... --output ...` interface remains available.
+
+```sh
+python -m final_strategy run validate --spec run_spec.json
+python -m final_strategy run cost --spec run_spec.json
+python -m final_strategy run phase-c --spec run_spec.json
+python -m final_strategy run search --spec run_spec.json
+python -m final_strategy run select --spec run_spec.json --candidate-id P0
+python -m final_strategy run experiment --spec runs/example/select/run-spec.json
+python -m final_strategy run report --spec runs/example/select/run-spec.json
+```
+
+These commands invoke one stage at a time. Use a verified candidate ID that was evaluated by the fixed-log search. The selected spec is a new file. The development spec and search output are kept intact. The draft above illustrates cost and Runner settings. To run all stages add `phase_c_development` and `policy_search` publication references and their stage blocks using the fields in the preceding section.
+
+| Stage | Default location under `output_directory` | Main files |
+| --- | --- | --- |
+| validate | no output directory | JSON status on stdout |
+| cost | `cost/` | `frozen-costs.json`, `cost-evaluation.json` |
+| phase-c | `phase-c/` | `analysis.json`, `candidates.json`, `policies/*.json` |
+| search | `search/` | `fixed-log.json` with IPS and P0 comparisons, `phase-a-b.json`, candidate rules |
+| select | `select/` | `selected-policy.json`, `selection.json`, `run-spec.json` |
+| experiment | `experiment/` | completed Runner bundle at `bundle/`, or Runner failure evidence |
+| report | `report/` | `arms.csv`, `comparisons.csv`, `summary.json`, `metrics.png` |
+
+Each written stage records a status and references in `stage-manifest.json`. Completed upstream artifacts are checked against the current declaration, file hashes, and the relevant existing source verifiers before reuse. References to models and inputs are recorded as paths and hashes. They are not included as copies of those files. `search`, `select` and `report` accept `--source` to reuse a completed Phase C directory, search directory or Runner bundle. `search` and `experiment` accept `--cost-source` for a completed cost stage. A retry takes a new `--output` directory. Update downstream arguments when consuming outputs from a retry. Exit status 1 indicates execution failure. CLI usage errors and stages that produce only a held result use exit status 2. A failed stage directory is retained for inspection.
+
+To run the final experiment through the CLI add these four fields to `stages.final_runner.planning` together. They must describe the **new baseline's exact IDs, snapshots, cutoff, raw SHA and history** and are checked by the existing Runner. This example uses illustrative paths and identifiers.
+
+```json
+{
+  "eligibility": "final-cohort/eligibility.parquet",
+  "coupons": "final-cohort/coupons.parquet",
+  "redemptions": "final-cohort/redemptions.parquet",
+  "history_context": {
+    "dataset_id": "declared-baseline",
+    "raw_database_sha256": "declared-baseline-raw-sha",
+    "observed_until_at": "2027-01-04T00:00:00+09:00",
+    "source_id": "verified-history",
+    "version": "1",
+    "known_at": "2027-01-04T00:00:00+09:00"
+  }
+}
+```
+
+With the Python API, `run_workflow(..., prepare_planning=callback)` can supply these four declarations after the baseline is generated. The callback receives copies of the Feature and CLV history frames and returns only the four existing cohort inputs. It does not supply a policy or a cost table. The workflow obtains the official producers' raw batches and uses independent training costs, the saved cost freeze and an audited none baseline to re-estimate costs. Missing eligibility/history cannot default to all eligible. Use `training_customer_ids` when a combined upstream roster is available in the same namespace. The official producer overlap and Runner checks remain in effect.
+
+The report copies the original ITT and comparison results, including Holm status and the unadjusted Newcombe–Wilson interval. Empty CSV cells and JSON nulls identify unavailable values. Realized budget utilization is a decimal ratio encoded as a string and the chart displays it as a percentage. The report retains source currency, amount unit and solver timers. Read the reported ROI hold reason before interpreting financial outcomes. Reporting only verifies the completed bundle and does not regenerate a cohort or run inference.
