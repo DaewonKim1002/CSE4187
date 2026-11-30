@@ -560,10 +560,16 @@ class MainCampaignEnv:
                                  model=self.return_model)
         eta = self.state["return_state"].value_at(lower) if self.return_state_model is not None else 0.
         logit = _logit(return_probability(self.return_model, context)) + self.theta[4] + eta
-        prior = any(lower - pd.Timedelta(days=self.activity_days) <= at < lower for at in starts)
+        prior_count = sum(lower - pd.Timedelta(days=self.activity_days) <= at < lower for at in starts)
+        prior = prior_count > 0
         entry = lower == self.origin
         timing_key = self.profile["home_group"] if self.population is not None else self.source_profile_id
-        offsets, scope = sample_session_offsets(self.timing_model, timing_key, entry, prior, self.visit_rng)
+        timing_context = {"prior_session_count": prior_count} if self.timing_model.get("schema_version") in (3, 4) else {}
+        if self.timing_model.get("schema_version") == 4:
+            span = pd.Timedelta(days=self.activity_days)
+            timing_context["older_session_count"] = (sum(lower - 2 * span <= at < lower - span for at in starts)
+                                                       if lower - 2 * span >= self.origin_clock else None)
+        offsets, scope = sample_session_offsets(self.timing_model, timing_key, entry, prior, self.visit_rng, **timing_context)
         if entry and self.source_observation_mode == "first_observed_entry_conditioned":
             if not offsets:
                 raise ValueError("conditioned first-observed entry requires a nonempty schedule")
@@ -576,6 +582,11 @@ class MainCampaignEnv:
         potential = [at for at in potential if max(lower, self.origin) <= at < upper]
         self._window = {"lower": lower, "upper": upper, "potential": potential, "index": 0,
             "logit": logit, "draw": float(self.visit_rng.random()), "entry": entry, "scope": scope}
+        if timing_context:
+            self._window["prior_session_count_4w"] = prior_count
+            if "older_session_count" in timing_context:
+                self._window["older_session_count_4w"] = timing_context["older_session_count"]
+                self._window["history_complete_8w"] = timing_context["older_session_count"] is not None
         self._next_window = upper
         if not entry:
             self._gate(lower)

@@ -463,6 +463,11 @@ class EcommerceSimulator:
             runtime_hashes["fit_visit_timing"] = hashlib.sha256(path.read_bytes()).hexdigest()
         if source_observation_mode == "first_observed_entry_conditioned" and visit_timing_model is None:
             raise ValueError("conditioned first-observed entry requires its fitted source visit timing")
+        count_conditioned_timing = (visit_timing_model is not None and visit_timing_model.get("schema_version") in (3, 4))
+        memory_timing = visit_timing_model is not None and visit_timing_model.get("schema_version") == 4
+        if memory_timing:
+            path = Path(__file__).parents[1] / "irl" / "visit_count_memory.py"
+            runtime_hashes["visit_count_memory"] = hashlib.sha256(path.read_bytes()).hexdigest()
         message_path = Path(self.config["toy"]["message_model_path"])
         message = json.loads(message_path.read_text())
         response_path = settings.get("coupon_response_model_path")
@@ -748,6 +753,17 @@ class EcommerceSimulator:
                     heapq.heappush(state["review_queue"], (at, len(state["review_diagnostics"]), detail))
             state["prior_orders"].append(purchased_at)
 
+        def timing_context_at(local, at):
+            if not count_conditioned_timing:
+                return {}
+            clocks = [row["started_at"] for row in local["sessions"]]
+            context = {"prior_session_count": sum(at - activity_window <= when < at for when in clocks)}
+            if memory_timing:
+                # Missing pre-observation history uses the declared four-week fallback, never invented zeros.
+                context["older_session_count"] = (sum(at - 2 * activity_window <= when < at - activity_window for when in clocks)
+                                                   if at - 2 * activity_window >= start else None)
+            return context
+
         def user_segment(uid, profile, signed, lower, upper, probability, state, local, treatment=False,
                          baseline_probability=None, history_starts=None):
             """Fitted activity-window probability, conditional timing and shopping choice."""
@@ -772,9 +788,11 @@ class EcommerceSimulator:
                 count, when = len(scheduled), scheduled[0]
             elif visit_timing_model is not None:
                 entry = lower <= signed < upper
-                prior_active = any(lower - activity_window <= row["started_at"] < lower for row in local["sessions"])
+                prior_count = sum(lower - activity_window <= row["started_at"] < lower for row in local["sessions"])
+                prior_active = prior_count > 0
                 timing_key = profile["home_group"] if population is not None else profile["profile_id"]
-                offsets, scope = sample_session_offsets(visit_timing_model, timing_key, entry, prior_active, rng)
+                timing_context = timing_context_at(local, lower)
+                offsets, scope = sample_session_offsets(visit_timing_model, timing_key, entry, prior_active, rng, **timing_context)
                 timing_scopes[scope] += 1
                 if entry and source_observation_mode == "first_observed_entry_conditioned":
                     if not offsets:
@@ -1172,16 +1190,26 @@ class EcommerceSimulator:
                 LOGGER.info("Eligible history: %s/%s customers (%s candidates)", len(donors), n_customers, candidates)
         if len(donors) != n_customers:
             raise ValueError("unable to populate the eligible active-customer panel; check min_customer_history_days and observation period")
+        if count_conditioned_timing:
+            for _, _, _, _, state, local in donors:
+                state["snapshot_timing_context"] = timing_context_at(local, t0)
         snapshot_logits = np.array([source_return_logit(local, index, t0, state) for _, index, _, _, state, local in donors])
         if return_state_model is not None:
             for _, _, _, _, state, _ in donors:
                 state["return_eta_at_snapshot"] = state["return_dynamics"].value_at(t0)
         outcome_shift = _calibration(snapshot_logits, target) if target is not None else 0.
         if coupon_effects is not None and canonical_model is None:
-            contact_keys = [profile["home_group"] if population is not None else profile["profile_id"]
-                            for _, _, profile, _, _, _ in donors]
-            contact_shares = {key: first_session_share(visit_timing_model, key, True, coupon_effects["contact_days"])
-                              for key in sorted(set(contact_keys))}
+            if count_conditioned_timing:
+                contact_keys = [uid for uid, *_ in donors]
+                contact_shares = {uid: first_session_share(visit_timing_model,
+                    profile["home_group"] if population is not None else profile["profile_id"],
+                    True, coupon_effects["contact_days"], **state["snapshot_timing_context"])
+                    for uid, _, profile, _, state, _ in donors}
+            else:
+                contact_keys = [profile["home_group"] if population is not None else profile["profile_id"]
+                                for _, _, profile, _, _, _ in donors]
+                contact_shares = {key: first_session_share(visit_timing_model, key, True, coupon_effects["contact_days"])
+                                  for key in sorted(set(contact_keys))}
             support = coupon_calibration.calibrate_contact_support(
                 snapshot_logits + outcome_shift, np.array([contact_shares[key] for key in contact_keys]),
                 support, response_weights, coupon_effects["contact_visit_lift"])
@@ -1248,10 +1276,12 @@ class EcommerceSimulator:
             if canonical_model is not None:
                 key = profile["home_group"]
                 private = state["canonical_type_response"]
+                timing_context = state["snapshot_timing_context"] if count_conditioned_timing else {}
                 coupon_return = paper_return_probability(baseline_return, private["return_offset"], private["strength"],
-                                                         visit_timing_model, key, activity_days)
+                                                         visit_timing_model, key, activity_days, **timing_context)
             elif coupon_effects is not None:
-                key = profile["home_group"] if population is not None else profile["profile_id"]
+                key = (uid if count_conditioned_timing else
+                       profile["home_group"] if population is not None else profile["profile_id"])
                 coupon_return = baseline_return + (coupon_return - baseline_return) * contact_shares[key]
             diagnostic_rows.append({"customer_id": uid, "source_profile_id": profile["profile_id"],
                 "home_persona": profile["home_group"],
@@ -1259,6 +1289,11 @@ class EcommerceSimulator:
                 f"no_coupon_return_probability_{activity_days}d": baseline_return,
                 f"coupon_return_probability_{activity_days}d": coupon_return,
                 "intervention_logit_shift": shift})
+            if count_conditioned_timing:
+                diagnostic_rows[-1]["timing_prior_session_count_4w"] = state["snapshot_timing_context"]["prior_session_count"]
+                if memory_timing:
+                    diagnostic_rows[-1]["timing_older_session_count_4w"] = state["snapshot_timing_context"]["older_session_count"]
+                    diagnostic_rows[-1]["timing_history_complete_8w"] = state["snapshot_timing_context"]["older_session_count"] is not None
             if canonical_model is not None:
                 private = state["canonical_type_response"]
                 diagnostic_rows[-1].update(canonical_coupon_return_offset=private["return_offset"],
@@ -1434,6 +1469,8 @@ class EcommerceSimulator:
             "visit_timing": ({"model_path": str(visit_timing_path), "model_sha256": hashlib.sha256(visit_timing_bytes).hexdigest(),
                 "type": visit_timing_model["type"], "scope_counts_all_attempts": dict(timing_scopes),
                 "horizon_days": activity_days,
+                **({"count_conditioning": visit_timing_model["count_conditioning"]} if count_conditioned_timing else {}),
+                **({"count_memory": visit_timing_model["count_memory"]} if memory_timing else {}),
                 "clock": (f"synthetic {activity_days}d schedules generated from population histograms; partial windows clipped without resampling"
                           if population is not None else f"native joint {activity_days}d start offsets; entry first-observed-day UTC anchor; regular windows KST midnight; partial windows clipped without resampling"),
                 "collision": "ties retained; later scheduled start right-censors earlier shopping choices; no time compression"}

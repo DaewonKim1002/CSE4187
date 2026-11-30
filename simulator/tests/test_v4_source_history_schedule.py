@@ -62,7 +62,7 @@ def test_engine_generates_past_actions_at_bound_starts_and_does_not_force_return
     model['latent_shopping']={'type':'fixture','mixture_weights':[1.], 'discount':.95,
         'regularization':.01,'state_count':1,'feature_names':[]}
     actor=tmp_path/'actor.json';actor.write_text(json.dumps(model))
-    clock=tmp_path/'clock.json';clock.write_text(json.dumps({'source':model['source'],'type':'fixture'}))
+    clock=tmp_path/'clock.json';clock.write_text(json.dumps({'source':model['source'],'type':'fixture','horizon_days':30}))
     head=Path(config['source_simulation']['return_model_path'])
     return_model=json.loads(head.read_text());return_model.update(intercept=-100.,cold_start_probability=0.)
     target=tmp_path/'return.json';target.write_text(json.dumps(return_model))
