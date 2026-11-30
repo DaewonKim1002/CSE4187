@@ -241,7 +241,7 @@ def predict_weekly_inputs(feature_directory, *, retention_bundle, raw_dataset, u
     _require(features.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
              and features.as_of_at.nunique() == 1, "expected a single weekly Feature Store")
     retention = predict_retention(retention_bundle, raw_dataset, features.as_of_at.iloc[0])
-    uplift = predict_uplift(uplift_model, feature_directory, allow_training_customers=False)
+    uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False)
     clv = predict_clv(feature_directory, model_dir=clv_model_dir, ledger=raw_dataset,
                       allow_training_customers=False, require_control_only=True, require_gross_4w=False)
     return adapt_weekly_predictions(features, retention=retention, uplift=uplift, clv=clv,
