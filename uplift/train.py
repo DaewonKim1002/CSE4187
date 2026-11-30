@@ -21,16 +21,18 @@ LEARNERS = {"tlearner": TLearner, "xlearner": XLearner, "hlearner": HLearner}
 MODEL_VERSION = "kit36-purchase28d-v1"
 
 
-def load_training_input(path, n, seed, *, ledger=None):
+def load_training_input(path, n, seed, *, ledger=None, feature_set=None):
     """SQLite 피처 저장소, 기존 raw 실행 디렉터리 또는 합성 예제를 읽는다."""
     truth = None
+    if path is not None and ((path / "features.sqlite").is_file() or (path / "feature_store.parquet").is_file()
+            or (path.is_file() and path.name != S.RAW_DATABASE)):
+        return load_feature_dataset(path, ledger=ledger, feature_set=feature_set), truth
+    if feature_set is not None:
+        raise ValueError("Shopping funnel features require --data pointing to a weekly retail Feature Store")
     if path is None:
         print("합성 예제의 수치는 파이프라인 점검용입니다.")
         raw, truth = make_synthetic(n, seed)
         truth = truth.set_index(S.CUSTOMER_ID)["uplift"]
-    elif ((path / "features.sqlite").is_file() or (path / "feature_store.parquet").is_file()
-          or (path.is_file() and path.name != S.RAW_DATABASE)):
-        return load_feature_dataset(path, ledger=ledger), truth
     else:
         raw = load_raw(path.parent if path.is_file() else path)
     if not raw.assignments.assignment_probability.eq(0.5).all():
@@ -51,8 +53,13 @@ def response_segment(pred):
     )
 
 
-def train_and_export(data, out, seed, truth=None):
-    """같은 분할로 세 모델을 학습하고 전체 고객 점수와 평가 고객 지표를 저장한다."""
+def train_and_export(data, out, seed, truth=None, *, learner=None):
+    """같은 분할로 모델을 학습하고 전체 고객 점수와 평가 고객 지표를 저장한다."""
+    learners = LEARNERS if learner is None else {learner: LEARNERS[learner]}
+    contract = data.attrs["input_contract"]
+    features = S.features_for_contract(contract)
+    feature_set = contract.get("uplift_feature_set")
+    model_version = MODEL_VERSION if feature_set is None else f"{feature_set}-purchase28d"
     mature = data.dropna(subset=[S.LABEL])
     if mature.empty:
         raise ValueError("28일간 성과가 관측된 적격 고객이 없다")
@@ -76,14 +83,13 @@ def train_and_export(data, out, seed, truth=None):
     keys.loc[train.index, "split"] = "train"
     keys.loc[test.index, "split"] = "test"
     rows, curves, decile_curves, predictions = [], [], [], []
-    features = S.features_for_version(data.attrs["input_contract"]["feature_version"])
-    for key, cls in LEARNERS.items():
+    for key, cls in learners.items():
         model = cls().fit(train[features], train[S.TREATMENT], train[S.LABEL], propensity)
         from .api import bind_training_contract
         bind_training_contract(model, train)
         model.save(out / f"{key}.pkl")
         pred = model.predict(data[features])
-        predictions.append(keys.join(pred).assign(model=model.name, model_version=MODEL_VERSION,
+        predictions.append(keys.join(pred).assign(model=model.name, model_version=model_version,
                                                   segment=response_segment(pred)))
         test_pred = pred.loc[test.index]
         score = test_pred["uplift_score"]
@@ -113,12 +119,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data", type=Path, help="features.sqlite 또는 시뮬레이터의 features/raw 출력 디렉터리")
     ap.add_argument("--ledger", type=Path, help="별도 features 출력의 원본 raw.sqlite 또는 데이터 디렉터리")
+    ap.add_argument("--feature-set", choices=("kit36", S.SHOPPING_FEATURE_SET), default="kit36")
+    ap.add_argument("--learner", choices=LEARNERS, help="선택한 모델만 학습 (기본값: 세 모델)")
     ap.add_argument("--n", type=int, default=2000, help="입력 생략 시 합성 예제의 고객 수")
     ap.add_argument("--out", type=Path, default=Path("uplift/artifacts"), help="모델 및 CSV 출력 디렉터리")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    data, truth = load_training_input(args.data, args.n, args.seed, ledger=args.ledger)
-    result = train_and_export(data, args.out, args.seed, truth)
+    feature_set = None if args.feature_set == "kit36" else args.feature_set
+    data, truth = load_training_input(args.data, args.n, args.seed, ledger=args.ledger, feature_set=feature_set)
+    result = train_and_export(data, args.out, args.seed, truth, learner=args.learner)
     print(result.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
 

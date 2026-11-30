@@ -36,6 +36,24 @@ PYTHONPATH=simulator/src:. python -m cli v4 features \
 주간 데이터에는 적용하지 않는다. 입력 생략 시 합성 예제는 구현 점검용이며 새 모형 성능의
 증거가 아니다. 학습·평가 분할 시드는 `--seed`로 지정한다(기본0).
 
+### 구매·장바구니 행동 피처
+
+`shopping-funnel-v2`는 KIT36에서 제거 실험으로 확인한 피처 5개를 빼고
+[배정 전 행동 피처 10개](feature.md#25-주간-구매장바구니-피처)를 더해 41개를 사용한다.
+주간 소매 Feature Store와 같은 데이터셋의 `raw.sqlite`가 필요하다.
+X-Learner만 평가하려면 다음과 같이 실행한다.
+
+```bash
+PYTHONPATH=simulator/src:. python -m uplift.train \
+  --data simulator/artifacts/features --ledger simulator/artifacts/small \
+  --feature-set shopping-funnel-v2 --learner xlearner --out uplift/artifacts/shopping-funnel
+```
+
+이 모델을 추론할 때는 `uplift.predict --ledger` 또는
+`predict_for_strategy(..., ledger=...)`에 **추론 고객**의 원장을 전달한다.
+저장된 모델의 피처 계약에 따라 동일하게 계산한다. 저장된 v1 모델은 기존 46개
+입력 계약으로 추론한다.
+
 ## 최종 전략에 구매확률 연결
 
 학습은 기존 T/X/H 구현을 그대로 쓴다. 모델에는 실제 특징 순서와 기간 계약을 저장한다.

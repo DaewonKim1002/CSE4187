@@ -14,14 +14,16 @@ _ELIGIBILITY_DEFINITION = (
 )
 
 
-def load_feature_dataset(path, *, for_training=True, ledger=None):
+def load_feature_dataset(path, *, for_training=True, ledger=None, feature_set=None):
     """One row per eligible customer. An incomplete 28-day outcome stays missing."""
     from .weekly import manifest, load_dataset
     metadata = manifest(path)
     from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION
     if metadata.get("time_spec") is not None or metadata.get("feature_version") in (
             WEEKLY_FEATURE_VERSION, LEGACY_WEEKLY_FEATURE_VERSION):
-        return load_dataset(path, for_training=for_training, ledger=ledger)
+        return load_dataset(path, for_training=for_training, ledger=ledger, feature_set=feature_set)
+    if feature_set is not None:
+        raise ValueError("Shopping funnel features require a weekly retail Feature Store")
     with open_feature_store(path) as connection:
         features = read_kit_features(connection, S.KIT39)
         experiment = pd.read_sql_query("""
