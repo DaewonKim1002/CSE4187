@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 from .features import ACTIONS, sequences
-from .activity import ACTIVITY_FEATURES, activity_features, activity_frames, session_sequences
+from .activity import (ACTIVITY_FEATURES, WEEKLY_ACTIVITY_FEATURES, activity_features, activity_frames,
+                       session_sequences)
 
 
 DEFINITION = "future_no_session_28d_active28d"
@@ -40,7 +41,8 @@ HISTORY_FEATURES = (
     "history_order_count", "history_view_share", "history_cart_share", "history_remove_share", "history_purchase_share",
 )
 EXTRAS.update(dict.fromkeys(HISTORY_FEATURES, "Observed historical summary; see the feature dictionary."))
-EXTRAS.update(dict.fromkeys(ACTIVITY_FEATURES, "Observed activity summary; see the feature dictionary."))
+EXTRAS.update(dict.fromkeys((*ACTIVITY_FEATURES, *WEEKLY_ACTIVITY_FEATURES),
+                            "Observed activity summary; see the feature dictionary."))
 WEEKLY_HISTORY_RENAMES = {"history_active_days": "history_active_weeks",
                         "history_session_rate_30d": "history_session_rate_4w", "session_count_90d": "session_count_13w"}
 WEEKLY_HISTORY_FEATURES = tuple(WEEKLY_HISTORY_RENAMES.get(name, name) for name in HISTORY_FEATURES)
@@ -236,9 +238,16 @@ def read_activity_raw(path, point):
     return frames
 
 
-def _activity(frames, point, metadata):
+def _weekly_public(metadata, config):
+    """Weekly data uses week names and units unless a model fitted before v2 is being served."""
+    from simulate.v4.time_spec import is_weekly
+    return is_weekly(metadata) and not config.get("_legacy_model_boundary", False)
+
+
+def _activity(frames, point, metadata, config):
     _, windows = _feature_contract(metadata)
-    return activity_features(frames, point, windows, aware_utc(metadata["observation_start_at"]))
+    return activity_features(frames, point, windows, aware_utc(metadata["observation_start_at"]),
+                             weekly=_weekly_public(metadata, config))
 
 
 def _needs_activity_frames(config):
@@ -283,9 +292,8 @@ def read_history_features(path, point, *, legacy_model=False):
 
 def enrich(tables, meta, x, config):
     """Join only strict-past behavior to the shared predictor matrix."""
-    from simulate.v4.time_spec import is_weekly
     from simulate.v4.weekly_features import legacy_model_feature_frame, weekly_feature_frame
-    weekly = is_weekly(tables["_metadata"]) and not config.get("_legacy_model_boundary", False)
+    weekly = _weekly_public(tables["_metadata"], config)
     if weekly:
         x = legacy_model_feature_frame(x)
     events = tables["events"]
@@ -352,7 +360,7 @@ def enrich(tables, meta, x, config):
         if meta.as_of_at.nunique() != 1:
             raise ValueError("Session sequences require one common cutoff")
         seqs, truncated = session_sequences(tables["_activity_frames"], meta.as_of_at.iloc[0], meta.customer_id.tolist(),
-                                            windows, config.get("max_length", 128))
+                                            windows, config.get("max_length", 128), weekly=weekly)
     meta = meta.assign(as_of=meta.as_of_at, truncated_groups=truncated)
     tenure = x.observed_tenure_weeks if weekly else x.observed_tenure_days
     meta["history_group"] = pd.cut(tenure, [-np.inf, 4, 13, np.inf] if weekly else [-np.inf, 30, 90, np.inf],
@@ -411,7 +419,7 @@ def training_inputs(config):
     if _needs_activity_frames(config):
         tables["_activity_frames"] = read_activity_raw(config["input_dir"], cutoff)
     if config.get("activity_features", False):
-        tables["_activity"] = _activity(tables["_activity_frames"], cutoff, metadata)
+        tables["_activity"] = _activity(tables["_activity_frames"], cutoff, metadata, config)
     meta, x, seqs = enrich(tables, meta, x, config)
     validation = {"dataset_id": metadata["dataset_id"], "raw_database_sha256": metadata["raw_database_sha256"],
                   "currency": metadata["currency"], "amount_unit": str(metadata["amount_unit"]),
@@ -482,7 +490,9 @@ def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_versi
     config = {**config, "_legacy_model_boundary": legacy_boundary}
     raw_loaded = time.perf_counter()
     profile["verified_raw_prefix_seconds"] = raw_loaded-started
-    profile["session_completion_basis"] = ("generation_session_diagnostics" if "session_diagnostics" in tables
+    # The ledger's own completion contract, when declared, takes precedence in the feature builder.
+    profile["session_completion_basis"] = ("public_session_completion_contract" if metadata.get("session_completion")
+                                           else "generation_session_diagnostics" if "session_diagnostics" in tables
                                            else "recorded_ended_at")
     customers = tables["customers"]
     eligible = eligible_customers(tables, point)
@@ -515,7 +525,7 @@ def prediction_inputs(path, as_of, config, profile=None, *, fitted_feature_versi
     if _needs_activity_frames(config):
         tables["_activity_frames"] = activity_frames(tables, point)
     if config.get("activity_features", False):
-        tables["_activity"] = _activity(tables["_activity_frames"], point, metadata)
+        tables["_activity"] = _activity(tables["_activity_frames"], point, metadata, config)
     public_meta = frame[KEYS + PROVENANCE].copy()
     public_meta["expanded_feature_set_version"] = version
     meta, x, seqs = enrich(tables, public_meta, frame[list(columns)], config)

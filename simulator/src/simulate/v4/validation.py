@@ -18,7 +18,7 @@ from scipy.stats import ks_2samp, wasserstein_distance
 from simulate.v4.data.loader import check_generation_sidecars
 from simulate.v4.irl.fit_shopping import load_source, prepare_source
 from simulate.v4.simulator.coupon_response import sample_redemption_delay, scale_redemption_probability
-from simulate.v4.simulator.outcomes import GENERATION_WINDOW_DAYS, experiment_window_days
+from simulate.v4.simulator.outcomes import experiment_window_days, generation_window_days, outcome_contract
 from simulate.v4.simulator.raw_store import cart_at, load_raw_dataset
 from simulate.v4.simulator.coupon_assignment import validate_coupon_assignments
 from simulate.v4.time_spec import is_weekly,WEEKLY_TIME_SPEC
@@ -46,20 +46,11 @@ def _observation_bound(metadata, name):
 
 
 def _outcome_contract(metadata):
+    definition, days, generated_days = outcome_contract(metadata)
     eligible_days = experiment_window_days(metadata, "eligibility_window_days")
-    generation_definition = f"future_no_session_30d_active{eligible_days}d"
-    definition = metadata.get("definition_id", generation_definition)
-    days = {generation_definition: GENERATION_WINDOW_DAYS, f"future_no_session_28d_active{eligible_days}d": 28}.get(definition)
-    if days is None:
-        raise ValueError("unsupported outcome definition")
-    for field, expected in (("outcome_window_days", days), ("generation_window_days", GENERATION_WINDOW_DAYS),
-                            ("eligibility_window_days", eligible_days)):
-        value = metadata.get(field, expected if days == 30 else None)
-        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value != expected:
-            raise ValueError(f"{field} must match {expected}")
-    if days == 28 and (metadata.get("generation_definition_id") != generation_definition or
-                       not isinstance(metadata.get("parent_dataset_id"), str) or not metadata["parent_dataset_id"].strip()):
-        raise ValueError("28-day outcomes require the original 30-day definition and parent dataset")
+    declared = metadata.get("eligibility_window_days", eligible_days if days == generated_days else None)
+    if isinstance(declared, bool) or not isinstance(declared, (int, np.integer)) or declared != eligible_days:
+        raise ValueError(f"eligibility_window_days must match {eligible_days}")
     return definition, days
 
 
@@ -295,19 +286,20 @@ def audit_auxiliary_events(tables, metadata):
 def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnostics=None):
     """Recalculate outcomes from raw sessions/orders, never from latent diagnostics."""
     definition, outcome_days = _outcome_contract(metadata)
+    generation_days = generation_window_days(metadata)
     eligible_days = experiment_window_days(metadata, "eligibility_window_days")
     coupon_days = experiment_window_days(metadata, "coupon_validity_days")
     min_history_days = metadata.get("min_customer_history_days", 0)
     if isinstance(min_history_days, bool) or not isinstance(min_history_days, (int, np.integer)) or min_history_days < 0:
         raise ValueError("min_customer_history_days must be a nonnegative integer")
-    required_labels = {"customer_id", "churn", "retained", "future_retained", "future_revenue_30d",
+    required_labels = {"customer_id", "churn", "retained", "future_retained", f"future_revenue_{generation_days}d",
                        "future_revenue_12m", "as_of_at", "outcome_end_at", "is_censored", "definition_id"}
     required_assignments = {"customer_id", "treatment", "as_of_at", "assigned_at", "assignment_probability",
                             "actual_sent", "coupon_id", "send_cost_minor"}
     if labels.empty or not required_labels <= set(labels) or not required_assignments <= set(treatments):
         raise ValueError("explicit labels and randomized assignment sidecars are required")
-    if outcome_days == 28 and not {"future_revenue_28d", "future_revenue"} <= set(labels):
-        raise ValueError("28-day labels must expose future_revenue_28d and the default revenue alias")
+    if (outcome_days != generation_days or generation_days == 28) and not {f"future_revenue_{outcome_days}d", "future_revenue"} <= set(labels):
+        raise ValueError("labels must expose their outcome-window revenue and the default revenue alias")
     labels = _frame_times(labels, ["as_of_at", "outcome_end_at"])
     treatments = _frame_times(treatments, ["as_of_at", "assigned_at"])
     if labels.duplicated(["customer_id", "as_of_at"]).any() or treatments.duplicated(["customer_id", "as_of_at"]).any():
@@ -360,10 +352,10 @@ def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnos
         for column in ("future_revenue", f"future_revenue_{outcome_days}d"):
             if column in group:
                 mismatches[column] += int(pd.to_numeric(group[column], errors="coerce").ne(expected_revenue).sum())
-        if outcome_days != 30:
-            paid30 = orders.loc[orders.event_at.ge(t0) & orders.event_at.lt(t0+pd.Timedelta(days=30))].groupby("customer_id").paid_minor.sum()
-            expected30 = group.customer_id.map(paid30).fillna(0)
-            mismatches["future_revenue_30d"] += int(pd.to_numeric(group.future_revenue_30d, errors="coerce").ne(expected30).sum())
+        if outcome_days != generation_days:
+            paid_generation = orders.loc[orders.event_at.ge(t0) & orders.event_at.lt(t0+pd.Timedelta(days=generation_days))].groupby("customer_id").paid_minor.sum()
+            expected_generation = group.customer_id.map(paid_generation).fillna(0)
+            mismatches[f"future_revenue_{generation_days}d"] += int(pd.to_numeric(group[f"future_revenue_{generation_days}d"], errors="coerce").ne(expected_generation).sum())
         if "is_censored" in group:
             mismatches["is_censored"] += int((~group.is_censored.isin([True, False]) |
                                                group.is_censored.ne(until > observation_end)).sum())
@@ -416,7 +408,7 @@ def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnos
             mismatches["unbalanced_randomized_arms"] += abs(arm_counts.get("0", 0) - arm_counts.get("1", 0))
         window_reports.append({"as_of_at": t0.isoformat(), "outcome_end_at": until.isoformat(),
                                "definition_id": definition, "outcome_window_days": outcome_days,
-                               "generation_window_days": GENERATION_WINDOW_DAYS, "eligibility_window_days": eligible_days,
+                               "generation_window_days": generation_days, "eligibility_window_days": eligible_days,
                                "coupon_validity_days": coupon_days,
                                "min_customer_history_days": int(min_history_days),
                                "customers": len(group), "eligible": int(eligible.sum()), "ITT_arm_counts": arm_counts,
@@ -744,7 +736,9 @@ def compare_source(tables, metadata, artifact, source_rows, session_diagnostics=
         "user_holdout": (source.loc[held_users], source_sessions.loc[source_sessions.customer_id.isin(held_ids)], source_start, cutoff),
         "time_holdout": (source.loc[~held_users], source_sessions.loc[~source_sessions.customer_id.isin(held_ids)], cutoff, source_end),
         "user_and_time_holdout": (source.loc[held_users], source_sessions.loc[source_sessions.customer_id.isin(held_ids)], cutoff, source_end)}
-    generated_views = {"all_observed": (lower, upper), "pre_snapshot_30d": (t0 - pd.Timedelta(days=30), t0),
+    generation_days = generation_window_days(metadata)
+    pre_window = "pre_snapshot_4w" if generation_days == 28 else "pre_snapshot_30d"
+    generated_views = {"all_observed": (lower, upper), pre_window: (t0 - pd.Timedelta(days=generation_days), t0),
                        f"outcome_{outcome_days}d": (t0, t0 + pd.Timedelta(days=outcome_days))}
     references = {}
     source_arrays = {}

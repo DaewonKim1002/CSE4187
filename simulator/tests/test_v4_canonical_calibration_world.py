@@ -73,7 +73,7 @@ def test_changed_expiry_invalidates_calibration_with_identical_weights(calibrate
     assert build(config, False).canonical_calibration_current is False
 
 
-@pytest.mark.parametrize('filename', ['cart_expiry.py', 'population_profiles.py'])
+@pytest.mark.parametrize('filename', ['cart_expiry.py', 'population_profiles.py', 'fit_checkout_spending.py'])
 def test_changed_behavior_code_invalidates_calibration(calibrated_assets, monkeypatch, filename):
     _, write = calibrated_assets
     config = write()
