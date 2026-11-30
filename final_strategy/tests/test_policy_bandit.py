@@ -62,6 +62,27 @@ def test_actual_phase_c_offline_path(case, inputs):
     assert search(lambda p, req: result)["arm_statistics"]["P0"]["observations"] == 0
 
 
+def test_fixed_log_keeps_processing_after_candidate_input_error(inputs, monkeypatch):
+    from final_strategy import policy_bandit
+    from final_strategy.validation import InputValidationError
+
+    def build(*, candidates, **options):
+        if candidates[0].policy_id == "P0":
+            raise InputValidationError("invalid P0 fixture")
+        return original(candidates=candidates, **options)
+
+    original = policy_bandit.run_policy_search
+    monkeypatch.setattr(policy_bandit, "run_policy_search", build)
+    log, evidence = inputs
+    report = search_fixed_log(CANDIDATES, method="exhaustive", max_evaluations=2, seed=2,
+                              experiment_log=log, evidence=evidence, search_inputs=_inputs(),
+                              allow_unverified_log=True).report
+    assert report["order"] == ["P0", "other"]
+    assert report["results"]["P0"] == {"status": "contract_violation", "reason": "invalid P0 fixture"}
+    assert report["policy_run_calls"] == 2 and report["value_calls"] == report["evaluated_count"] == 1
+    assert report["comparison_calls"] == 0 and not report["p0_evaluated"]
+
+
 def test_offline_hold(inputs):
     log, evidence = inputs
     result = search_fixed_log(CANDIDATES, method="exhaustive", max_evaluations=1, seed=2,

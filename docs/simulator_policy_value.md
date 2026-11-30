@@ -34,6 +34,22 @@ scored 행의 후보 플래그 및 정수 행동은 투영 전에 검사한다. 
 
 ## Phase D
 
-`search_simulator_fixed_log(source, candidate_set, handoff=..., method=..., seed=..., max_evaluations=..., search_inputs=...)`는 전원 scored인 경우 기존 Phase A와 Phase D를 호출한다. `search_inputs`는 기존 `run_policy_search()` 인수이며 `inputs`는 해당 handoff의 통합 예측이다. scored/excluded 혼합 명부의 후보별 Weekly 계획은 별도 지원이 필요하다. 고정 로그의 `independent_observations`는 0이고 독립 Bandit의 생산자 검증 차단이 적용된다.
+`search_simulator_fixed_log(source, candidate_set, handoff=..., method=..., seed=..., max_evaluations=..., search_inputs=...)`는 전원 scored인 경우 기존 Phase A와 Phase D를 호출한다. `search_inputs`는 기존 `run_policy_search()` 인수이며 `inputs`는 해당 handoff의 통합 예측이다.
 
-`WeeklyITTFixation(scope, policy.content_sha256)`은 기존 `ScopedPolicyFixation` 선언을 평가용 행동표와 계획 요약의 정확한 지문에 연결한다. 실제 사전 동결과 Outcome 미접근의 독립 증거는 별도로 확보해야 한다. 이 연동 결과는 탐색적 점추정이며 인과 효과 및 발송 승인을 부여하지 않는다. 테스트는 공식 Simulator 소규모 게시와 별도로 합성 모델 예측·비용 Fixture를 사용한다. 실제 모델 성능, 비용 예측 성능, 자연 발생 실패 과금, ROI는 이 검증 범위 밖이다.
+```python
+from final_strategy.simulator_policy_value_inputs import search_simulator_weekly_fixed_log
+
+result = search_simulator_weekly_fixed_log(
+    source, candidate_set, handoff=handoff,
+    method="exhaustive", seed=7, max_evaluations=3,
+    planning_inputs=planning_inputs,
+)
+```
+
+새 진입점은 전원 scored와 scored/excluded 혼합 명부를 모두 지원한다. 후보마다 공통 계획 인수를 복사하고 `profile`만 해당 후보로 지정해 공식 `budget_100`을 만든다. 공식 계획을 재현하고 전체 ITT 행동표로 투영한 뒤 기존 IPS 및 P0 대응 비교를 호출한다. 기존 선정과 비용을 보존하고 명시적 모델 제외 행에만 평가용 미발송을 적용한다. `segmentation_eligibility`는 공식 Weekly 계획 인수가 아니므로 거절한다.
+
+원천 검증 실패와 전원 모델 제외는 탐색 오류로 반환한다. 비용 보류, 무효·미승인 계획, Solver 재현 불일치는 후보의 `status="held"`, `hold_stage="planning"`으로 기록한다. 계획이 유효한 경우 IPS 지표의 기존 보류 사유를 유지한다. `p0_hold_reason`으로 P0 미등록, 미실행, 계획 또는 구매 지표 보류를 확인할 수 있다. P0의 평가가 가능해야 비교 입력으로 사용할 수 있고, 구매 지표만 보류된 경우 비교도 지표별로 보류한다. 비교 시 계획 재현이 보류된 쌍은 `comparison_holds`에 기록하며, 해당 시도도 `comparison_calls`에 포함한다.
+
+고정 로그의 `independent_observations`는 0이다. 두 진입점은 같은 후보 등록·중복 제거·탐색 순서 및 P0 비교 루프를 사용한다. 독립 Bandit의 생산자 검증 차단이 적용된다.
+
+`WeeklyITTFixation(scope, policy.content_sha256)`은 기존 `ScopedPolicyFixation` 선언을 평가용 행동표와 계획 요약의 정확한 지문에 연결한다. 실제 사전 동결과 Outcome 미접근의 독립 증거는 별도로 확보해야 한다. 이 연동 결과는 탐색적 점추정이며 인과 효과 및 발송 승인을 부여하지 않는다. 혼합 연결은 보존된 seed17 공식 1:1 게시본 8명에 합성 예측·비용을 연결해 검증했다. 이 게시본의 28일 구매는 0건이며, 양수 구매 보상은 별도의 합성 원장으로 검증했다. 실제 모델 성능, 비용 예측 성능, 자연 발생 실패 과금, ROI는 이 검증 범위 밖이다.

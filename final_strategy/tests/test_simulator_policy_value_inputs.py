@@ -18,14 +18,14 @@ from final_strategy.inputs import load_feature_store
 from final_strategy.policy_candidates import CandidateSet
 from final_strategy.policy_comparison import ScopedPolicyFixation
 from final_strategy.pipeline import CUSTOMER_COLUMNS
-from final_strategy.policy_search import _decision_fingerprint
+from final_strategy.policy_search import _decision_fingerprint, run_policy_search
 from final_strategy.policy_value import PolicyFixation
 from final_strategy.simulator_cost_inputs import (
     _is_balanced_auto, estimate_simulator_coupon_costs, load_simulator_cost_inputs,
 )
 from final_strategy.simulator_policy_value_inputs import (
     WeeklyITTFixation, compare_simulator_policy_values, evaluate_simulator_policy_value, load_simulator_policy_value_inputs,
-    _seal, project_weekly_itt_policy, search_simulator_fixed_log,
+    _seal, project_weekly_itt_policy, search_simulator_fixed_log, search_simulator_weekly_fixed_log,
 )
 from final_strategy.tests.test_policy_execution import fixture_inputs
 from final_strategy.tests.test_simulator_cost_inputs import T0, publish_facts as _publish_facts
@@ -397,6 +397,9 @@ def test_zero_purchase_is_estimable_when_cost_estimate_is_withheld(publication, 
     held = build_strategy_decisions(handoff, **held_options, cost_estimate=estimate)
     assert held.budget_summary["status"] == "cost_evidence_unavailable"
     inputs = _load(target)
+    report = _weekly_search(inputs, handoff, dict(held_options, cost_estimate=estimate))
+    assert report["p0_hold_reason"] == "cost_evidence_unavailable"
+    assert report["policy_run_calls"] == 2 and report["value_calls"] == 0
     policy, _ = _policy(inputs, handoff, options)
     metric = evaluate_simulator_policy_value(inputs, policy).metrics["purchase_rate_28d"]
     assert metric["estimable"] and metric["estimate"] == 0
@@ -413,6 +416,254 @@ def test_fixed_log_search_and_mixed_scope(publication):
     }
     with pytest.raises(ValueError, match="all-scored ITT roster"):
         _search(publication, inputs, excluded=1)
+
+
+def _weekly_candidates(options):
+    template = options["profile"]
+    p0 = replace(template, policy_id="P0", policies=tuple(replace(rule, allow_candidate=True)
+                                                          for rule in template.policies))
+    none = replace(p0, policy_id="none", policies=tuple(replace(rule, allow_candidate=False)
+                                                       for rule in p0.policies))
+    return CandidateSet((none, p0, replace(p0, policy_id="baseline_alias")), {})
+
+
+def _weekly_search(inputs, handoff, options, *, candidates=None, limit=2, method="exhaustive", seed=7):
+    return search_simulator_weekly_fixed_log(
+        inputs, _weekly_candidates(options) if candidates is None else candidates,
+        handoff=handoff, method=method, seed=seed, max_evaluations=limit, planning_inputs=options,
+    ).report
+
+
+@pytest.mark.parametrize("excluded", [0, 1])
+def test_weekly_fixed_log_matches_official_itt_and_paired_ips(publication, excluded):
+    inputs = _load(publication)
+    handoff, options = _handoff(publication, excluded)
+    original = deepcopy(options)
+    report = _weekly_search(inputs, handoff, options)
+    assert report["order"] == ["P0", "none"]
+    assert {alias["policy_id"] for alias in report["arms"][0]["aliases"]} == {"P0", "baseline_alias"}
+    assert report["policy_run_calls"] == report["value_calls"] == report["comparison_calls"] == 2
+    assert report["independent_observations"] == 0 and report["dispatch_authorized"] is False
+    assert report["p0_hold_reason"] is None
+    direct = {}
+    for profile in _weekly_candidates(options).policies[:2]:
+        kwargs = dict(options, profile=profile)
+        official = build_strategy_decisions(handoff, **kwargs)
+        policy = _project(inputs, official, handoff, kwargs)
+        direct[profile.policy_id] = policy
+        result = report["results"][profile.policy_id]["result"]
+        assert result == evaluate_simulator_policy_value(inputs, policy).to_dict()
+        assert result["summary"]["population_count"] == 4
+        assert result["summary"]["send_requested_count"] == official.budget_summary["selected_customer_count"]
+        assert result["summary"]["planned_expected_cost"] == str(official.budget_summary["total_expected_cost"])
+        projection = result["summary"]["itt_projection"]
+        assert projection["official_decision_fingerprint"] == official.budget_summary["decision_fingerprint"]
+        assert (projection["itt_decision_fingerprint"] != projection["official_decision_fingerprint"]) == bool(excluded)
+    assert report["comparisons_to_p0"]["none"] == compare_simulator_policy_values(
+        inputs, direct["none"], direct["P0"]
+    ).to_dict()
+    for key, value in original.items():
+        if isinstance(value, pd.DataFrame):
+            pd.testing.assert_frame_equal(options[key], value)
+        else:
+            assert options[key] == value
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("algorithm", ["greedy", "milp"])
+def test_all_scored_weekly_budget_matches_phase_a(publication, algorithm):
+    handoff, options = _handoff(publication)
+    options = dict(options, algorithm=algorithm, budget=replace(options["budget"], amount="4"))
+    profile = _weekly_candidates(options).policies[1]
+    official = build_strategy_decisions(handoff, **dict(options, profile=profile))
+    assert official.budget_summary["accepted_for_planning"] is True
+    first = handoff.roster.iloc[0]
+    phase_a = run_policy_search(
+        handoff.integrated, (profile,), dataset_id=first.dataset_id, as_of_at=first.as_of_at,
+        **{k: v for k, v in options.items() if k not in ("profile", "reporting")},
+    ).runs[profile.policy_id]
+    columns = ["customer_id", "budget_candidate", "selected", "expected_cost", "planned_sent_at"]
+    pd.testing.assert_frame_equal(
+        official.decision_audit[columns].sort_values("customer_id").reset_index(drop=True),
+        phase_a.decisions[columns].sort_values("customer_id").reset_index(drop=True),
+        check_dtype=False,
+    )
+    for field in ("budget", "total_expected_cost", "configuration_fingerprint", "decision_fingerprint"):
+        assert official.budget_summary[field] == phase_a.summary[field]
+
+
+def test_weekly_p0_not_attempted_and_purchase_metric_held(publication):
+    inputs = _load(publication)
+    handoff, options = _handoff(publication)
+    skipped = _weekly_search(inputs, handoff, options, limit=0)
+    assert skipped["p0_hold_reason"] == "p0_not_attempted" and not skipped["comparisons_to_p0"]
+    options["budget"] = replace(options["budget"], amount="4")
+    report = _weekly_search(inputs, handoff, options)
+    assert report["p0_evaluated"] and report["p0_hold_reason"] == "no_action_matches"
+    purchase = report["comparisons_to_p0"]["none"]["metrics"]["purchase_rate_28d"]
+    assert not purchase["estimable"] and purchase["right_hold_reason"] == "no_action_matches"
+    assert report["results"]["none"]["result"]["summary"]["send_requested_count"] == 0
+
+
+def test_weekly_zero_budget_still_selects_free_candidates(publication):
+    inputs = _load(publication)
+    handoff, options = _handoff(publication, excluded=1)
+    options["budget"] = replace(options["budget"], amount="0")
+    options["cost_inputs"] = options["cost_inputs"].assign(send_cost="0", expected_discount_if_redeemed="0")
+    report = _weekly_search(inputs, handoff, options, limit=1)
+    summary = report["results"]["P0"]["result"]["summary"]
+    assert summary["send_requested_count"] > 0 and Decimal(summary["planned_expected_cost"]) == 0
+
+
+@pytest.mark.parametrize("problem", ["all_excluded", "segmentation_eligibility", "future", "model_version", "feature"])
+def test_weekly_common_input_error_is_not_a_candidate_hold(publication, problem):
+    inputs = _load(publication)
+    handoff, options = _handoff(publication, excluded=4 if problem == "all_excluded" else 1)
+    expected = {"all_excluded": "scored roster", "segmentation_eligibility": "unsupported for Weekly",
+                "future": "future inputs", "model_version": "producer model declarations differ",
+                "feature": "policy Feature versus audited raw"}
+    if problem == "segmentation_eligibility":
+        options["segmentation_eligibility"] = None
+    elif problem in ("future", "model_version", "feature"):
+        contents = handoff.snapshot()
+        if problem == "future":
+            contents.integrated.prediction_context["churn"]["input_cutoff_at"] += pd.Timedelta(days=1)
+        elif problem == "model_version":
+            metadata = contents.integrated.prediction_metadata
+            metadata["churn"] = replace(metadata["churn"], model_version="different-model")
+        else:
+            contents.integrated.data.loc[0, "purchase_count_4w"] += 1
+        handoff = replace(handoff, _contents=contents)
+    with pytest.raises(ValueError, match=expected[problem]):
+        _weekly_search(inputs, handoff, options)
+
+
+@pytest.mark.parametrize(("status", "valid"), [("solver_error", False), ("limit_feasible", True)])
+def test_weekly_p0_plan_hold_does_not_replace_policy(publication, monkeypatch, status, valid):
+    from final_strategy import simulator_policy_value_inputs as adapter
+
+    inputs = _load(publication)
+    handoff, options = _handoff(publication, excluded=1)
+
+    def build(handoff, **kwargs):
+        plan = build_strategy_decisions(handoff, **kwargs)
+        if kwargs["profile"].policy_id == "P0":
+            plan.budget_summary.update(status=status, has_valid_solution=valid, accepted_for_planning=False)
+        return plan
+
+    monkeypatch.setattr(adapter, "build_strategy_decisions", build)
+    report = _weekly_search(inputs, handoff, options)
+    assert report["results"]["P0"] == dict(status="held", reason=status, hold_stage="planning")
+    assert report["p0_hold_reason"] == status and not report["p0_evaluated"]
+    assert not report["comparisons_to_p0"]
+    assert report["value_calls"] == 1 and report["results"]["none"]["status"] == "observed_ips"
+
+
+def test_weekly_candidate_replay_mismatch_is_held(publication, monkeypatch):
+    from final_strategy import simulator_policy_value_inputs as adapter
+
+    inputs = _load(publication)
+    handoff, options = _handoff(publication)
+    monkeypatch.setattr(adapter, "_replay", lambda h, opts, features: build_strategy_decisions(
+        h, **dict(opts, budget=replace(opts["budget"], amount="0"))
+    ))
+    report = _weekly_search(inputs, handoff, options, limit=1)
+    assert report["results"]["P0"]["hold_stage"] == "planning"
+    assert "budget_100 versus Solver replay" in report["p0_hold_reason"]
+    assert report["value_calls"] == 0
+
+
+def test_weekly_comparison_replay_mismatch_is_counted_and_reported(publication, monkeypatch):
+    from final_strategy import simulator_policy_value_inputs as adapter
+
+    inputs = _load(publication)
+    handoff, options = _handoff(publication)
+    replay = adapter._replay
+    calls = 0
+
+    def recompute(handoff, options, features):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            options = dict(options, budget=replace(options["budget"], amount="0"))
+        return replay(handoff, options, features)
+
+    monkeypatch.setattr(adapter, "_replay", recompute)
+    report = _weekly_search(inputs, handoff, options, limit=1)
+    assert report["p0_evaluated"] and report["p0_hold_reason"] is None
+    assert not report["comparisons_to_p0"]
+    assert "ITT policy versus Solver replay" in report["comparison_holds"]["P0"]
+    assert report["comparison_calls"] == 1 and report["comparison_seconds"] > 0
+
+
+@pytest.mark.parametrize("stage", ["evaluation", "comparison"])
+def test_weekly_delayed_solver_replay_holds_only_affected_candidate_or_pair(publication, monkeypatch, stage):
+    from final_strategy import budget as engine
+    from final_strategy import simulator_policy_value_inputs as adapter
+    from final_strategy.segmentation import segment_customers
+    from final_strategy.tests.test_budget import fake_solver
+
+    inputs = _load(publication)
+    handoff, options = _handoff(publication)
+    options = dict(options, algorithm="milp", budget=replace(options["budget"], amount="2"),
+                   solver_config=engine.SolverConfig(allow_unproven=True))
+    none, p0, _ = _weekly_candidates(options).policies
+    customers = segment_customers(handoff.integrated, p0.segmentation).customers.sort_values("predicted_clv_12m")
+    immediate, delayed = customers.iloc[0], customers.iloc[-1]
+    assert immediate.segment_id != delayed.segment_id
+    p0 = replace(p0, policies=tuple(
+        replace(rule, send_delay="1d") if rule.segment_id == delayed.segment_id else rule
+        for rule in p0.policies
+    ))
+    candidates = CandidateSet((p0, none), {})
+    actual_solver = engine._solve_milp
+    p0_plans = []
+    # P0 builds once, replays for projection and evaluation, then replays for self-comparison.
+    delay_on_call = 3 if stage == "evaluation" else 4
+
+    def build(handoff, **kwargs):
+        if kwargs["profile"].policy_id != "P0":
+            return build_strategy_decisions(handoff, **kwargs)
+        choice = delayed if len(p0_plans) + 1 == delay_on_call else immediate
+
+        def solve(prepared, config):
+            if prepared["budget"] != Decimal("2"):
+                return actual_solver(prepared, config)
+            vector = [int(prepared["customer_ids"][i] == choice.customer_id) for i in prepared["active"]]
+            return fake_solver(prepared, config, status=1, success=False, x=vector)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(engine, "_solve_milp", solve)
+            plan = build_strategy_decisions(handoff, **kwargs)
+        assert plan.budget_summary["has_valid_solution"] and plan.budget_summary["accepted_for_planning"]
+        assert plan.budget_summary["configuration_fingerprint"] == p0.configuration_fingerprint()
+        assert plan.budget_summary["total_expected_cost"] == Decimal("2")
+        selected = plan.decision_audit.loc[plan.decision_audit.send.eq(1)]
+        assert selected.customer_id.tolist() == [choice.customer_id]
+        assert (selected.planned_sent_at - selected.as_of_at).item() == pd.Timedelta(
+            days=int(choice.customer_id == delayed.customer_id)
+        )
+        p0_plans.append(choice.customer_id)
+        return plan
+
+    monkeypatch.setattr(adapter, "build_strategy_decisions", build)
+    report = _weekly_search(inputs, handoff, options, candidates=candidates)
+    assert report["order"] == ["P0", "none"]
+    assert report["attempted_count"] == report["policy_run_calls"] == report["value_calls"] == 2
+    assert report["results"]["none"]["status"] == "observed_ips"
+    if stage == "evaluation":
+        assert p0_plans == [immediate.customer_id, immediate.customer_id, delayed.customer_id]
+        assert report["results"]["P0"] == dict(status="held", reason="unsupported_delayed_send", hold_stage="planning")
+        assert report["p0_hold_reason"] == "unsupported_delayed_send" and not report["p0_evaluated"]
+        assert report["evaluated_count"] == 1 and report["comparison_calls"] == 0
+        assert not report["comparisons_to_p0"]
+    else:
+        assert p0_plans[delay_on_call - 1] == delayed.customer_id
+        assert report["results"]["P0"]["status"] == "observed_ips"
+        assert report["p0_evaluated"] and report["p0_hold_reason"] is None
+        assert report["evaluated_count"] == report["comparison_calls"] == 2
+        assert report["comparison_holds"] == {"P0": "unsupported_delayed_send"}
+        assert list(report["comparisons_to_p0"]) == ["none"]
 
 
 def test_small_real_auto_publication(tmp_path):
