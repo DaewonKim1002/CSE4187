@@ -2,6 +2,8 @@
 from copy import deepcopy
 import hashlib
 import json
+from shutil import copytree
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,7 +17,9 @@ from simulate.v4.time_spec import LEGACY_WEEKLY_FEATURE_VERSION
 from final_strategy.inputs import load_feature_store
 from final_strategy.segmentation import segment_customers
 from final_strategy.validation import CONTEXT_COLUMNS, JOIN_KEYS
-from final_strategy.weekly_prediction_adapter import adapt_weekly_predictions
+from final_strategy.weekly_prediction_adapter import adapt_weekly_predictions, predict_weekly_inputs
+from uplift.common import schema
+from uplift.common.base import BaseUpliftLearner
 from final_strategy.tests.test_inputs import features
 from simulator.tests.test_v4_features_sqlite import dataset, T0
 
@@ -194,7 +198,6 @@ def test_weekly_publication_evidence(published, fault):
 
 
 def test_public_producer_calls_use_one_cutoff_and_no_overlap_override(cases, published, monkeypatch):
-    from final_strategy.weekly_prediction_adapter import predict_weekly_inputs
     retention_api = pytest.importorskip("retention.api")
     from uplift import api as uplift_api
     from clv import api as clv_api
@@ -204,8 +207,8 @@ def test_public_producer_calls_use_one_cutoff_and_no_overlap_override(cases, pub
     def retention(bundle, dataset, at):
         calls.append(("retention", bundle, dataset, at))
         return retention_api.StrategyPredictions(**vars(batches["retention"]))
-    def uplift(model, directory, *, allow_training_customers):
-        calls.append(("uplift", model, directory, allow_training_customers))
+    def uplift(model, directory, *, ledger, allow_training_customers):
+        calls.append(("uplift", model, directory, ledger, allow_training_customers))
         return uplift_api.StrategyPredictions(**vars(batches["uplift"]))
     def clv(directory, *, model_dir, ledger, allow_training_customers, require_control_only, require_gross_4w):
         calls.append(("clv", directory, model_dir, ledger, allow_training_customers, require_control_only, require_gross_4w))
@@ -215,8 +218,93 @@ def test_public_producer_calls_use_one_cutoff_and_no_overlap_override(cases, pub
     result = predict_weekly_inputs(published, retention_bundle="r", raw_dataset="raw", uplift_model="u",
                                    clv_model_dir="c")
     assert calls == [("retention", "r", "raw", features.as_of_at.iloc[0]),
-                     ("uplift", "u", published, False), ("clv", published, "c", "raw", False, True, False)]
+                     ("uplift", "u", published, "raw", False), ("clv", published, "c", "raw", False, True, False)]
     assert result.integrated.data.customer_id.tolist() == ["001"]
+
+
+class _LedgerFixtureLearner(BaseUpliftLearner):
+    name = "weekly-ledger-fixture"
+
+    def __init__(self, feature_set):
+        self.uplift_input_contract_ = weekly_metadata()
+        if feature_set is not None:
+            self.uplift_input_contract_["uplift_feature_set"] = feature_set
+        self.uplift_input_features_ = schema.features_for_contract(self.uplift_input_contract_)
+        self.uplift_training_ = dict(dataset_id="development", training_customers=[], selection_customers=[])
+
+    def fit(self, X, t, y, propensity=.5):
+        raise AssertionError("This fixture exercises inference only")
+
+    def predict(self, X):
+        assert list(X) == self.uplift_input_features_
+        return self._frame(np.full(len(X), .2), np.full(len(X), .5), X)
+
+
+@pytest.fixture
+def uplift_ledger_publication(tmp_path, monkeypatch):
+    from final_strategy.tests.test_policy_execution import fixture_inputs
+    from final_strategy.tests.test_simulator_cost_inputs import T0 as weekly_cutoff, publish_facts
+
+    publication = publish_facts(tmp_path / "publication", "ledger-handoff", weekly_cutoff)
+    source = load_feature_store(publication / "features")
+    history = pd.read_parquet(publication / "features/clv_weekly_inputs.parquet")
+    batches, _ = fixture_inputs(source, history)
+    # Isolate the non-Uplift producers so the verified SQLite input path runs without model dependencies.
+    monkeypatch.setitem(sys.modules, "retention.api", SimpleNamespace(
+        predict_for_strategy=lambda bundle, dataset, at: batches["retention"]))
+    monkeypatch.setitem(sys.modules, "clv.api", SimpleNamespace(
+        predict_for_strategy=lambda directory, **options: batches["clv"]))
+    return publication, source
+
+
+@pytest.mark.parametrize("layout", ["standard", "separate"])
+@pytest.mark.parametrize(("feature_set", "width"), [
+    (None, 36), (schema.LEGACY_SHOPPING_FEATURE_SET, 46), (schema.SHOPPING_FEATURE_SET, 41),
+])
+def test_weekly_wrapper_reads_verified_uplift_ledger(uplift_ledger_publication, tmp_path, layout, feature_set, width):
+    publication, source = uplift_ledger_publication
+    features = publication / "features"
+    ledger = publication / "dataset"
+    if layout == "separate":
+        features = copytree(features, tmp_path / "separate" / "features")
+        ledger = copytree(ledger, tmp_path / "ledger") / "raw.sqlite"
+    learner = _LedgerFixtureLearner(feature_set)
+    assert len(learner.uplift_input_features_) == width
+    result = predict_weekly_inputs(features, retention_bundle=None, raw_dataset=ledger,
+                                   uplift_model=learner, clv_model_dir=None)
+    pd.testing.assert_frame_equal(result.roster[list(CONTEXT_COLUMNS)], source[list(CONTEXT_COLUMNS)])
+    assert result.producer_metadata["uplift"]["source_ledger_verified"]
+    assert result.producer_metadata["uplift"]["development_overlap_allowed"] is False
+    assert result.prediction_metadata["uplift"].horizon_value == 4
+    np.testing.assert_allclose(result.roster.p0, .2)
+    np.testing.assert_allclose(result.roster.p1, .5)
+    np.testing.assert_allclose(result.roster.uplift_score, result.roster.p1 - result.roster.p0)
+
+
+@pytest.mark.parametrize(("fault", "error"), [
+    ("dataset", "source manifest dataset identity differ"),
+    ("checksum", "source ledger checksum differ"),
+    ("training_customers", "includes Uplift training/selection customers"),
+    ("selection_customers", "includes Uplift training/selection customers"),
+])
+def test_weekly_wrapper_rejects_invalid_explicit_uplift_source(uplift_ledger_publication, tmp_path, fault, error):
+    publication, source = uplift_ledger_publication
+    ledger = copytree(publication / "dataset", tmp_path / "explicit-ledger")
+    learner = _LedgerFixtureLearner(schema.SHOPPING_FEATURE_SET)
+    if fault == "dataset":
+        path = ledger / "raw.manifest.json"
+        document = json.loads(path.read_bytes())
+        document["metadata"]["dataset_id"] = "wrong-dataset"
+        path.write_text(json.dumps(document), encoding="utf-8")
+    elif fault == "checksum":
+        with (ledger / "raw.sqlite").open("ab") as stream:
+            stream.write(b"invalid ledger bytes")
+    else:
+        learner.uplift_training_["dataset_id"] = source.dataset_id.iloc[0]
+        learner.uplift_training_[fault] = [source.customer_id.iloc[0]]
+    with pytest.raises(ValueError, match=error):
+        predict_weekly_inputs(publication / "features", retention_bundle=None, raw_dataset=ledger,
+                              uplift_model=learner, clv_model_dir=None)
 
 
 @pytest.mark.parametrize("weekly", [False, True])

@@ -440,3 +440,16 @@ python -m final_strategy --features features --predictions batches.json --config
 실제 독립 평가 자료가 없으면 해당 그래프에 unavailable이 표시된다.
 
 기존 상세 결과 객체는 `write_outputs(..., comparison=..., sensitivity=...)`에 전달할 수 있다. 데이터셋·시각·원장·단위를 대조한 뒤 Pareto·IPS를 포함한 `policy_comparison.json`과 `policy_sensitivity.json`을 개별 보존한다. 각 결과의 모집단·시나리오·근거와 판정은 해당 파일의 감사 기록을 따른다.
+
+## 단계별 실험 실행
+
+최종 실행은 고객 분류와 쿠폰 후보 선정, 예산 계획, 오프라인 탐색, 새 모집단의 5군 시뮬레이션 검증을 연결한다. 주간 주기와 28일 결과 창은 위의 생산자 계약을 따라간다. 기존 단일 계획 CLI와 `--engine-plan` 예시는 그대로 사용할 수 있다.
+
+- 비용 가능한 대상인지 기존 비용 추정·검증 모듈로 확인한다.
+- Phase A는 후보 계획을 생성하고, Phase B는 고정된 무작위 배정 로그에서 IPS를 계산한다. Phase C는 개발 자료에서 정책 후보를 만들고, Phase D는 고정 로그에서 후보를 비교한다. 혼합 모집단에서는 공식 Weekly 계획과 전체 ITT를 사용하는 Phase D 경로를 유지한다.
+- 명시적으로 선택한 정책은 별도 JSON으로 보존한다. 5군 Runner는 새 모집단에서 A/B/C/D1/D2 계획을 다시 만들고 Deterministic Replay를 실행한다. 주요 구매 비교는 B–D2 및 C–D2이고, PowerPlan은 표본 계획 가정을 기록한다.
+- `report`는 영수증이 검증된 번들에서만 군별 CSV, 비교 CSV, JSON, PNG를 별도 경로에 작성한다. ROI 정의가 미확정인 경우 보류 사유를 기록한다.
+
+설치, 모델·데이터 준비, JSON 예시, 명령과 결과 파일은 [Run Spec과 실행 가이드](../docs/run_spec.md)를 참고한다. 기존 WBS, Solver 품질·성능 실측, Retention·Uplift Adapter 검증과 개발 기록은 [개발 기록 원문](../docs/final_strategy_development_history.md)에 보존했다. 원문의 성능 수치와 테스트 상태는 각 기록의 코드 버전과 실행 환경에 해당한다.
+
+공식 Weekly Uplift 동결 모델, 적격 고객 명부 공급 방식, 독립 비용·평가 코호트가 준비되어야 실제 세 모델 실행을 검증할 수 있다. 합성 예측으로 검증한 연결과 실제 Simulator 원장의 검증 범위를 구분한다. 최종 5군 효과와 실현 ROI는 미검증이다.

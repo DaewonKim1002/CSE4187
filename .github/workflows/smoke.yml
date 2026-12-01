@@ -1,0 +1,135 @@
+# End-to-end smoke test: one small simulator dataset feeds Uplift, Retention and CLV.
+# Checks that the modules still connect, not model quality (200 customers is too few for that).
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 200 is the smallest population where every module trains its core models
+  # (at 100 the uplift test split has no buyers and CLV's BG/NBD cannot fit).
+  N_CUSTOMERS: 200
+  SEED: 42
+  RUN: ${{ github.workspace }}/smoke-run
+  RETENTION_OUT: retention/artifacts/ci-smoke  # retention only writes inside retention/
+  PYTHONPATH: simulator/src:.
+  OMP_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"  # clv needs xgboost>=3.4.1, which requires Python>=3.12
+          cache: pip
+          cache-dependency-path: |
+            simulator/pyproject.toml
+            clv/requirements.txt
+            retention/requirements.txt
+            uplift/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch keeps the install small; the default wheel pulls CUDA.
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e "./simulator[dev]" -r clv/requirements.txt \
+            -r retention/requirements.txt -r uplift/requirements.txt
+          python -m pip check
+
+      - name: Simulator - generate, validate, features
+        run: |
+          python -m cli v4 generate --config simulator/src/simulate/v4/config/population.yaml \
+            --mode small --n-customers "$N_CUSTOMERS" --weeks 104 --seed "$SEED" --output "$RUN/raw"
+          python -m cli v4 validate --data "$RUN/raw/raw.sqlite"
+          python -m cli v4 features --data "$RUN/raw" --output "$RUN/features" > "$RUN/features.log"
+
+      - name: Uplift - train T/X/H
+        run: python -m uplift.train --data "$RUN/features" --ledger "$RUN/raw" --out "$RUN/uplift"
+
+      - name: Retention - validate and train (reduced search)
+        run: |
+          mkdir -p "$RUN/retention"
+          sed -e "s#^input_dir:.*#input_dir: $RUN/raw#" \
+              -e "s#^feature_dir:.*#feature_dir: $RUN/features#" \
+              -e "s#^output_dir:.*#output_dir: $RETENTION_OUT/model#" \
+              -e 's/^ablation:.*/ablation: false/' -e 's/^trials:.*/trials: 1/' \
+              -e 's/^iterations:.*/iterations: 20/' -e 's/^epochs:.*/epochs: 1/' \
+              -e 's/^bootstrap_repeats:.*/bootstrap_repeats: 10/' \
+              retention/config.yaml > "$RUN/retention/config.yaml"
+          python -m retention validate --input "$RUN/raw" --features "$RUN/features" \
+            --output "$RETENTION_OUT/validation"
+          python -m retention train --config "$RUN/retention/config.yaml" > "$RUN/retention/train.log"
+          tail -n 5 "$RUN/retention/train.log"
+
+      - name: CLV - train, evaluate, predict
+        run: |
+          mkdir -p "$RUN/clv"
+          python -m clv run --weekly "$RUN/features" --ledger "$RUN/raw/raw.sqlite" \
+            --output "$RUN/clv" --predictions "$RUN/clv/predictions.csv" > "$RUN/clv/run.log" \
+            || { cat "$RUN/clv/run.log"; exit 1; }
+
+      - name: Check outputs
+        run: |
+          python - <<'EOF'
+          import json, os
+          from pathlib import Path
+          import pandas as pd
+
+          run, n = Path(os.environ["RUN"]), int(os.environ["N_CUSTOMERS"])
+          errors = []
+
+          uplift = pd.read_csv(run / "uplift/evaluation.csv")
+          if sorted(uplift.model) != ["H-learner", "T-learner", "X-learner"]:
+              errors.append(f"uplift models: {list(uplift.model)}")
+          preds = pd.read_csv(run / "uplift/uplift_predictions.csv")
+          if len(preds) != 3 * n or not preds[["p0", "p1"]].stack().between(0, 1).all():
+              errors.append("uplift predictions: wrong row count or p0/p1 outside [0, 1]")
+
+          status = json.loads(Path(os.environ["RETENTION_OUT"], "model/run_status.json").read_text())
+          if status.get("status") != "complete":
+              errors.append(f"retention run_status: {status}")
+
+          clv = json.loads((run / "clv/registry.json").read_text())["model_status"]
+          # two-part XGBoost needs >= 20 buyers in train and is expected to skip at this size.
+          for name in ("baseline", "bgnbd_gg", "xgboost"):
+              if clv.get(name) != "trained":
+                  errors.append(f"clv {name}: {clv.get(name)}")
+          if len(pd.read_csv(run / "clv/predictions.csv")) != n:
+              errors.append("clv predictions: wrong row count")
+
+          summary = ["## Smoke results", "", f"{n} customers, seed {os.environ['SEED']}", "",
+                     "**Uplift**", "", "```", uplift.round(4).to_string(index=False), "```", "",
+                     f"**Retention**: {status}", "", f"**CLV**: {clv}"]
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(summary) + "\n")
+          if errors:
+              raise SystemExit("Smoke check failed:\n" + "\n".join(errors))
+          print("all modules OK")
+          EOF
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-run
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            smoke-run/**/*.log
+            smoke-run/**/*.json
+            smoke-run/uplift/*.csv
+            smoke-run/clv/reports/
+            retention/artifacts/ci-smoke/model/*.json
+            retention/artifacts/ci-smoke/model/*.md

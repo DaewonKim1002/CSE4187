@@ -1,0 +1,16 @@
+{
+  "model": "gamma_gamma_gross_4w",
+  "calibration": "feature_window",
+  "transaction_period": "D",
+  "penalizer": 0.0,
+  "params": {
+    "p": 2.1486572168532065,
+    "q": 2.785378254691635,
+    "v": 4414.846888196778
+  },
+  "converged": true,
+  "repeat_customers": 858,
+  "population_mean_value": 5313.155687148391,
+  "scale": 1.4359081732130565,
+  "train_buyers": 729
+}

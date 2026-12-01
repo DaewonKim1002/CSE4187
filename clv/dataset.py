@@ -162,7 +162,7 @@ def build_dataset(panel: pd.DataFrame, t0, orders: pd.DataFrame | None = None) -
     """
     t0 = to_cutoff(t0)
     # 예측 변수는 [t0 - 13주, t0), 정답은 [t0, t0 + 52주)에서 따로 계산하므로 정답이 예측 변수로 새지 않는다.
-    features = build_features(panel, t0)
+    features = build_features(panel, t0, orders)
     labels = build_labels(panel, t0)
     result = features.join(labels, how="left").join(build_gross_labels(panel, t0), how="left")
     for name in ("label_window_complete", GROSS_COMPLETE_COLUMN):

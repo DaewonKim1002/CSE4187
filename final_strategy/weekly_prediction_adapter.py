@@ -230,19 +230,24 @@ def adapt_weekly_predictions(features, *, retention, uplift, clv,
     return WeeklyStrategyInputs(_WeeklyContents(integrated, roster, excluded, producers, declarations, evidence))
 
 
-def predict_weekly_inputs(feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
-                          expected_retention_policy="observed_experiment_mix"):
-    """Invoke the three public producers once on one cohort. Model imports stay optional."""
+def _predict_weekly_batches(features, feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir):
     from retention.api import predict_for_strategy as predict_retention
     from uplift.api import predict_for_strategy as predict_uplift
     from clv.api import predict_for_strategy as predict_clv
 
-    features = load_feature_store(feature_directory)
     _require(features.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
              and features.as_of_at.nunique() == 1, "expected a single weekly Feature Store")
     retention = predict_retention(retention_bundle, raw_dataset, features.as_of_at.iloc[0])
-    uplift = predict_uplift(uplift_model, feature_directory, allow_training_customers=False)
+    uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False)
     clv = predict_clv(feature_directory, model_dir=clv_model_dir, ledger=raw_dataset,
                       allow_training_customers=False, require_control_only=True, require_gross_4w=False)
-    return adapt_weekly_predictions(features, retention=retention, uplift=uplift, clv=clv,
-                                    expected_retention_policy=expected_retention_policy)
+    return dict(retention=retention, uplift=uplift, clv=clv)
+
+
+def predict_weekly_inputs(feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
+                          expected_retention_policy="observed_experiment_mix"):
+    """Invoke the three public producers once on one cohort. Model imports stay optional."""
+    features = load_feature_store(feature_directory)
+    batches = _predict_weekly_batches(features, feature_directory, retention_bundle=retention_bundle,
+                                     raw_dataset=raw_dataset, uplift_model=uplift_model, clv_model_dir=clv_model_dir)
+    return adapt_weekly_predictions(features, **batches, expected_retention_policy=expected_retention_policy)

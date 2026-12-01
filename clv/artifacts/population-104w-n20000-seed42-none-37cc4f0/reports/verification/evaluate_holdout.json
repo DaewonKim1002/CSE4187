@@ -1,0 +1,622 @@
+{
+  "reference_week": "2024-12-30T00:00:00+09:00",
+  "population": "all",
+  "models_evaluated": [
+    "baseline",
+    "bgnbd_gg",
+    "xgboost",
+    "xgboost_two_part"
+  ],
+  "population_policy": "control_no_coupon",
+  "customers": 20000,
+  "top_fraction": 0.2,
+  "actual_distribution": {
+    "p10": 0.0,
+    "p25": 0.0,
+    "p50": 0.0,
+    "p75": 0.0,
+    "p90": 3907.7000000000153,
+    "p95": 9462.05,
+    "p99": 32231.579999999747,
+    "n": 20000,
+    "mean": 1694.23405,
+    "min": 0.0,
+    "max": 863727.0,
+    "share_zero": 0.8471
+  },
+  "models": {
+    "baseline": {
+      "n": 20000,
+      "mae": 8126.33415,
+      "rmse": 34163.60885393331,
+      "bias": 5899.50175,
+      "mean_actual": 1694.23405,
+      "mean_predicted": 7593.7358,
+      "total_actual": 33884681.0,
+      "total_predicted": 151874716.0,
+      "r2": -11.802959783888898,
+      "spearman": 0.1912010539137082,
+      "top": {
+        "k": 4000,
+        "overlap": 1335,
+        "overlap_rate": 0.33375,
+        "captured_actual_value_share": 0.3975059408114245,
+        "actual_boundary_value": 0.0,
+        "actual_ties_at_boundary": 16942,
+        "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+      },
+      "prediction_distribution": {
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 20528.40000000001,
+        "p95": 41456.2,
+        "p99": 122506.07999999967,
+        "n": 20000,
+        "mean": 7593.7358,
+        "min": 0.0,
+        "max": 1603960.0,
+        "share_zero": 0.8017
+      },
+      "vs_baseline": {
+        "mae_ratio": 1.0,
+        "rmse_ratio": 1.0
+      }
+    },
+    "bgnbd_gg": {
+      "n": 20000,
+      "mae": 2445.2095270676873,
+      "rmse": 9803.692684199708,
+      "bias": -367.45057968808385,
+      "mean_actual": 1694.23405,
+      "mean_predicted": 1326.783470311916,
+      "total_actual": 33884681.0,
+      "total_predicted": 26535669.40623832,
+      "r2": -0.054295317066904936,
+      "spearman": 0.19096189922514514,
+      "top": {
+        "k": 4000,
+        "overlap": 1335,
+        "overlap_rate": 0.33375,
+        "captured_actual_value_share": 0.3975059408114245,
+        "actual_boundary_value": 0.0,
+        "actual_ties_at_boundary": 16942,
+        "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+      },
+      "prediction_distribution": {
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 5537.3125062701165,
+        "p95": 7751.604518978693,
+        "p99": 12975.325285474788,
+        "n": 20000,
+        "mean": 1326.783470311916,
+        "min": 0.0,
+        "max": 218044.15475969377,
+        "share_zero": 0.8017
+      },
+      "vs_baseline": {
+        "mae_ratio": 0.30089945625330794,
+        "rmse_ratio": 0.28696302917280925
+      }
+    },
+    "xgboost": {
+      "n": 20000,
+      "mae": 2507.5090555770876,
+      "rmse": 9350.49893821853,
+      "bias": -268.67183025360106,
+      "mean_actual": 1694.23405,
+      "mean_predicted": 1425.562219746399,
+      "total_actual": 33884681.0,
+      "total_predicted": 28511244.39492798,
+      "r2": 0.04092522191536574,
+      "spearman": 0.24213033956261423,
+      "top": {
+        "k": 4000,
+        "overlap": 1358,
+        "overlap_rate": 0.3395,
+        "captured_actual_value_share": 0.5245376516898596,
+        "actual_boundary_value": 0.0,
+        "actual_ties_at_boundary": 16942,
+        "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+      },
+      "prediction_distribution": {
+        "p10": 511.33807373046875,
+        "p25": 796.5246124267578,
+        "p50": 985.58154296875,
+        "p75": 1604.91845703125,
+        "p90": 2739.0690185546887,
+        "p95": 3835.4076171874995,
+        "p99": 7119.120170898431,
+        "n": 20000,
+        "mean": 1425.562219746399,
+        "min": 312.1900939941406,
+        "max": 15963.59765625,
+        "share_zero": 0.0
+      },
+      "vs_baseline": {
+        "mae_ratio": 0.3085658316889526,
+        "rmse_ratio": 0.27369763476091297
+      }
+    },
+    "xgboost_two_part": {
+      "n": 20000,
+      "mae": 2606.111600592212,
+      "rmse": 9312.852540878139,
+      "bias": -96.42871783448675,
+      "mean_actual": 1694.23405,
+      "mean_predicted": 1597.8053321655132,
+      "total_actual": 33884681.0,
+      "total_predicted": 31956106.643310264,
+      "r2": 0.04863240997677565,
+      "spearman": 0.25517502648175144,
+      "top": {
+        "k": 4000,
+        "overlap": 1408,
+        "overlap_rate": 0.352,
+        "captured_actual_value_share": 0.5211144823821715,
+        "actual_boundary_value": 0.0,
+        "actual_ties_at_boundary": 16942,
+        "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+      },
+      "prediction_distribution": {
+        "p10": 568.4443747347399,
+        "p25": 779.0213347773297,
+        "p50": 1092.764169629314,
+        "p75": 1841.9429797347402,
+        "p90": 3189.072340478859,
+        "p95": 4424.3495193861145,
+        "p99": 7606.942344582175,
+        "n": 20000,
+        "mean": 1597.8053321655132,
+        "min": 405.356094554576,
+        "max": 24816.68541312567,
+        "share_zero": 0.0
+      },
+      "vs_baseline": {
+        "mae_ratio": 0.32069953714519756,
+        "rmse_ratio": 0.2725956903644252
+      }
+    }
+  },
+  "by_assignment_group": {
+    "control": {
+      "baseline": {
+        "n": 20000,
+        "mae": 8126.33415,
+        "rmse": 34163.60885393331,
+        "bias": 5899.50175,
+        "mean_actual": 1694.23405,
+        "mean_predicted": 7593.7358,
+        "total_actual": 33884681.0,
+        "total_predicted": 151874716.0,
+        "r2": -11.802959783888898,
+        "spearman": 0.1912010539137082
+      },
+      "bgnbd_gg": {
+        "n": 20000,
+        "mae": 2445.2095270676873,
+        "rmse": 9803.692684199708,
+        "bias": -367.45057968808385,
+        "mean_actual": 1694.23405,
+        "mean_predicted": 1326.783470311916,
+        "total_actual": 33884681.0,
+        "total_predicted": 26535669.40623832,
+        "r2": -0.054295317066904936,
+        "spearman": 0.19096189922514514
+      },
+      "xgboost": {
+        "n": 20000,
+        "mae": 2507.5090555770876,
+        "rmse": 9350.49893821853,
+        "bias": -268.67183025360106,
+        "mean_actual": 1694.23405,
+        "mean_predicted": 1425.562219746399,
+        "total_actual": 33884681.0,
+        "total_predicted": 28511244.39492798,
+        "r2": 0.04092522191536574,
+        "spearman": 0.24213033956261423
+      },
+      "xgboost_two_part": {
+        "n": 20000,
+        "mae": 2606.111600592212,
+        "rmse": 9312.852540878139,
+        "bias": -96.42871783448675,
+        "mean_actual": 1694.23405,
+        "mean_predicted": 1597.8053321655132,
+        "total_actual": 33884681.0,
+        "total_predicted": 31956106.643310264,
+        "r2": 0.04863240997677565,
+        "spearman": 0.25517502648175144
+      }
+    }
+  },
+  "by_history": {
+    "complete": {
+      "customers": 20000,
+      "top_fraction": 0.2,
+      "actual_distribution": {
+        "p10": 0.0,
+        "p25": 0.0,
+        "p50": 0.0,
+        "p75": 0.0,
+        "p90": 3907.7000000000153,
+        "p95": 9462.05,
+        "p99": 32231.579999999747,
+        "n": 20000,
+        "mean": 1694.23405,
+        "min": 0.0,
+        "max": 863727.0,
+        "share_zero": 0.8471
+      },
+      "models": {
+        "baseline": {
+          "n": 20000,
+          "mae": 8126.33415,
+          "rmse": 34163.60885393331,
+          "bias": 5899.50175,
+          "mean_actual": 1694.23405,
+          "mean_predicted": 7593.7358,
+          "total_actual": 33884681.0,
+          "total_predicted": 151874716.0,
+          "r2": -11.802959783888898,
+          "spearman": 0.1912010539137082,
+          "top": {
+            "k": 4000,
+            "overlap": 1335,
+            "overlap_rate": 0.33375,
+            "captured_actual_value_share": 0.3975059408114245,
+            "actual_boundary_value": 0.0,
+            "actual_ties_at_boundary": 16942,
+            "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+          },
+          "prediction_distribution": {
+            "p10": 0.0,
+            "p25": 0.0,
+            "p50": 0.0,
+            "p75": 0.0,
+            "p90": 20528.40000000001,
+            "p95": 41456.2,
+            "p99": 122506.07999999967,
+            "n": 20000,
+            "mean": 7593.7358,
+            "min": 0.0,
+            "max": 1603960.0,
+            "share_zero": 0.8017
+          },
+          "vs_baseline": {
+            "mae_ratio": 1.0,
+            "rmse_ratio": 1.0
+          }
+        },
+        "bgnbd_gg": {
+          "n": 20000,
+          "mae": 2445.2095270676873,
+          "rmse": 9803.692684199708,
+          "bias": -367.45057968808385,
+          "mean_actual": 1694.23405,
+          "mean_predicted": 1326.783470311916,
+          "total_actual": 33884681.0,
+          "total_predicted": 26535669.40623832,
+          "r2": -0.054295317066904936,
+          "spearman": 0.19096189922514514,
+          "top": {
+            "k": 4000,
+            "overlap": 1335,
+            "overlap_rate": 0.33375,
+            "captured_actual_value_share": 0.3975059408114245,
+            "actual_boundary_value": 0.0,
+            "actual_ties_at_boundary": 16942,
+            "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+          },
+          "prediction_distribution": {
+            "p10": 0.0,
+            "p25": 0.0,
+            "p50": 0.0,
+            "p75": 0.0,
+            "p90": 5537.3125062701165,
+            "p95": 7751.604518978693,
+            "p99": 12975.325285474788,
+            "n": 20000,
+            "mean": 1326.783470311916,
+            "min": 0.0,
+            "max": 218044.15475969377,
+            "share_zero": 0.8017
+          },
+          "vs_baseline": {
+            "mae_ratio": 0.30089945625330794,
+            "rmse_ratio": 0.28696302917280925
+          }
+        },
+        "xgboost": {
+          "n": 20000,
+          "mae": 2507.5090555770876,
+          "rmse": 9350.49893821853,
+          "bias": -268.67183025360106,
+          "mean_actual": 1694.23405,
+          "mean_predicted": 1425.562219746399,
+          "total_actual": 33884681.0,
+          "total_predicted": 28511244.39492798,
+          "r2": 0.04092522191536574,
+          "spearman": 0.24213033956261423,
+          "top": {
+            "k": 4000,
+            "overlap": 1358,
+            "overlap_rate": 0.3395,
+            "captured_actual_value_share": 0.5245376516898596,
+            "actual_boundary_value": 0.0,
+            "actual_ties_at_boundary": 16942,
+            "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+          },
+          "prediction_distribution": {
+            "p10": 511.33807373046875,
+            "p25": 796.5246124267578,
+            "p50": 985.58154296875,
+            "p75": 1604.91845703125,
+            "p90": 2739.0690185546887,
+            "p95": 3835.4076171874995,
+            "p99": 7119.120170898431,
+            "n": 20000,
+            "mean": 1425.562219746399,
+            "min": 312.1900939941406,
+            "max": 15963.59765625,
+            "share_zero": 0.0
+          },
+          "vs_baseline": {
+            "mae_ratio": 0.3085658316889526,
+            "rmse_ratio": 0.27369763476091297
+          }
+        },
+        "xgboost_two_part": {
+          "n": 20000,
+          "mae": 2606.111600592212,
+          "rmse": 9312.852540878139,
+          "bias": -96.42871783448675,
+          "mean_actual": 1694.23405,
+          "mean_predicted": 1597.8053321655132,
+          "total_actual": 33884681.0,
+          "total_predicted": 31956106.643310264,
+          "r2": 0.04863240997677565,
+          "spearman": 0.25517502648175144,
+          "top": {
+            "k": 4000,
+            "overlap": 1408,
+            "overlap_rate": 0.352,
+            "captured_actual_value_share": 0.5211144823821715,
+            "actual_boundary_value": 0.0,
+            "actual_ties_at_boundary": 16942,
+            "note": "overlap_rate = |predicted top ∩ actual top| / k (precision = recall for equal k); ties at the actual boundary are broken by customer_id"
+          },
+          "prediction_distribution": {
+            "p10": 568.4443747347399,
+            "p25": 779.0213347773297,
+            "p50": 1092.764169629314,
+            "p75": 1841.9429797347402,
+            "p90": 3189.072340478859,
+            "p95": 4424.3495193861145,
+            "p99": 7606.942344582175,
+            "n": 20000,
+            "mean": 1597.8053321655132,
+            "min": 405.356094554576,
+            "max": 24816.68541312567,
+            "share_zero": 0.0
+          },
+          "vs_baseline": {
+            "mae_ratio": 0.32069953714519756,
+            "rmse_ratio": 0.2725956903644252
+          }
+        }
+      },
+      "by_assignment_group": {
+        "control": {
+          "baseline": {
+            "n": 20000,
+            "mae": 8126.33415,
+            "rmse": 34163.60885393331,
+            "bias": 5899.50175,
+            "mean_actual": 1694.23405,
+            "mean_predicted": 7593.7358,
+            "total_actual": 33884681.0,
+            "total_predicted": 151874716.0,
+            "r2": -11.802959783888898,
+            "spearman": 0.1912010539137082
+          },
+          "bgnbd_gg": {
+            "n": 20000,
+            "mae": 2445.2095270676873,
+            "rmse": 9803.692684199708,
+            "bias": -367.45057968808385,
+            "mean_actual": 1694.23405,
+            "mean_predicted": 1326.783470311916,
+            "total_actual": 33884681.0,
+            "total_predicted": 26535669.40623832,
+            "r2": -0.054295317066904936,
+            "spearman": 0.19096189922514514
+          },
+          "xgboost": {
+            "n": 20000,
+            "mae": 2507.5090555770876,
+            "rmse": 9350.49893821853,
+            "bias": -268.67183025360106,
+            "mean_actual": 1694.23405,
+            "mean_predicted": 1425.562219746399,
+            "total_actual": 33884681.0,
+            "total_predicted": 28511244.39492798,
+            "r2": 0.04092522191536574,
+            "spearman": 0.24213033956261423
+          },
+          "xgboost_two_part": {
+            "n": 20000,
+            "mae": 2606.111600592212,
+            "rmse": 9312.852540878139,
+            "bias": -96.42871783448675,
+            "mean_actual": 1694.23405,
+            "mean_predicted": 1597.8053321655132,
+            "total_actual": 33884681.0,
+            "total_predicted": 31956106.643310264,
+            "r2": 0.04863240997677565,
+            "spearman": 0.25517502648175144
+          }
+        }
+      }
+    },
+    "incomplete": {
+      "customers": 0
+    }
+  },
+  "gross_4w": {
+    "status": "trained",
+    "model": "gamma_gamma_gross_4w",
+    "all": {
+      "n": 1211,
+      "mae": 6394.017171548175,
+      "rmse": 26570.630813547137,
+      "bias": -741.3490473533992,
+      "mean_actual": 8333.169281585466,
+      "mean_predicted": 7591.8202342320665,
+      "total_actual": 10091468.0,
+      "total_predicted": 9193694.303655032,
+      "r2": 0.008602183469617941,
+      "spearman": 0.17597013001832126
+    },
+    "assignment_diagnostic": {
+      "available": true,
+      "groups": {
+        "control": {
+          "customers": 20000,
+          "buyers": 1211,
+          "buyer_share": 0.06055,
+          "mean_gross_per_buyer": 8333.169281585466,
+          "median_gross_per_buyer": 4668.0,
+          "std_gross_per_buyer": 26696.68102357718,
+          "predicted_buyers": 1211,
+          "mean_predicted_gross_per_buyer": 7591.8202342320665,
+          "mae_on_buyers": 6394.017171548175
+        },
+        "treatment": {
+          "customers": 0,
+          "buyers": 0,
+          "buyer_share": null,
+          "mean_gross_per_buyer": null,
+          "median_gross_per_buyer": null,
+          "std_gross_per_buyer": null,
+          "predicted_buyers": 0
+        }
+      },
+      "note": "descriptive diagnostic over customers with a complete 4-week window; treatment customers are never used to train the 4-week model",
+      "treatment_assigned_in_window_share": null,
+      "t0_equals_as_of_at": true
+    },
+    "candidates": {
+      "mean_gross_4w": {
+        "n": 1211,
+        "mae": 6593.2886435384835,
+        "rmse": 26697.508017533928,
+        "bias": -795.417566907826,
+        "mean_actual": 8333.169281585466,
+        "mean_predicted": 7537.75171467764,
+        "spearman": null,
+        "draws": 1000,
+        "mae_ci95": [
+          5543.81370530086,
+          8261.86003498452
+        ],
+        "rmse_ci95": [
+          9160.996550628868,
+          44107.20829032963
+        ],
+        "mean_actual_ci95": [
+          7171.453654004955,
+          10070.348121387284
+        ],
+        "mean_predicted_ci95": [
+          7537.75171467764,
+          7537.75171467764
+        ]
+      },
+      "gamma_gamma_gross_4w": {
+        "n": 1211,
+        "mae": 6394.017171548175,
+        "rmse": 26570.630813547137,
+        "bias": -741.3490473533992,
+        "mean_actual": 8333.169281585466,
+        "mean_predicted": 7591.8202342320665,
+        "spearman": 0.17597013001832126,
+        "draws": 1000,
+        "mae_ci95": [
+          5352.228418784071,
+          8061.947642329127
+        ],
+        "rmse_ci95": [
+          8922.312996380517,
+          44005.350595274234
+        ],
+        "mean_actual_ci95": [
+          7171.453654004955,
+          10070.348121387284
+        ],
+        "mean_predicted_ci95": [
+          7472.81646937037,
+          7727.998307132104
+        ]
+      },
+      "xgboost_gross_4w": {
+        "n": 1211,
+        "mae": 6144.945958031199,
+        "rmse": 26383.280964835147,
+        "bias": -802.9276654269457,
+        "mean_actual": 8333.169281585466,
+        "mean_predicted": 7530.241616158521,
+        "spearman": 0.3433507980096853,
+        "draws": 1000,
+        "mae_ci95": [
+          5090.809806761989,
+          7867.787995448219
+        ],
+        "rmse_ci95": [
+          8664.877173778212,
+          43747.77177186462
+        ],
+        "mean_actual_ci95": [
+          7171.453654004955,
+          10070.348121387284
+        ],
+        "mean_predicted_ci95": [
+          7380.13118463039,
+          7696.781818136
+        ]
+      },
+      "xgboost_gamma_gross_4w": {
+        "n": 1211,
+        "mae": 5882.6283425694155,
+        "rmse": 26433.579224297624,
+        "bias": -1524.6000744719627,
+        "mean_actual": 8333.169281585466,
+        "mean_predicted": 6808.569207113504,
+        "spearman": 0.3950248680059804,
+        "draws": 1000,
+        "mae_ci95": [
+          4827.911219912339,
+          7564.602143435237
+        ],
+        "rmse_ci95": [
+          8674.443959893426,
+          43828.11581357717
+        ],
+        "mean_actual_ci95": [
+          7171.453654004955,
+          10070.348121387284
+        ],
+        "mean_predicted_ci95": [
+          6691.5410312214735,
+          6920.685334101204
+        ]
+      }
+    },
+    "candidates_skipped": {},
+    "in_sample_buyers": 0
+  }
+}
