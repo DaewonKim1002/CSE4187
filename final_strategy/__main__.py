@@ -4,6 +4,7 @@ from dataclasses import asdict
 from decimal import Context, localcontext
 from types import SimpleNamespace
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -115,7 +116,38 @@ def _evaluation_input(path, assignment_path, fields):
     return outcomes
 
 
+def _workflow_cli(argv):
+    from .run_spec import load_run_spec
+    from .run_workflow import STAGES, run_workflow
+
+    parser = argparse.ArgumentParser(prog="python -m final_strategy run")
+    commands = parser.add_subparsers(dest="stage", required=True)
+    for stage in STAGES:
+        command = commands.add_parser(stage)
+        command.add_argument("--spec", type=Path, required=True)
+        if stage != "validate":
+            command.add_argument("--output", type=Path, help="New directory for this stage or retry")
+        if stage in ("search", "select", "report"):
+            command.add_argument("--source", type=Path, help="Phase C, search or Runner bundle directory")
+        if stage in ("search", "experiment"):
+            command.add_argument("--cost-source", type=Path, help="Completed cost stage directory")
+        if stage == "select":
+            command.add_argument("--candidate-id", required=True)
+    args = vars(parser.parse_args(argv))
+    try:
+        spec = load_run_spec(args.pop("spec"))
+        result = run_workflow(spec, **args)
+    except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
+        parser.exit(1, f"Final Strategy run failed: {exc}\n")
+    print(json.dumps({key: result[key] for key in ("run_id", "stage", "status", "output", "reason", "bundle")
+                      if key in result}, ensure_ascii=False, allow_nan=False))
+    if result["status"] == "withheld":
+        parser.exit(2)
+
+
 def main():
+    if sys.argv[1:2] == ["run"]:
+        return _workflow_cli(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--features", type=Path, required=True)
     parser.add_argument("--predictions", type=Path, required=True, help="JSON role -> frame path, metadata and optional producer_metadata")

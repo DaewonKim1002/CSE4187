@@ -124,6 +124,8 @@ def test_population_checkout_buys_held_sku_before_an_unmatched_price_target(tmp_
     config = load_config(POPULATION_CONFIG)
     config["simulation"]["start_at"] = "2024-01-01T00:00:00+00:00"
     model = json.loads(Path(config["source_simulation"]["model_path"]).read_text())
+    # Isolate fulfillment from the separately tested stochastic item-choice kernel.
+    model["population"].pop("item_choice", None)
     model["population"]["checkout_spending"]["cart_fulfillment"] = {
         "type": "source_observed_checkout_cart_fraction", "fraction_counts": [[1, 1, 1]]}
     path = tmp_path / "population.json"

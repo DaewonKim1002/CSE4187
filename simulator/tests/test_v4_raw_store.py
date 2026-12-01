@@ -210,3 +210,61 @@ def test_empty_relations_can_roundtrip(dataset, tmp_path):
     save_raw_dataset(path, tables, metadata)
     loaded, _ = load_raw_dataset(path)
     assert all(frame.empty for frame in loaded.values())
+
+
+@pytest.fixture
+def receipt_dataset(dataset):
+    tables, metadata = dataset
+    metadata.update(raw_schema_version=6, coupon_receipt_contract="next_visit_v1")
+    tables["coupons"]["received_session_id"] = "s1"
+    tables["coupons"]["sent_at"] = tables["sessions"].iloc[0].started_at
+    tables["orders"].loc[1, ["discount_minor", "paid_minor"]] = [10, 141]
+    tables["events"].loc[tables["events"].event_id.eq(8), "event_id"] = 9
+    usage = dict.fromkeys(RAW_COLUMNS["events"])
+    usage.update(event_id=8, customer_id="u1", session_id="s2", event_at=pd.Timestamp("2024-01-02 10:05", tz="UTC"),
+        event_type="coupon_usage", product_id="A", quantity=1, unit_price_minor=100,
+        related_purchase_event_id=7, coupon_id="c1", order_line_no=1, discount_minor=10)
+    tables["events"] = pd.DataFrame([*tables["events"].to_dict("records"), usage],
+        columns=RAW_COLUMNS["events"]).sort_values("event_id")
+    return tables, metadata
+
+
+def test_receipt_schema_roundtrip_reconciles_money_and_has_required_session_fk(receipt_dataset, tmp_path):
+    tables, metadata = receipt_dataset
+    path = tmp_path / "receipt.sqlite"
+    save_raw_dataset(path, tables, metadata)
+    loaded, saved = load_raw_dataset(path)
+    assert saved["coupon_receipt_contract"] == "next_visit_v1"
+    assert loaded["coupons"].received_session_id.tolist() == ["s1"]
+    assert loaded["orders"].gross_minor.sum() == loaded["orders"].paid_minor.sum() + loaded["orders"].discount_minor.sum()
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(coupons)")}
+        # Nullable: a sent coupon is unclaimed when the customer never visits before expiry.
+        assert columns["received_session_id"][2:4] == ("TEXT", 0)
+        assert any(row[2:5] == ("sessions", "received_session_id", "session_id")
+                   for row in connection.execute("PRAGMA foreign_key_list(coupons)"))
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("case", ["missing_column", "unknown", "owner", "after", "contract"])
+def test_receipt_schema_rejects_missing_foreign_customer_and_outside_session(receipt_dataset, case):
+    tables, metadata = receipt_dataset
+    if case == "missing_column":
+        tables["coupons"] = tables["coupons"].drop(columns="received_session_id")
+    elif case == "null":
+        tables["coupons"].loc[0, "received_session_id"] = None
+    elif case == "unknown":
+        tables["coupons"].loc[0, "received_session_id"] = "missing"
+    elif case == "owner":
+        tables["coupons"].loc[0, "customer_id"] = "u2"
+    elif case == "before":
+        tables["coupons"].loc[0, "sent_at"] -= pd.Timedelta(days=1)
+    elif case == "after":
+        tables["coupons"].loc[0, "sent_at"] = tables["sessions"].iloc[0].ended_at + pd.Timedelta(seconds=1)
+    elif case == "open":
+        tables["sessions"].loc[0, "ended_at"] = pd.NaT
+    else:
+        metadata.pop("coupon_receipt_contract")
+    with pytest.raises(ValueError, match="received_session_id|coupon receipt|coupon_receipt_contract|coupon must be"):
+        validate_raw_dataset(tables, metadata)

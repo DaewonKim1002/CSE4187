@@ -24,6 +24,9 @@ def _fit_command(simulator, name):
                   "fit_joint_latent_shopping", "fit_visit_timing", "reconstruct_latent_traits", *REWARD_FITTERS.values()}:
         if settings.get("prepared_source_cache"):
             command += ["--source-cache", str(settings["prepared_source_cache"])]
+    if name in {"fit_latent_shopping", "fit_joint_latent_shopping"} and "cart_expiry_weeks" in settings:
+        weeks = settings["cart_expiry_weeks"]
+        command += ["--no-cart-expiry"] if weeks is None else ["--cart-expiry-weeks", str(weeks)]
     return command
 
 

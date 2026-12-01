@@ -118,7 +118,7 @@ def test_offline_cancelled_remove_keeps_last_observed_session_clock(gaussian_fix
         profile["choice_gap_seconds"] = [1.]
     model_path.write_text(json.dumps(model))
     timing_path = model_path.with_name("timing.json")
-    timing_path.write_text(json.dumps({"source": model["source"], "type": "expiry_boundary_fixture"}))
+    timing_path.write_text(json.dumps({"source": model["source"], "type": "expiry_boundary_fixture", "horizon_days": 30}))
     config["source_simulation"].update(cart_expiry_weeks=4, retention_mode="source",
                                         visit_timing_model_path=str(timing_path))
     t0 = pd.Timestamp("2024-02-04T15:00:00Z")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,50 @@ from .source_contract import canonical_available_actions, utc_cutoff
 
 def _select(model, keys):
     return {key: model[key] for key in keys.split()}
+
+
+def coupon_fit_provenance(model):
+    """Keep hashes and aggregate fit support; never copy raw IDs or local paths."""
+    source = model.get("source", {})
+    if not isinstance(source, dict) or "sha256" not in source:
+        return None
+    result = {"schema_version": 1, "raw_source_sha256": source["sha256"]}
+    if "fitter_sha256" in source:
+        result["fitter_sha256"] = source["fitter_sha256"]
+    for key in ("raw_source_sha256", "fitter_sha256"):
+        value = result.get(key)
+        if key in result and (not isinstance(value, str) or len(value) != 64
+                                 or any(char not in "0123456789abcdef" for char in value)):
+            raise ValueError("coupon fit provenance requires valid SHA256 hashes")
+    if "bytes" in source:
+        if type(source["bytes"]) is not int or source["bytes"] <= 0:
+            raise ValueError("coupon fit source bytes must be a positive integer")
+        result["raw_source_bytes"] = source["bytes"]
+    if any(type(model.get(key)) is not int or model[key] <= 0 for key in ("window_days", "inactivity_days")):
+        raise ValueError("coupon fit provenance requires integer observation windows")
+    result.update(source_analytic_window_days=model["window_days"], history_window_days=model["inactivity_days"],
+                  receipt_unit="one observed receipt row; duplicate rows retained",
+                  history_clock="strictly prior source dates; same-day history excluded",
+                  followup_rule="complete source analytic window before latest observed purchase-date end proxy")
+    if "source_paid_rate" in model:
+        if type(model["source_paid_rate"]) not in (int, float) or not 0 < model["source_paid_rate"] < 1:
+            raise ValueError("coupon fit paid rate must lie strictly between zero and one")
+        result["source_paid_rate"] = model["source_paid_rate"]
+    result["date_bounds"] = {key: date.fromisoformat(model[key]).isoformat() for key in (
+        "observation_start_date", "observation_end_date", "eligible_receipt_start_inclusive", "eligible_receipt_end_inclusive") if key in model}
+    quality_keys = ("rows", "users", "coupon_receipt_rows", "ordinary_purchase_rows", "coupon_purchase_rows",
+        "missing_purchase_date_rows", "receipt_date_without_coupon_id_rows", "exact_duplicate_extra_rows",
+        "exact_duplicate_participating_rows", "repeated_receipt_key_extra_rows", "eligible_exact_duplicate_extra_rows",
+        "invalid_dates", "purchase_before_receipt_rows", "direct_10pct_receipts_before_window_exclusions",
+        "excluded_nonmatching_discount_receipts", "excluded_insufficient_global_history_receipts",
+        "excluded_incomplete_30d_followup_receipts", "eligible_receipts", "eligible_observed_purchase_outside_30d", "duplicates_dropped")
+    quality = model.get("quality", {})
+    if not isinstance(quality, dict):
+        raise ValueError("coupon fit quality must contain aggregate counters")
+    result["quality"] = {key: quality[key] for key in quality_keys if key in quality}
+    if any(type(value) is not int or value < 0 for value in result["quality"].values()):
+        raise ValueError("coupon fit quality must contain nonnegative aggregate counts")
+    return result
 
 
 def export_population(models: Path, output: Path, reward_gmm: Path | None = None, *,
@@ -78,7 +123,7 @@ def export_population(models: Path, output: Path, reward_gmm: Path | None = None
                      "schema_version type actions discount regularization state_count feature_names "
                      "encoder action_mask transition_csr component_count mixture_weights common_reward "
                      "component_offsets component_policies component_values")
-    for name in ("component_reward_deviations", "persona_labels", "linear_reward", "source_cutoff_at", "source_domain"):
+    for name in ("component_reward_deviations", "persona_labels", "linear_reward", "source_cutoff_at", "source_domain", "cart_inventory_contract"):
         if name in shopping["latent_shopping"]:
             latent[name] = shopping["latent_shopping"][name]
     latent["profile_posteriors"] = {}
@@ -114,6 +159,8 @@ def export_population(models: Path, output: Path, reward_gmm: Path | None = None
     checkout["checkout_kernel"] = _select(shopping["checkout_kernel"], "schema_version type loc scale training_transitions")
     coupon_response = _select(coupon, "schema_version type discount_rate window_days inactivity_days")
     coupon_response["source"] = {"dataset": "Tianchi CCF2016 O2O", "scope": "cohort counts and day-of-redemption frequencies"}
+    if (provenance := coupon_fit_provenance(coupon)) is not None:
+        coupon_response["fit_provenance"] = provenance
     coupon_response["groups"] = {}
     for cohort, stats in coupon["groups"].items():
         delays = Counter(stats["redemption_delay_days"])

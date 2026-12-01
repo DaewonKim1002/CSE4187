@@ -19,6 +19,7 @@ from ..storage import _sql_frame, materialize_features
 from ..time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
 from ..simulator.coupon_assignment import resolve_coupon_assignment, assign_coupons
 from ..simulator.outcomes import NATIVE_TIME_SPEC, generation_window_days
+from ..simulator.receipt_visits import RETENTION_SESSION_SCOPE, receipt_session_ids, return_sessions
 
 
 def _json(path,value):
@@ -168,7 +169,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             else:
                 events=tables['events'];sessions=tables['sessions'];orders=tables['orders']
                 observed=set(events.loc[events.event_type.isin(['view','cart','remove_from_cart','purchase']),'session_id'])
-                retained=int((sessions.session_id.isin(observed)&sessions.started_at.ge(t0)&sessions.started_at.lt(follow)).any())
+                natural_sessions=return_sessions(tables)
+                retained=int((natural_sessions.session_id.isin(observed)&natural_sessions.started_at.ge(t0)&natural_sessions.started_at.lt(follow)).any())
                 purchases=events.loc[events.event_type.eq('purchase'),['event_id','event_at']]
                 paid=orders.merge(purchases,left_on='purchase_event_id',right_on='event_id',validate='one_to_one')
                 purchased=int(paid.event_at.ge(t0).where(paid.event_at.lt(follow),False).any())
@@ -215,6 +217,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             definition_id='future_no_active_date_28d_active28d' if daily else 'future_no_session_28d_active28d',policy_id='randomized_once_t0',
             randomized_assignment=assignment_metadata['randomized'],assignment_design=assignment_metadata['design'],
             coupon_assignment=assignment_metadata,**weekly_metadata())
+        if not daily and receipt_session_ids(combined):
+            metadata['retention_session_scope']=RETENTION_SESSION_SCOPE
         if spec['mode']!='auto':metadata['dataset_id']+=f"-{spec['mode']}-{assignment_metadata['assignment_sha256'][:12]}"
         metadata['model_asset_sha256']=model_shas
         metadata['campaign_export_sha256']=file_sha(Path(__file__))

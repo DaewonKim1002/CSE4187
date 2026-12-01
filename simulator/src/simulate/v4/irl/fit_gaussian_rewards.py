@@ -222,6 +222,8 @@ def _fit_map_effects(rows, model, return_model, max_users):
     selected = rows.loc[rows.user_id.astype(str).isin(users)].copy()
     memory = latent["encoder"].get("lifecycle_memory")
     kwargs = {"available_actions": available}
+    if "cart_inventory_contract" in latent:
+        kwargs["cart_expiry_weeks"] = shopping.validate_cart_inventory_contract(latent["cart_inventory_contract"])
     if memory is not None:
         kwargs["lifecycle_memory"] = memory
     data = shopping.build_source(selected, model["observation_end"], seed, **kwargs)

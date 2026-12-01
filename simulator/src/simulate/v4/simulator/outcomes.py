@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 from scipy.special import expit, logit
 
+from .receipt_visits import RETENTION_SESSION_SCOPE, receipt_session_ids, return_sessions
+
 GENERATION_WINDOW_DAYS = 30
 NATIVE_TIME_SPEC = "native_4w_v1"
 
@@ -80,7 +82,20 @@ def _first_session_share(profile, group, outcome_days, generation_days=GENERATIO
     return 1 - (generation_days - outcome_days) / generation_days * tail
 
 
-def paper_return_probability(baseline, return_offset, strength, visit_timing_model, timing_key, outcome_days):
+def shift_return_probability(baseline, shift):
+    """Apply canonical log-odds shifts without moving or clipping the baseline."""
+    if (any(isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)
+            or not math.isfinite(value) for value in (baseline, shift)) or not 0 <= baseline <= 1):
+        raise ValueError("canonical return needs a probability and finite log-odds shift")
+    baseline = float(baseline)
+    if baseline in (0., 1.) or shift == 0:
+        return baseline
+    probability = float(expit(logit(baseline) + shift))
+    # Inversion can differ by an ulp for tiny shifts; never reverse their sign.
+    return max(baseline, probability) if shift > 0 else min(baseline, probability)
+
+
+def paper_return_probability(baseline, return_offset, strength, visit_timing_model, timing_key, outcome_days, *, prior_session_count=None, older_session_count=None):
     """Integrate one t0 receipt over joint START templates sharing a gate uniform."""
     from ..irl.fit_visit_timing import _bank, first_session_share
     from .canonical_response import response_offsets
@@ -94,12 +109,15 @@ def paper_return_probability(baseline, return_offset, strength, visit_timing_mod
             or not math.isfinite(value) for value in (baseline, return_offset, strength))
             or not 0 <= baseline <= 1 or strength < 0):
         raise ValueError("paper return requires a baseline probability, finite offset and nonnegative strength")
-    share = first_session_share(visit_timing_model, str(timing_key), True, int(outcome_days))
+    timing_context = {"prior_session_count": prior_session_count} if visit_timing_model.get("schema_version") in (3, 4) else {}
+    if visit_timing_model.get("schema_version") == 4:
+        timing_context["older_session_count"] = older_session_count
+    share = first_session_share(visit_timing_model, str(timing_key), True, int(outcome_days), **timing_context)
     probability = float(baseline * share)
     if baseline in (0., 1.) or return_offset == 0 or strength == 0:
         return probability
     response = {"return_offset": return_offset, "purchase_offset": 0., "strength": strength}
-    bank, _ = _bank(visit_timing_model, str(timing_key), False, True)
+    bank, _ = _bank(visit_timing_model, str(timing_key), False, True, **timing_context)
     probability = 0.
     for offsets, frequency in zip(bank["offsets_seconds"], bank["frequencies"]):
         eligible = [offset for offset in offsets if offset < outcome_days * 86400]
@@ -108,7 +126,7 @@ def paper_return_probability(baseline, return_offset, strength, visit_timing_mod
         # Single-receipt decay is monotone: P's largest gate is first, SD's is last.
         age = (eligible[0] if return_offset > 0 else eligible[-1]) / 86400
         shift = response_offsets(response, [age])["return"]
-        probability += frequency * float(expit(logit(baseline) + shift))
+        probability += frequency * shift_return_probability(baseline, shift)
     probability /= bank["observed_windows"]
     return min(1., max(0., probability))
 
@@ -146,7 +164,8 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
     observation_start = _utc(metadata["observation_start_at"])
     if labels.as_of_at.lt(observation_start).any() or labels.as_of_at.gt(observation_end).any():
         raise ValueError("Outcome snapshot lies outside the observed history")
-    session_times = _utc(tables["sessions"].started_at)
+    natural_sessions = return_sessions(tables)
+    session_times = _utc(natural_sessions.started_at)
     purchases = tables["events"].loc[tables["events"].event_type.eq("purchase"), ["event_id", "customer_id", "event_at"]].copy()
     purchases["event_at"] = _utc(purchases.event_at)
     orders = tables["orders"][["purchase_event_id", "paid_minor"]].merge(purchases, left_on="purchase_event_id", right_on="event_id", validate="one_to_one")
@@ -156,7 +175,7 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
         end = t0 + pd.Timedelta(days=int(outcome_days))
         if end > observation_end:
             continue
-        active = set(tables["sessions"].loc[session_times.ge(t0) & session_times.lt(end), "customer_id"])
+        active = set(natural_sessions.loc[session_times.ge(t0) & session_times.lt(end), "customer_id"])
         paid = orders.loc[orders.event_at.ge(t0) & orders.event_at.lt(end)].groupby("customer_id").paid_minor.sum()
         customers = labels.loc[indices, "customer_id"]
         retained.loc[indices] = customers.isin(active).astype("Int8")
@@ -176,6 +195,8 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
 
     result = {**tables, "labels": labels}
     new_metadata = copy.deepcopy(metadata)
+    if receipt_session_ids(tables):
+        new_metadata["retention_session_scope"] = RETENTION_SESSION_SCOPE
     parent = metadata.get("parent_dataset_id", metadata["dataset_id"])
     suffix = ""
     if metadata.get("session_completion") is not None:
@@ -215,6 +236,12 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
 
     if "diagnostics" in tables:
         diagnostics = tables["diagnostics"].copy()
+        count_conditioned_timing = (visit_timing_model is not None and visit_timing_model.get("schema_version") in (3, 4))
+        memory_timing = visit_timing_model is not None and visit_timing_model.get("schema_version") == 4
+        if count_conditioned_timing and "timing_prior_session_count_4w" not in diagnostics:
+            raise ValueError("count-conditioned outcome probabilities require the strict-past four-week session count")
+        if memory_timing and "timing_older_session_count_4w" not in diagnostics:
+            raise ValueError("memory-conditioned outcome probabilities require the frozen older four-week session count")
         baseline_column = f"no_coupon_return_probability_{generation_days}d"
         if paper_kernel and not {baseline_column, f"coupon_return_probability_{generation_days}d",
                                  "canonical_coupon_return_offset", "canonical_coupon_strength"} <= set(diagnostics):
@@ -232,10 +259,14 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
         for row in diagnostics.itertuples():
             if visit_timing_model is not None:
                 key = str(getattr(row, timing_key, ""))
-                share = first_session_share(visit_timing_model, key, True, int(outcome_days))
+                timing_context = ({"prior_session_count": row.timing_prior_session_count_4w}
+                                  if count_conditioned_timing else {})
+                if memory_timing:
+                    timing_context["older_session_count"] = row.timing_older_session_count_4w
+                share = first_session_share(visit_timing_model, key, True, int(outcome_days), **timing_context)
                 shares.append(share)
                 if contact_days is not None and outcome_days < contact_days:
-                    contact_share = first_session_share(visit_timing_model, key, True, contact_days)
+                    contact_share = first_session_share(visit_timing_model, key, True, contact_days, **timing_context)
                     short_contact_fractions.append(share / contact_share if contact_share else 0.)
                 continue
             profile = profiles.get(str(getattr(row, "source_profile_id", "")), {})
@@ -255,7 +286,9 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
                 if prefix == "coupon" and paper_kernel:
                     marginal = [paper_return_probability(
                         getattr(row, baseline_column), row.canonical_coupon_return_offset,
-                        row.canonical_coupon_strength, visit_timing_model, getattr(row, timing_key), int(outcome_days))
+                        row.canonical_coupon_strength, visit_timing_model, getattr(row, timing_key), int(outcome_days),
+                        **({"prior_session_count": row.timing_prior_session_count_4w} if count_conditioned_timing else {}),
+                        **({"older_session_count": row.timing_older_session_count_4w} if memory_timing else {}))
                         for row in diagnostics.itertuples()]
                 elif prefix == "coupon" and contact_days is not None:
                     baseline = diagnostics[baseline_column]
@@ -289,6 +322,15 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
             "one_second_fallback_customers": fallbacks,
             "interpretation": f"analytic query of original {generation_days}d activity law; the analysis view does not refit coefficients",
         })
+        if count_conditioned_timing:
+            new_metadata["analytic_outcome_view"].update(
+                formula=f"p(days)=p{generation_days}*P(first_synthetic_session_offset<days | snapshot_prior4w_session_count_bin)",
+                timing_source="the same pooled count-conditioned bank selected by the frozen snapshot prior4w START count as runtime",
+                conditioning_column="timing_prior_session_count_4w")
+        if memory_timing:
+            new_metadata["analytic_outcome_view"].update(
+                timing_source="the same conditional memory mixture selected by frozen snapshot prior4w and older4w START counts as runtime",
+                conditioning_columns=["timing_prior_session_count_4w", "timing_older_session_count_4w"])
         if contact_days is not None:
             new_metadata["analytic_outcome_view"]["formula"] = (
                 f"p0(days)=p0({generation_days})*F(days); p1(days)=p0(days)+(p1({generation_days})-p0({generation_days}))*F(min(days,contact_days))/F(contact_days)"

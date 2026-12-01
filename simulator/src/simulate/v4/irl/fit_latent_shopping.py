@@ -27,6 +27,7 @@ from simulate.v4.irl import fit_causal_shopping as old
 from simulate.v4.irl.shopping_history import ShoppingHistory, SHOPPING_HISTORY_FEATURES
 from simulate.v4.irl.source_contract import canonical_available_actions, source_profile_id, utc_cutoff
 from simulate.v4.irl import source_phases
+from simulate.v4.simulator.cart_expiry import cart_expiry_period, expire_cart
 
 
 ACTIONS = old.ACTIONS
@@ -74,20 +75,39 @@ def context_vector(context, *, available_actions=None):
     return np.concatenate([core, [np.log1p(run)], np.eye(10)[bucket], np.eye(4)[cart_bucket(quantity)], history])
 
 
-def build_source(rows, observation_end, seed=42, *, available_actions=None, lifecycle_memory=None):
+def cart_inventory_contract(cart_expiry_weeks):
+    """Declare the fitted stock semantics, including explicit legacy no-expiry."""
+    cart_expiry_period({"cart_expiry_weeks": cart_expiry_weeks})
+    return {"schema_version": 2, "cart_expiry_weeks": cart_expiry_weeks,
+            "expiry_rule": "entire SKU at most recent add + cart_expiry_weeks",
+            "clock": "original pre-action decision clock", "unit_rule": "one observed action row is a unit proxy"}
+
+
+def validate_cart_inventory_contract(contract):
+    if (not isinstance(contract, dict) or type(contract.get("schema_version")) is not int
+            or contract["schema_version"] != 2 or "cart_expiry_weeks" not in contract
+            or contract != cart_inventory_contract(contract["cart_expiry_weeks"])):
+        raise ValueError("incompatible fitted cart inventory contract")
+    return contract["cart_expiry_weeks"]
+
+
+def build_source(rows, observation_end, seed=42, *, available_actions=None, lifecycle_memory=None,
+                 cart_expiry_weeks=None):
     """Augment the immutable legacy row replay with conservative completed history."""
     available = canonical_available_actions(available_actions)
     memory = source_phases.validate_lifecycle_memory(lifecycle_memory)
     if not rows.action.isin(available).all():
         raise ValueError("source contains an action outside its declared observation support")
-    data = old.build_demonstrations(rows, observation_end, seed)
+    expiry = cart_expiry_period({"cart_expiry_weeks": cart_expiry_weeks})
+    data = old.build_demonstrations(rows, observation_end, seed, cart_expiry_weeks=cart_expiry_weeks)
+    data["cart_inventory_contract"] = cart_inventory_contract(cart_expiry_weeks)
     source = rows.sort_values(["user_id", "at", "source_event_id"], kind="stable")
     vectors, usable, units = [], [], []
     cursor = 0
     end = pd.Timestamp(observation_end)
     audit = Counter()
     for uid, user in source.groupby("user_id", sort=True):
-        history, cart = ShoppingHistory(), Counter()
+        history, cart, last_added = ShoppingHistory(), Counter(), {}
         for sid, session in user.groupby("session", sort=False):
             sequence = list(session.itertuples(index=False))
             history.begin_session(sid, sequence[0].at)
@@ -101,6 +121,7 @@ def build_source(rows, observation_end, seed=42, *, available_actions=None, life
                         stop += 1
                 record = data["records"].iloc[cursor]
                 assert record.user_id == str(uid) and record.session == sid and record.step == step and record["at"] == at
+                expire_cart(cart, last_added, at, expiry)
                 # Reconstruct the same core context from its invertible legacy feature vector.
                 x = data["features"][cursor]
                 context = {"previous_action": previous, "cart_total_quantity": sum(cart.values()),
@@ -119,6 +140,8 @@ def build_source(rows, observation_end, seed=42, *, available_actions=None, life
                 for item in sequence[index:stop]:
                     if item.action == "cart":
                         cart[item.product_id] += 1
+                        if expiry is not None:
+                            last_added[item.product_id] = item.at
                     elif item.action in {"remove", "purchase"} and cart[item.product_id]:
                         cart[item.product_id] -= 1
                 history.record_action(sid, event.at, event.action, quantity=stop - index,
@@ -130,6 +153,7 @@ def build_source(rows, observation_end, seed=42, *, available_actions=None, life
                 index = stop
             record = data["records"].iloc[cursor]
             assert record.action == 4 and record["at"] == at
+            expire_cart(cart, last_added, at, expiry)
             x = data["features"][cursor]
             context = {"previous_action": previous, "cart_total_quantity": sum(cart.values()),
                 "unit_price_minor": np.expm1(x[1]) if x[2] else None,
@@ -649,7 +673,7 @@ def unpack_matrices(block):
 
 
 def fit_latent(rows, base, component_candidates=(2,), *, available_actions=None,
-               cutoff_at=None, inner_cutoff_at=None, domain=None, lifecycle_memory=None):
+               cutoff_at=None, inner_cutoff_at=None, domain=None, lifecycle_memory=None, cart_expiry_weeks=None):
     contract = base.get("source_contract", {})
     declared = contract.get("observed_actions", base.get("available_actions"))
     available = canonical_available_actions(available_actions if available_actions is not None else declared)
@@ -673,7 +697,7 @@ def fit_latent(rows, base, component_candidates=(2,), *, available_actions=None,
         raise ValueError("component candidates must be unique increasing values from 2,3,4")
     penalties = PENALTIES if component_candidates == [2] else (1e-5,)
     data = build_source(rows, base["observation_end"], int(base.get("seed", 42)), available_actions=available,
-                        lifecycle_memory=lifecycle_memory)
+                        lifecycle_memory=lifecycle_memory, cart_expiry_weeks=cart_expiry_weeks)
     outer, inner, split_audit = old.split_sessions(data, cutoff, inner_cutoff, "known-total")
     inner_panel = select_panel(data, inner["train"])
     inner_encoder = fit_encoder(inner_panel, available_actions=available, lifecycle_memory=lifecycle_memory)
@@ -707,7 +731,8 @@ def fit_latent(rows, base, component_candidates=(2,), *, available_actions=None,
                   for uid, q in zip(mixture["users"], mixture["responsibility"])}
     return {"schema_version": 1, "type": TYPE, "actions": list(ACTIONS), "discount": DISCOUNT,
         "regularization": penalty, "state_count": len(mask), "feature_names": FEATURE_NAMES,
-        "context_keys": CONTEXT_KEYS, "encoder": encoder, "action_mask": mask.tolist(),
+        "context_keys": CONTEXT_KEYS, "cart_inventory_contract": data["cart_inventory_contract"],
+        "encoder": encoder, "action_mask": mask.tolist(),
         "transition_csr": [pack_matrix(p) for p in matrices], "mixture_weights": mixture["weights"].tolist(),
         "component_count": components, "common_reward": mixture["base"].tolist(), "component_offsets": offsets.tolist(),
         "component_policies": policies.tolist(), "component_values": [s[1].tolist() for s in mixture["statistics"]],
@@ -776,6 +801,8 @@ def _validate_trait_bank(block):
 
 def validate_model(model):
     b = _block(model)
+    if "cart_inventory_contract" in b:
+        validate_cart_inventory_contract(b["cart_inventory_contract"])
     if b.get("schema_version") != 1 or b.get("type") != TYPE or b.get("actions") != list(ACTIONS) or b.get("feature_names") != FEATURE_NAMES:
         raise ValueError("incompatible latent shopping model")
     n = b["state_count"]
@@ -904,6 +931,9 @@ def main():
     parser.add_argument("--inner-cutoff-at")
     parser.add_argument("--domain", choices=("cosmetics", "electronics"))
     parser.add_argument("--lifecycle-memory", choices=(source_phases.LIFECYCLE_MEMORY,))
+    expiry = parser.add_mutually_exclusive_group()
+    expiry.add_argument("--cart-expiry-weeks", type=int, default=4)
+    expiry.add_argument("--no-cart-expiry", action="store_const", const=None, dest="cart_expiry_weeks")
     args = parser.parse_args()
     if args.output.resolve() == args.report.resolve():raise ValueError("model and report paths must differ")
     for p in (args.output, args.report):
@@ -914,7 +944,7 @@ def main():
     rows, source = load_prior_source(base, args.source_cache)
     block = fit_latent(rows, base, args.component_candidates, available_actions=args.available_actions,
                        cutoff_at=args.cutoff_at, inner_cutoff_at=args.inner_cutoff_at, domain=args.domain,
-                       lifecycle_memory=args.lifecycle_memory)
+                       lifecycle_memory=args.lifecycle_memory, cart_expiry_weeks=args.cart_expiry_weeks)
     block["provenance"] = {"base_path": str(args.base), "base_sha256": digest(args.base), "source_cache": source,
         "source_cache_sha256": digest(args.source_cache) if args.source_cache.is_file() else None,
         "fitter_sha256": digest(__file__), "history_helper_sha256": digest(Path(__file__).with_name("shopping_history.py"))}

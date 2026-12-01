@@ -86,7 +86,8 @@ def _snapshot_rows(frame):
 def _verify_publication(dataset, features_dir, features, tables, generation, manifest, *, all_features=False):
     meta = tables["_metadata"]
     clock = weekly_metadata()
-    _require(meta.get("raw_schema_version") == 5, "unsupported raw schema; expected schema 5")
+    # Schema 6 only adds coupons.received_session_id (coupon receipt = visit).
+    _require(meta.get("raw_schema_version") in (5, 6), "unsupported raw schema; expected schema 5 or 6")
     _require(all(doc.get(key) == value for doc in (meta, manifest, generation)
                  for key, value in clock.items()), "requires the official weekly time and Feature contract")
     _require(all(key in meta and generation.get(key) == meta[key] for key in

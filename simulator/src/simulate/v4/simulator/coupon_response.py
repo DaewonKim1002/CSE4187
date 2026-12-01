@@ -82,3 +82,15 @@ def sample_coupon_response(model, seed, customer_id, as_of, last_purchase, *, od
             "response_ready_at": as_of + pd.Timedelta(days=delay) if selected else pd.NaT,
             "opportunity_at": pd.NaT, "baseline_action": None, "purchase_event_id": None,
             "promoted_purchase": False, "coupon_used": False}
+
+
+def automatic_coupon_response(model, customer_id, as_of, last_purchase, received_at):
+    """The first eligible order uses the coupon; source take-up is descriptive only."""
+    cohort = ("no_observed_purchase" if last_purchase is None else
+              "purchased_within_28d" if as_of - last_purchase <= pd.Timedelta(weeks=4) else "lapsed_purchase")
+    scope = cohort if model["groups"][cohort]["receipts"] else "pooled"
+    return {"customer_id": customer_id, "as_of_at": as_of, "history_cohort": cohort,
+            "source_cohort": scope, "response_probability": 1., "response_uniform": np.nan,
+            "response_selected": True, "source_delay_days": None, "response_ready_at": received_at,
+            "opportunity_at": pd.NaT, "baseline_action": None, "purchase_event_id": None,
+            "promoted_purchase": False, "coupon_used": False}

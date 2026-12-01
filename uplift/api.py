@@ -18,7 +18,7 @@ def model_features(model, features):
     source = features.attrs["input_contract"]
     fitted = getattr(model, "uplift_input_contract_", None)
     declared = getattr(model, "uplift_input_features_", None)
-    source_names = S.features_for_version(source["feature_version"])
+    source_names = S.features_for_contract(source)
     if fitted == source and declared == source_names:
         return features[source_names], None
     legacy = {key: value for key, value in weekly_metadata().items()
@@ -27,7 +27,7 @@ def model_features(model, features):
     if (source == weekly_metadata() and fitted == legacy
             and declared == S.features_for_version(LEGACY_WEEKLY_FEATURE_VERSION)):
         return legacy_model_feature_frame(features)[declared], "kit39-weekly-v2-to-fitted-v1"
-    raise ValueError("Model input contract differs from the weekly KIT36; refit through the maintained Uplift API")
+    raise ValueError("Model input contract differs from the weekly predictors; refit through the maintained Uplift API")
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ def bind_training_contract(model, training_data, *, selected_customers=()):
     if contract is None:
         raise ValueError("Training data must declare its feature/time contract")
     model.uplift_input_contract_ = dict(contract)
-    model.uplift_input_features_ = S.features_for_version(contract["feature_version"])
+    model.uplift_input_features_ = S.features_for_contract(contract)
     model.uplift_training_ = {
         "dataset_id": training_data.attrs.get("dataset_id"),
         "raw_database_sha256": (training_data.raw_database_sha256.iloc[0]
@@ -54,11 +54,13 @@ def bind_training_contract(model, training_data, *, selected_customers=()):
     return model
 
 
-def predict_for_strategy(model, feature_directory, *, allow_training_customers=False):
+def predict_for_strategy(model, feature_directory, *, ledger=None, allow_training_customers=False):
     """Predict the exact decision cohort without reading assignment or future outcomes."""
     if not isinstance(model, BaseUpliftLearner):
         model = BaseUpliftLearner.load(model)
-    features = load_features(feature_directory)
+    fitted = getattr(model, "uplift_input_contract_", None) or {}
+    feature_set = fitted.get("uplift_feature_set")
+    features = load_features(feature_directory, ledger=ledger, feature_set=feature_set)
     predictors, adapter = model_features(model, features)
     training = model.uplift_training_
     overlap = []
@@ -83,11 +85,12 @@ def predict_for_strategy(model, feature_directory, *, allow_training_customers=F
     frame = features[identity].join(prediction)
     frame["input_cutoff_at"] = frame.as_of_at
     frame["prediction_end_at"] = frame.as_of_at + pd.Timedelta(weeks=4)
-    version = "kit36-purchase28d:" + hashlib.sha256(pickle.dumps(model)).hexdigest()[:16]
+    version = f"{feature_set or 'kit36'}-purchase28d:" + hashlib.sha256(pickle.dumps(model)).hexdigest()[:16]
     metadata = {"model_version": version, "target_definition_id": "purchase_28d_randomized_coupon_v1",
                 "horizon_value": 4, "horizon_unit": "weeks", "value_semantics": "probability_pair"}
     producer = {"component": "uplift", "model": model.name, "training": training,
-                "input_contract": features.attrs["input_contract"], "training_overlap_customers": overlap,
+                "input_contract": {key: value for key, value in features.attrs["input_contract"].items()
+                                   if key != "uplift_feature_set"}, "training_overlap_customers": overlap,
                 "fitted_input_contract": model.uplift_input_contract_, "feature_compatibility_adapter": adapter,
                 "development_overlap_allowed": bool(allow_training_customers),
                 "source_ledger_verified": features.attrs["raw_database_sha256_verified"],

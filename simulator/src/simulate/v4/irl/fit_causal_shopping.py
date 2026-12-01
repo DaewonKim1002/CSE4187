@@ -19,6 +19,8 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
+from ..simulator.cart_expiry import cart_expiry_period, expire_cart
+
 
 ACTIONS = ("view", "cart", "remove", "purchase", "end")
 PREVIOUS = ("start", "view", "cart", "remove", "purchase")
@@ -66,7 +68,7 @@ def context_vector(context):
         *[float(previous == a) for a in PREVIOUS]], dtype=float)
 
 
-def build_demonstrations(rows, observation_end, seed=42):
+def build_demonstrations(rows, observation_end, seed=42, *, cart_expiry_weeks=None):
     """Replay every source row; collapse only contiguous same-time purchase units.
 
     A record's context is available before its action. END is an inferred label,
@@ -77,6 +79,7 @@ def build_demonstrations(rows, observation_end, seed=42):
     if not required <= set(rows):
         raise ValueError("prepared source rows are required")
     end = pd.Timestamp(observation_end)
+    expiry = cart_expiry_period({"cart_expiry_weeks": cart_expiry_weeks})
     if end.tzinfo is None:
         raise ValueError("observation_end must be timezone aware")
     ordered = rows.sort_values(["user_id", "at", "source_event_id"], kind="stable")
@@ -85,7 +88,7 @@ def build_demonstrations(rows, observation_end, seed=42):
     vectors, records, session_rows = [], [], []
     audit = Counter(source_rows=len(ordered), source_users=ordered.user_id.nunique())
     for uid, user in ordered.groupby("user_id", sort=True):
-        cart = Counter()
+        cart, last_added = Counter(), {}
         first_at = user["at"].iloc[0]
         last_purchase = last_purchase_session = None
         purchased_units = 0
@@ -102,6 +105,12 @@ def build_demonstrations(rows, observation_end, seed=42):
             ambiguous = any((uid, item.at) in bad_clocks for item in source)
 
             def current_context():
+                if expiry is not None:
+                    before = sum(cart.values())
+                    expired = expire_cart(cart, last_added, at, expiry)
+                    if expired:
+                        audit["expired_cart_skus"] += len(expired)
+                        audit["expired_cart_unit_proxies"] += before - sum(cart.values())
                 return {"previous_action": previous, "cart_total_quantity": sum(cart.values()),
                     "unit_price_minor": offer, "days_since_first_observed": (at - first_at).total_seconds() / 86400,
                     "days_since_purchase": (at - last_purchase).total_seconds() / 86400 if last_purchase is not None else None,
@@ -123,6 +132,8 @@ def build_demonstrations(rows, observation_end, seed=42):
                 for item in source[index:stop]:
                     if item.action == "cart":
                         cart[item.product_id] += 1
+                        if expiry is not None:
+                            last_added[item.product_id] = item.at
                     elif item.action == "remove":
                         known_total = sum(cart.values())
                         if not known_total:

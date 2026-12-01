@@ -7,6 +7,7 @@ from pathlib import Path
 
 from simulate.v4.configuration import DEFAULT_CONFIG, load_config
 from simulate.v4.simulator.coupon_assignment import add_coupon_assignment_arguments, coupon_assignment_from_args
+from simulate.v4.simulator.customer_ids import validate_customer_id_prefix
 
 
 def add_parser(subparsers):
@@ -23,6 +24,7 @@ def add_parser(subparsers):
     calendar.add_argument("--months", type=int, help="explicit legacy calendar export")
     generate.add_argument("--seed", type=int, default=42)
     generate.add_argument("--customers", type=Path, help="canonical customer CSV or Parquet")
+    generate.add_argument("--customer-id-prefix", help="public cohort ID prefix, e.g. COST-FIT; incompatible with --customers")
     generate.add_argument("--products", type=Path, help="canonical fixed-price catalog CSV or Parquet")
     generate.add_argument("--fit-missing", action="store_true", help="fit missing components from configured real sources")
     add_coupon_assignment_arguments(generate)
@@ -35,7 +37,7 @@ def add_parser(subparsers):
     export = commands.add_parser("export-experiment", help="export factual weekly logs and isolated paired evaluation")
     export.add_argument("--data", type=Path, required=True)
     export.add_argument("--output", type=Path, required=True)
-    export.add_argument("--evaluation-output", type=Path, required=True, help="separate path containing evaluation_only")
+    export.add_argument("--evaluation-output", type=Path, required=True, help="separate path whose components include a directory named evaluation_only (e.g. artifacts/evaluation_only/run1)")
     export.add_argument("--repetitions", type=int, default=32)
 
 
@@ -45,6 +47,8 @@ def run(args):
         from simulate.v4.simulator import EcommerceSimulator
 
         assignment = coupon_assignment_from_args(args)
+        prefix = getattr(args, "customer_id_prefix", None)
+        validate_customer_id_prefix(prefix, getattr(args, "customers", None))
         simulator = EcommerceSimulator(load_config(args.config, args.assets_root))
         if args.output.exists() and (not args.output.is_dir() or any(args.output.iterdir())):
             raise FileExistsError(f"dataset output must be new or empty: {args.output}")
@@ -61,7 +65,8 @@ def run(args):
         ensure_source_models(simulator)
         result = simulator.generate(mode=args.mode, n_customers=args.n_customers, months=args.months,
                                     seed=args.seed, customers=args.customers, products=args.products,
-                                    weeks=getattr(args,"weeks",None), coupon_assignment=assignment)
+                                    weeks=getattr(args,"weeks",None), coupon_assignment=assignment,
+                                    customer_id_prefix=prefix)
         result.save(args.output)
         summary = {"dataset": str(args.output), "customers": len(result.tables["customers"]),
                    "events": len(result.tables["events"]), "dataset_id": result.metadata["dataset_id"]}

@@ -104,6 +104,31 @@
 - life-cycle, source donor, 잠재 성분, 사후 반응 타입(`diagnostics`, `evaluation_only`)
 - `customer_id`, `t0`, `dataset_id`는 연결용이며 입력이 아니다
 
+### 2.5 주간 구매·장바구니 피처
+
+`shopping-funnel-v2`는 주간 KIT36에서
+`purchase_count_4w`, `orders_per_session_4w`, `unique_purchase_products_4w`,
+`purchased_qty_4w`, `mean_net_order_value_delta_4w`를 빼고 다음 피처를 추가한다.
+기준 시각과 원장 해시를 공식 Feature Store에 맞춘 뒤, 공개 세션·쇼핑 이벤트·
+주문 항목을 `[t0 - 창 길이, t0)`에서 집계한다.
+
+| 피처 | 계산 |
+| --- | --- |
+| `observed_session_count_13w` | 세션 시작 수 |
+| `active_week_share_13w` | 적어도 한 세션을 시작한 주 수 / 가입 이후 관측 주 수 |
+| `purchase_session_share_13w` | 구매가 있는 완료 세션 / 완료 세션 |
+| `view_to_cart_same_session_share_13w` | 조회 후 담기까지 이어진 완료 세션 / 조회가 있는 완료 세션 |
+| `cart_to_purchase_same_session_share_13w` | 담기 후 구매까지 이어진 완료 세션 / 담기가 있는 완료 세션 |
+| `cart_without_purchase_session_share_4w` | 담기는 있고 구매는 없는 완료 세션 / 완료 세션 |
+| `cart_removal_share_13w` | 삭제 이벤트 / 담기와 삭제 이벤트 합계 |
+| `repeated_product_view_share_13w` | (조회 건수 − 조회한 상품 종류 수) / 조회 건수 |
+| `view_to_purchase_unit_price_ratio_13w` | 조회 표시 단가 중앙값 / 구매 품목행 단가 중앙값 |
+| `buy_now_order_share_13w` | 바로 구매 주문 / 전체 주문 |
+
+완료 세션은 창 안에서 시작하고 **완료 정보가 t0 전에 알려진 세션**이다.
+같은 시각 이벤트는 원장 이벤트 ID 순서로 비교한다. 분모가 비거나 필요한 이력이
+관측되지 않았으면 NULL이다. 클릭·구매만 있는 Tianchi 일별 원장은 기본 KIT36을 사용한다.
+
 ## 3. 정답과 시뮬레이터에서 읽는 것
 
 - **정답:** `[t0, t0 + 28일)`에 주문 1건 이상이면 Y = 1. `observation_end_at`이 `t0 + 28일`보다 이르면 NULL로 두고 학습에서 제외

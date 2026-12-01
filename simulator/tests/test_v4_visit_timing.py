@@ -9,7 +9,7 @@ import pytest
 
 from simulate.v4.irl.fit_visit_timing import (
     CUTOFF, HORIZON_SECONDS, _pack, fit_visit_timing, first_session_share,
-    sample_session_offsets, validate_model,
+    sample_session_offsets, validate_model, count_bin_index,
 )
 
 
@@ -99,6 +99,103 @@ def test_four_week_fit_and_population_draws_have_native_28day_support(source):
     broken = deepcopy(model)
     broken['entry_pool']['offsets_seconds'][0] = [28 * 86400.]
     with pytest.raises(ValueError, match='28d'):
+        validate_model(broken)
+
+
+def count_source():
+    low, high = _users(True, 62)[:31], _users(True, 62)[31:]
+    rows = []
+    for uid in low + high:
+        past = [pd.Timestamp('2019-10-01T09:00Z'), pd.Timestamp('2019-10-02T09:00Z')]
+        future = [pd.Timestamp('2019-11-01T09:00Z')]
+        if uid in high:
+            past = [past[0], *[pd.Timestamp('2019-10-10T09:00Z') + pd.Timedelta(hours=i) for i in range(8)]]
+            future = [pd.Timestamp('2019-11-05T09:00Z') + pd.Timedelta(hours=i // 2) for i in range(8)]
+        rows.extend(dict(user_id=uid, session=f'{uid}:{i}', at=at) for i, at in enumerate(past + future))
+    return pd.DataFrame(rows)
+
+
+def count_fit(rows):
+    return fit_visit_timing(rows, '2019-10-01T00:00Z', '2020-03-01T00:00Z',
+                            horizon_weeks=4, condition_on_count=True)
+
+
+def test_count_conditioning_preserves_empirical_alpha_one_schedule_distribution():
+    model = count_fit(count_source())
+    assert model['schema_version'] == 3
+    metadata = model['count_conditioning']
+    assert metadata['pool_active_windows'] == 62
+    assert metadata['support']['1'] == dict(active_windows=31, distinct_users=31, supported=True,
+                                           prior_count_min=1, prior_count_max=1)
+    assert set(model['regular_count_banks']) == {'1', '4'}
+    for count, probability in [(1, 63 / 64), (8, 1 / 64)]:
+        bank = model['regular_count_banks'][str(count_bin_index(model, count))]
+        assert bank['observed_windows'] == (31 + 1) * 62  # Proportional weights, not source sample size.
+        assert first_session_share(model, 'unknown', True, 4, prior_session_count=count) == probability
+        draws = [sample_session_offsets(model, 'unknown', False, True, ExactDraw(i), prior_session_count=count)
+                 for i in range(bank['observed_windows'])]
+        assert sum(offsets[0] < 4 * 86400 for offsets, _ in draws) / len(draws) == probability
+        assert Counter(len(offsets) for offsets, _ in draws) == Counter({1: int(probability * len(draws)),
+                                                                       8: int((1 - probability) * len(draws))})
+        assert all(scope == f'regular_count_bin_{count_bin_index(model, count)}' for _, scope in draws)
+        assert any(len(offsets) != len(set(offsets)) for offsets, _ in draws)  # Native source ties survive.
+    assert [count_bin_index(model, n) for n in (0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 100000)] == [0, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+
+
+def test_count_fit_strict_past_boundary_and_holdouts_are_not_conditioning_inputs():
+    rows = count_source()
+    original = count_fit(rows)
+    future = rows.iloc[:1].copy(); future['at'] = pd.Timestamp('2020-02-10T00:00Z'); future['session'] = 'future'
+    heldout = rows.copy(); heldout['user_id'] = _users(False, 1)[0]
+    assert count_fit(pd.concat([rows, future, heldout], ignore_index=True)) == original
+    tied = rows.copy()
+    tied.loc[tied['at'].eq(pd.Timestamp('2019-11-01T09:00Z')), 'at'] = pd.Timestamp('2019-10-29T15:00Z')
+    changed = count_fit(tied)
+    assert changed['count_conditioning']['support'] == original['count_conditioning']['support']
+    assert [0.] in changed['regular_count_banks']['1']['offsets_seconds']  # At-anchor START is future, not prior.
+
+
+def test_sparse_count_support_falls_back_explicitly_and_entry_legacy_rng_are_unchanged(source):
+    rows = source[0]
+    model = count_fit(rows)
+    assert not model['regular_count_banks']
+    for active in (False, True):
+        offsets, scope = sample_session_offsets(model, 'unknown', False, active, ExactDraw(0), prior_session_count=8)
+        assert offsets == model['regular_pool']['offsets_seconds'][0] and scope == 'regular_count_pool_fallback'
+    for invalid in (None, True, -1, 1.5, float('nan')):
+        with pytest.raises(ValueError, match='prior_session_count'):
+            sample_session_offsets(model, 'unknown', False, True, np.random.default_rng(1), prior_session_count=invalid)
+    for horizon in (None, 4):
+        legacy = fit_visit_timing(rows, '2019-10-01T00:00Z', '2020-03-01T00:00Z', horizon_weeks=horizon)
+        explicit = fit_visit_timing(rows, '2019-10-01T00:00Z', '2020-03-01T00:00Z',
+                                   horizon_weeks=horizon, condition_on_count=False)
+        assert legacy == explicit
+        assert sample_session_offsets(legacy, 'unknown', False, True, np.random.default_rng(8)) == sample_session_offsets(
+            explicit, 'unknown', False, True, np.random.default_rng(8), prior_session_count=99)
+    weekly = fit_visit_timing(rows, '2019-10-01T00:00Z', '2020-03-01T00:00Z', horizon_weeks=4)
+    assert model['entry_pool'] == weekly['entry_pool'] and model['entry_profile_banks'] == weekly['entry_profile_banks']
+    assert sample_session_offsets(model, 'unknown', True, False, np.random.default_rng(9)) == sample_session_offsets(
+        weekly, 'unknown', True, False, np.random.default_rng(9))
+    with pytest.raises(ValueError, match='four-week'):
+        fit_visit_timing(rows, '2019-10-01T00:00Z', '2020-03-01T00:00Z', condition_on_count=True)
+
+
+def test_count_metadata_validation_keeps_data_support_separate_from_frequency_scaling():
+    model = count_fit(count_source())
+    scaled = deepcopy(model)
+    for bank in scaled['regular_count_banks'].values():
+        bank['frequencies'] = [n * 2048 for n in bank['frequencies']]
+        bank['cumulative_frequencies'] = np.cumsum(bank['frequencies']).tolist()
+        bank['observed_windows'] *= 2048
+    validate_model(scaled)
+    assert first_session_share(model, '', True, 4, prior_session_count=8) == first_session_share(
+        scaled, '', True, 4, prior_session_count=8)
+    for key, value in [('alpha_windows', 0), ('bin_lower_bounds', [0, 1, 8]), ('min_distinct_users', True)]:
+        broken = deepcopy(model); broken['count_conditioning'][key] = value
+        with pytest.raises(ValueError, match='count-conditioned'):
+            validate_model(broken)
+    broken = deepcopy(model); del broken['regular_count_banks']['1']
+    with pytest.raises(ValueError, match='source support'):
         validate_model(broken)
 
 

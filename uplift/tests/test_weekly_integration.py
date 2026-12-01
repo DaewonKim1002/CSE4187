@@ -130,6 +130,94 @@ def test_feature_clock_and_ledger_tampering_are_rejected(tmp_path):
         load_features(path)
 
 
+@pytest.mark.parametrize("feature_set,features_count", [
+    (S.LEGACY_SHOPPING_FEATURE_SET, 46),
+    (S.SHOPPING_FEATURE_SET, 41),
+])
+def test_shopping_funnel_uses_public_history_at_fit_and_prediction(tmp_path, feature_set, features_count):
+    from contextlib import closing
+    import sqlite3
+
+    from simulate.v4.session_observations import completion_digest
+
+    completion = {"clock": "ended_at_plus_30min_v1", "censored_session_ids": []}
+    dataset = f"retail-completion-{completion_digest(completion)}"
+    path, ledger = make_export(tmp_path / "retail", dataset=dataset)
+    feature_file = path / "feature_store.parquet"
+    snapshots = pd.read_parquet(feature_file)
+    cutoff = snapshots.as_of_at.iloc[0].tz_convert("UTC")
+    week = pd.Timedelta(weeks=1)
+    hour = pd.Timedelta(hours=1)
+    uid = snapshots.customer_id.iloc[0]
+
+    def stamp(at):
+        return at.isoformat(timespec="nanoseconds")
+
+    ledger.unlink()
+    with closing(sqlite3.connect(ledger)) as db:
+        snapshots[["customer_id"]].assign(signed_up_at=stamp(cutoff - 20 * week)).to_sql(
+            "customers", db, index=False)
+        pd.DataFrame([
+            (uid, "bought", stamp(cutoff - 2 * week), stamp(cutoff - 2 * week + hour)),
+            (uid, "left_cart", stamp(cutoff - week), stamp(cutoff - week + hour)),
+            (uid, "open", stamp(cutoff - hour), stamp(cutoff + hour)),
+            (uid, "completion_pending", stamp(cutoff - 2 * hour), stamp(cutoff - hour / 4)),
+            (uid, "future", stamp(cutoff), stamp(cutoff + hour)),
+        ], columns=["customer_id", "session_id", "started_at", "ended_at"]).to_sql("sessions", db, index=False)
+        pd.DataFrame([
+            (1, uid, "bought", stamp(cutoff - 2 * week), "view", "a", 100),
+            (2, uid, "bought", stamp(cutoff - 2 * week), "view", "a", 100),
+            (3, uid, "bought", stamp(cutoff - 2 * week), "cart", "a", 100),
+            (4, uid, "bought", stamp(cutoff - 2 * week), "purchase", None, None),
+            (5, uid, "left_cart", stamp(cutoff - week), "cart", "b", 100),
+            (6, uid, "left_cart", stamp(cutoff - week), "view", "b", 100),
+            (7, uid, "left_cart", stamp(cutoff - week), "remove_from_cart", "b", 100),
+            (8, uid, "open", stamp(cutoff - hour), "cart", "c", 1000),
+            (9, uid, "open", stamp(cutoff), "purchase", None, None),
+            (10, uid, "future", stamp(cutoff), "view", "d", 1000),
+        ], columns=["event_id", "customer_id", "session_id", "event_at", "event_type", "product_id",
+                    "unit_price_minor"]).to_sql("events", db, index=False)
+        pd.DataFrame([("a", 4, "mixed"), ("b", 9, "buy_now")],
+                     columns=["order_id", "purchase_event_id", "checkout_source"]).to_sql("orders", db, index=False)
+        pd.DataFrame([("a", 50), ("b", 1)], columns=["order_id", "unit_price_minor"]).to_sql(
+            "order_items", db, index=False)
+    checksum = sha256(ledger)
+    snapshots.assign(raw_database_sha256=checksum).to_parquet(feature_file, index=False)
+    manifest_file = path / "manifest.json"
+    manifest = json.loads(manifest_file.read_text())
+    manifest["raw_database_sha256"] = checksum
+    manifest["file_sha256"][feature_file.name] = sha256(feature_file)
+    manifest_file.write_text(json.dumps(manifest))
+    source_file = ledger.with_suffix(".manifest.json")
+    source = json.loads(source_file.read_text())
+    source["database_sha256"] = checksum
+    source["metadata"].update(observation_start_at=stamp(cutoff - 52 * week), session_completion=completion)
+    source_file.write_text(json.dumps(source))
+
+    data = load_feature_dataset(path, ledger=ledger, feature_set=feature_set)
+    columns = S.features_for_contract(data.attrs["input_contract"])
+    assert len(columns) == features_count
+    excluded = () if feature_set == S.LEGACY_SHOPPING_FEATURE_SET else S.SHOPPING_EXCLUDED_FEATURES
+    assert columns == [name for name in [*WEEKLY_MODEL_FEATURES, *S.SHOPPING_FEATURES] if name not in excluded]
+    np.testing.assert_allclose(data.loc[0, list(S.SHOPPING_FEATURES)].to_numpy(float),
+                               [4, 2/13, .5, .5, .5, .5, .25, 1/3, 2, 0])
+    assert data.loc[1, "observed_session_count_13w"] == 0
+    assert pd.isna(data.loc[1, "cart_to_purchase_same_session_share_13w"])
+
+    model = XLearner(make_model=classifier, make_effect_model=regressor).fit(
+        data[columns], data.treatment, data.y, .25)
+    bind_training_contract(model, data)
+    file = tmp_path / "model.pkl"
+    model.save(file)
+    (path / "labels.parquet").unlink()
+    (path / "treatments.parquet").unlink()
+    prediction = predict_for_strategy(file, path, ledger=ledger, allow_training_customers=True)
+    expected = model.predict(data[columns])
+    pd.testing.assert_frame_equal(prediction.frame[list(expected)], expected)
+    assert prediction.producer_metadata["input_contract"] == weekly_metadata()
+    assert prediction.producer_metadata["fitted_input_contract"]["uplift_feature_set"] == feature_set
+
+
 @pytest.mark.parametrize("learner", [
     lambda: TLearner(make_model=classifier),
     lambda: XLearner(make_model=classifier, make_effect_model=regressor),

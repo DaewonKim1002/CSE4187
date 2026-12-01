@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from simulate.v4.simulator.outcomes import experiment_window_days
+from simulate.v4.simulator.receipt_visits import RETENTION_SESSION_SCOPE, return_sessions
 
 
 SEOUL = "Asia/Seoul"
@@ -190,7 +191,8 @@ def build_experiment_log(tables, metadata) -> pd.DataFrame:
             eligible &= frame.loc[indices, "customer_id"].map(first_event).le(t0 - pd.Timedelta(days=int(min_history_days)))
         frame.loc[indices, "eligible_at_assignment"] = eligible
         if observation_end >= until:
-            future_sessions = tables["sessions"].loc[tables["sessions"].started_at.ge(t0) & tables["sessions"].started_at.lt(until)]
+            natural_sessions = return_sessions(tables)
+            future_sessions = natural_sessions.loc[natural_sessions.started_at.ge(t0) & natural_sessions.started_at.lt(until)]
             future_orders = orders.loc[orders.event_at.ge(t0) & orders.event_at.lt(until)]
             frame.loc[indices, "factual_no_session"] = ~frame.loc[indices, "customer_id"].isin(future_sessions.customer_id)
             frame.loc[indices, "factual_no_order"] = ~frame.loc[indices, "customer_id"].isin(future_orders.customer_id)
@@ -199,13 +201,17 @@ def build_experiment_log(tables, metadata) -> pd.DataFrame:
     frame["eligibility_definition"] = f"session start in [as_of_at-{eligibility_days}d,as_of_at)"
     if min_history_days:
         frame["eligibility_definition"] += f" and first observed shopping event <= as_of_at-{min_history_days}d (view/cart/remove_from_cart/purchase before as_of_at)"
-    frame["outcome_definition_no_session"] = "no session start in [as_of_at,outcome_end_at)"
+    frame["outcome_definition_no_session"] = "no session start in [as_of_at,outcome_end_at), excluding the coupon-receipt visit"
     frame["outcome_definition_no_order"] = "no unique order in [as_of_at,outcome_end_at)"
     frame["label_known_at"] = frame.outcome_end_at.where(frame.outcome_observed)
     frame["posthoc_response_type"] = pd.NA
     for column in ("dataset_id", "seed", "currency", "amount_unit"):
         frame[column] = metadata[column]
     frame["predictor_use"] = "assignment/action/execution/redemption/outcomes/posthoc fields are excluded from pre-assignment X"
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        frame.attrs.update(coupon_receipt_contract="next_visit_v1",
+            retention_session_scope=RETENTION_SESSION_SCOPE,
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     return frame.reindex(columns=[
         "dataset_id", "seed", "customer_id", "experiment_id", "snapshot_id", "as_of_at", "assigned_at",
         "assignment_known_at", "group", "treatment", "assignment_probability", "group_is_retrospective_tag",
@@ -308,7 +314,9 @@ def build_weekly_panel(tables, metadata) -> pd.DataFrame:
     panel.loc[~observed | uncertain, "session_seconds"] = pd.NA
     panel["net_after_marketing_minor"] = panel.net_revenue_minor - panel.marketing_send_cost_minor
     panel["no_purchase_this_week"] = panel.purchases.eq(0).astype("boolean")
-    panel["no_session_this_week"] = panel.sessions.eq(0).astype("boolean")
+    outcome_sessions = _aggregate(return_sessions(tables), "started_at").reindex(index, fill_value=0)
+    panel["no_session_this_week"] = pd.array(outcome_sessions.eq(0).to_numpy(), dtype="boolean")
+    panel.loc[~observed, "no_session_this_week"] = pd.NA
     tags = experiment.set_index("customer_id")
     for column in ("group", "treatment", "assignment_probability", "assigned_at", "assignment_known_at", "as_of_at", "snapshot_id", "eligible_at_assignment"):
         if column in tags:
@@ -321,6 +329,10 @@ def build_weekly_panel(tables, metadata) -> pd.DataFrame:
     for column in ("dataset_id", "seed", "currency", "amount_unit"):
         panel[column] = metadata[column]
     panel.attrs["coverage_assumption"] = "continuous simulated observation after signup within declared observation bounds"
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        panel.attrs.update(coupon_receipt_contract="next_visit_v1",
+            retention_session_scope=RETENTION_SESSION_SCOPE,
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     from ..time_spec import is_weekly
     if is_weekly(metadata):
         for column in ("coverage_seconds", "session_seconds"):

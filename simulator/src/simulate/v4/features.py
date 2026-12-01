@@ -272,4 +272,7 @@ def build_features(tables: dict[str, Any], as_of_at=None) -> pd.DataFrame:
     if is_weekly(tables.get("_metadata", {})):
         result = weekly_feature_frame(result)
         result["expanded_feature_set_version"] = WEEKLY_FEATURE_VERSION
+    if tables.get("_metadata", {}).get("coupon_receipt_contract") == "next_visit_v1":
+        result.attrs.update(coupon_receipt_contract="next_visit_v1",
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     return result
