@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from simulate.v4.simulator.outcomes import experiment_window_days, outcome_contract
+from simulate.v4.simulator.receipt_visits import RETENTION_SESSION_SCOPE
 
 
 PAIRED_METHOD_VERSION = "paired-retention-equation-v1"
@@ -99,6 +100,8 @@ def paired_retention_rollouts(diagnostics: pd.DataFrame, metadata: dict,
                   "evaluation_only": True}
         if generation_days == 28:
             common.update(generation_time_spec=metadata["generation_time_spec"], activity_window_weeks=4)
+        if metadata.get("coupon_receipt_contract") == "session_v1":
+            common["retention_session_scope"] = RETENTION_SESSION_SCOPE
         p0, p1 = float(row[p0_name]), float(row[p1_name])
         effects = []
         for replicate in range(repetitions):

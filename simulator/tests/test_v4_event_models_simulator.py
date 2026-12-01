@@ -244,20 +244,20 @@ def test_no_purchases_keep_review_diagnostics_empty_and_emit_no_cs(event_config,
     assert "cs_diagnostics" not in result.tables
 
 
-def test_raw5_six_event_types_roundtrip_and_reproducibility(event_config, event_runs, tmp_path):
+def test_raw6_six_event_types_roundtrip_and_reproducibility(event_config, event_runs, tmp_path):
     _, result = event_runs
     again = _generate(event_config[0])
     for name in result.tables:
         pd.testing.assert_frame_equal(result.tables[name], again.tables[name], obj=name)
     assert len(RAW_COLUMNS["events"]) == 17
-    assert result.metadata["raw_schema_version"] == 5
+    assert result.metadata["raw_schema_version"] == 6
     assert result.metadata["simulator_version"] == "source-shopping-v7"
     assert set(result.tables["events"].event_type) == set(result.metadata["event_types"])
     assert set(result.metadata["event_types"]) == CORE | {"review"}
     validate_raw_dataset({name: result.tables[name] for name in RAW_COLUMNS}, result.metadata)
     result.save(tmp_path / "dataset")
     loaded, metadata = load_raw_dataset(tmp_path / "dataset" / "raw.sqlite")
-    assert metadata["raw_schema_version"] == 5
+    assert metadata["raw_schema_version"] == 6
     assert len(loaded["events"].columns) == 17
     for name in RAW_COLUMNS:
         pd.testing.assert_frame_equal(loaded[name], result.tables[name], check_dtype=False, obj=name)

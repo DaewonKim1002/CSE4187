@@ -22,6 +22,64 @@ def population_edit(model):
         'home_groups':{'buyer':group},'checkout_counts':[[2,1,1000,5]]}
 
 
+def test_first_planned_action_trace_is_private_and_does_not_change_main_rollout(factory,monkeypatch):
+    env = factory(horizon_days=14)
+    env.reset(73)
+    env.advance(0, 14)
+    trace = env.state['first_planned_action_trace']
+    assert env.decision_start <= trace['first_planning_at'] < env.decision_start + pd.Timedelta(weeks=4)
+    assert sum(trace[f'first_action_probability_{a}'] for a in main.shopping.ACTIONS) == pytest.approx(1)
+    assert trace[f"first_action_probability_{trace['first_planned_action']}"] > 0
+    assert json.loads(trace['first_planned_context'])['session_decision_count'] >= 0
+    monkeypatch.setattr(main, 'record_first_planned_action', lambda *args: None)
+    control = factory(horizon_days=14)
+    control.reset(73)
+    control.advance(0, 14)
+    for name in ('customers', 'sessions', 'events', 'orders', 'order_items'):
+        pd.testing.assert_frame_equal(env.tables[name], control.tables[name])
+    assert env.rng.bit_generator.state == control.rng.bit_generator.state
+    np.testing.assert_array_equal(env._features(), control._features())
+
+
+def test_anonymous_source_contract_uses_exact_head_and_sample_bindings(factory,monkeypatch):
+    def timing(value, source):
+        return {**value, 'cutoff_at':'2020-01-29T00:00:00Z'}
+    monkeypatch.setattr(population_timing, 'materialize_visit_timing', timing)
+    checked = []
+    monkeypatch.setattr(main, 'validate_joint', lambda model, **kw: checked.append(kw))
+    def edit(model):
+        population_edit(model)
+        model['source_contract'].update(prepared_sha256='a'*64, clock_resolution='second',
+            training_cutoff_at='2020-01-29T00:00:00Z')
+    env = factory(edit=edit, horizon_days=7)
+    assert env.population is not None
+    assert checked == [{'return_model_sha256': env.model_shas['return_model_path']}]
+    monkeypatch.setattr(population_timing, 'materialize_visit_timing',
+        lambda value,source: {**value, 'cutoff_at':'2020-02-01T00:00:00Z'})
+    with pytest.raises(ValueError, match='training cutoff differs'):
+        main.MainCampaignEnv(env.config, warmup_days=28, min_history_days=0, horizon_days=7)
+    monkeypatch.setattr(population_timing, 'materialize_visit_timing', timing)
+    # The anonymous sample guard still runs before materialization.
+    env.model['source']['sample_sha256'] = 'b'*64
+    from pathlib import Path
+    Path(env.settings['model_path']).write_text(json.dumps(env.model))
+    with pytest.raises(ValueError, match='exact source sample'):
+        main.MainCampaignEnv(env.config, warmup_days=28, min_history_days=0, horizon_days=7)
+
+
+def test_native_prepared_source_still_rejects_cross_domain_return_head(factory):
+    from pathlib import Path
+    env = factory(horizon_days=7)
+    contract = {'domain':'cosmetics', 'prepared_sha256':'a'*64, 'clock_resolution':'second',
+                'training_cutoff_at':'2020-01-29T00:00:00Z'}
+    env.model['source_contract'] = contract
+    env.return_model['source_contract'] = {**contract, 'domain':'electronics'}
+    Path(env.settings['model_path']).write_text(json.dumps(env.model))
+    Path(env.settings['return_model_path']).write_text(json.dumps(env.return_model))
+    with pytest.raises(ValueError, match='return source binding differs at domain'):
+        main.MainCampaignEnv(env.config, warmup_days=28, min_history_days=0, horizon_days=7)
+
+
 def test_compiled_catalog_keeps_all_draws_and_reuses_only_deterministic_bounds(factory,monkeypatch):
     monkeypatch.setattr(population_timing,'materialize_visit_timing',lambda value,source:value)
     env=factory(edit=population_edit,horizon_days=14)
@@ -87,6 +145,28 @@ def test_population_spending_preference_survives_purchases_and_clone(factory, mo
     assert all('checkout_spending_preference' not in tables[name].columns for name in main.RAW_COLUMNS)
     env.reset(7)
     assert env.profile['checkout_spending_preference'] == preference
+
+
+def test_personal_price_draw_reaches_actual_online_baskets(factory, monkeypatch):
+    from simulate.v4.irl.fit_checkout_spending import TYPE
+    monkeypatch.setattr(population_timing, 'materialize_visit_timing', lambda value, source: value)
+    def edit(model):
+        population_edit(model)
+        model['population'].update(catalog_bands=[[[100,1,3],[1000,1,3]]],
+            checkout_counts=[[1,1,100,1],[1,1,1000,1]],
+            checkout_spending={'schema_version':1,'type':TYPE,'mean':[0.,np.log(316.)],
+                'between_covariance':[[.1,0.],[0.,1.]],'within_covariance':[[.05,0.],[0.,.05]]})
+    env = factory(edit=edit, horizon_days=14)
+    env.reset(7)
+    low, high = copy.deepcopy(env), copy.deepcopy(env)
+    for customer, price in ((low,100),(high,1000)):
+        customer.profile = copy.deepcopy(customer.profile)
+        customer.profile['checkout_spending_preference'] = [0.,np.log(price)]
+        customer.state['checkout_spending_weights'] = {}
+    def prices(customer):
+        return [sum(customer.product_prices[pid]*q for pid,q in customer._basket().items()) for _ in range(30)]
+    assert max(prices(low)) < min(prices(high))
+    assert low.product_prices == high.product_prices == env.product_prices
 
 
 def test_fixed_critic_keeps_default_policy_and_only_shifts_purchase_odds(factory):
@@ -183,6 +263,42 @@ def _canonical_env(factory, tmp_path, monkeypatch, kind="P"):
     monkeypatch.setattr(main.population_response, 'effect_response', effect)
     env = main.MainCampaignEnv(config, warmup_days=30, min_history_days=0, horizon_days=28)
     return env, native, calls
+
+
+def test_learned_effect_head_uses_fixed_actual_theta_without_resampling_type(factory, tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    original_effect = main.population_response.effect_response
+    template, _, draws = _canonical_env(factory, tmp_path, monkeypatch)
+    asset = tmp_path / 'learned_effect.json'
+    asset.write_text('{}')
+    head = {'type': 'synthetic_effect_head'}
+    seen = []
+    def offsets(model, kind, coefficients):
+        assert model is head
+        seen.append((kind, np.asarray(coefficients).copy()))
+        sign = main.population_response.effect_sign(kind)
+        return {'purchase_offset': sign * float(np.logaddexp(0, coefficients[-1])),
+                'return_offset': sign * float(np.logaddexp(0, coefficients[0])), 'strength': 1.}
+    monkeypatch.setitem(sys.modules, 'simulate.v4.simulator.population_effect',
+        SimpleNamespace(load_effect=lambda *args: head, effect_offsets=offsets))
+    monkeypatch.setattr(main.population_response, 'effect_response', original_effect)
+    config = copy.deepcopy(template.config)
+    config['source_simulation']['coupon_effect_model_path'] = str(asset)
+    env = main.MainCampaignEnv(config, warmup_days=30, min_history_days=0, horizon_days=28)
+    env.reset(13)
+    private = copy.deepcopy(env.state['canonical_type_response'])
+    assert private['strength'] == 1.
+    np.testing.assert_array_equal(seen[-1][1], private['latent_coefficients'])
+    np.testing.assert_array_equal(seen[-1][1][:4], env.latent['component_offsets'][env.component])
+    assert env.records['_metadata']['coupon_effect_head']['q_and_birth_type_unchanged'] is True
+    draw_count = len(draws)
+    env.advance(1, 7)
+    assert len(draws) == draw_count
+    assert env.state['canonical_type_response'] == private
+    clone = copy.deepcopy(env)
+    assert clone.population_effect_model is env.population_effect_model
+    assert clone.state is not env.state
 
 
 def test_canonical_irl_type_precedes_warmup_persists_and_stays_private(factory, tmp_path, monkeypatch):

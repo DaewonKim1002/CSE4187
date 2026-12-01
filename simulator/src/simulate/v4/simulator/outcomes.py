@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 from scipy.special import expit, logit
 
+from .receipt_visits import RETENTION_SESSION_SCOPE, receipt_session_ids, return_sessions
+
 GENERATION_WINDOW_DAYS = 30
 NATIVE_TIME_SPEC = "native_4w_v1"
 
@@ -80,6 +82,19 @@ def _first_session_share(profile, group, outcome_days, generation_days=GENERATIO
     return 1 - (generation_days - outcome_days) / generation_days * tail
 
 
+def shift_return_probability(baseline, shift):
+    """Apply canonical log-odds shifts without moving or clipping the baseline."""
+    if (any(isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)
+            or not math.isfinite(value) for value in (baseline, shift)) or not 0 <= baseline <= 1):
+        raise ValueError("canonical return needs a probability and finite log-odds shift")
+    baseline = float(baseline)
+    if baseline in (0., 1.) or shift == 0:
+        return baseline
+    probability = float(expit(logit(baseline) + shift))
+    # Inversion can differ by an ulp for tiny shifts; never reverse their sign.
+    return max(baseline, probability) if shift > 0 else min(baseline, probability)
+
+
 def paper_return_probability(baseline, return_offset, strength, visit_timing_model, timing_key, outcome_days, *, prior_session_count=None, older_session_count=None):
     """Integrate one t0 receipt over joint START templates sharing a gate uniform."""
     from ..irl.fit_visit_timing import _bank, first_session_share
@@ -111,7 +126,7 @@ def paper_return_probability(baseline, return_offset, strength, visit_timing_mod
         # Single-receipt decay is monotone: P's largest gate is first, SD's is last.
         age = (eligible[0] if return_offset > 0 else eligible[-1]) / 86400
         shift = response_offsets(response, [age])["return"]
-        probability += frequency * float(expit(logit(baseline) + shift))
+        probability += frequency * shift_return_probability(baseline, shift)
     probability /= bank["observed_windows"]
     return min(1., max(0., probability))
 
@@ -149,7 +164,8 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
     observation_start = _utc(metadata["observation_start_at"])
     if labels.as_of_at.lt(observation_start).any() or labels.as_of_at.gt(observation_end).any():
         raise ValueError("Outcome snapshot lies outside the observed history")
-    session_times = _utc(tables["sessions"].started_at)
+    natural_sessions = return_sessions(tables)
+    session_times = _utc(natural_sessions.started_at)
     purchases = tables["events"].loc[tables["events"].event_type.eq("purchase"), ["event_id", "customer_id", "event_at"]].copy()
     purchases["event_at"] = _utc(purchases.event_at)
     orders = tables["orders"][["purchase_event_id", "paid_minor"]].merge(purchases, left_on="purchase_event_id", right_on="event_id", validate="one_to_one")
@@ -159,7 +175,7 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
         end = t0 + pd.Timedelta(days=int(outcome_days))
         if end > observation_end:
             continue
-        active = set(tables["sessions"].loc[session_times.ge(t0) & session_times.lt(end), "customer_id"])
+        active = set(natural_sessions.loc[session_times.ge(t0) & session_times.lt(end), "customer_id"])
         paid = orders.loc[orders.event_at.ge(t0) & orders.event_at.lt(end)].groupby("customer_id").paid_minor.sum()
         customers = labels.loc[indices, "customer_id"]
         retained.loc[indices] = customers.isin(active).astype("Int8")
@@ -179,6 +195,8 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
 
     result = {**tables, "labels": labels}
     new_metadata = copy.deepcopy(metadata)
+    if receipt_session_ids(tables):
+        new_metadata["retention_session_scope"] = RETENTION_SESSION_SCOPE
     parent = metadata.get("parent_dataset_id", metadata["dataset_id"])
     suffix = ""
     if metadata.get("session_completion") is not None:

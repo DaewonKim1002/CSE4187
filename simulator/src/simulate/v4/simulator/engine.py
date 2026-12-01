@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import heapq
@@ -22,11 +23,15 @@ import pandas as pd
 
 from ..configuration import DEFAULT_CONFIG, load_config
 from .raw_store import RAW_COLUMNS, discount_minor, save_raw_dataset
-from .outcomes import experiment_window_days, redefine_outcomes
+from .outcomes import experiment_window_days, redefine_outcomes, shift_return_probability
+from .receipt_visits import return_sessions
+from .coupon_receipt import receipt_at, receipt_hour_probabilities
 from .lifecycle import build_observed_lifecycle
 from .item_choice import item_probabilities
-from .coupon_response import sample_coupon_response, validate_response_model
+from .decision_trace import record_first_planned_action
+from .coupon_response import automatic_coupon_response, sample_coupon_response, validate_response_model
 from .coupon_assignment import resolve_coupon_assignment, assign_coupons
+from .customer_ids import validate_customer_id_prefix, internal_customer_id, relabel_customer_ids
 from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY, align_checkout_basket
 from .cart_expiry import cart_expiry_period, expire_cart
 from ..time_spec import WEEKLY_TIME_SPEC, weekly_calendar, weekly_metadata
@@ -147,13 +152,23 @@ class EcommerceSimulator:
         raise ValueError("input must be a DataFrame, CSV or Parquet")
 
     def generate(self, n_customers=None, months=None, seed=None, mode="full", customers=None,
-                 products=None, distribution=None, coupon_assignment=None, weeks=None) -> SimulationResult:
+                 products=None, distribution=None, coupon_assignment=None, weeks=None,
+                 _initial_bank_callback=None, _first_checkout_trace=False, _initial_bank=None, *,
+                 customer_id_prefix=None) -> SimulationResult:
         from simulate.v4.irl.fit_shopping import choice_probabilities
 
+        validate_customer_id_prefix(customer_id_prefix, customers)
+        if type(_first_checkout_trace) is not bool:
+            raise ValueError("private checkout tracing must be boolean")
+        if _initial_bank_callback is not None and not callable(_initial_bank_callback):
+            raise ValueError("private initial-bank callback must be callable")
         if mode not in {"small", "full"} or distribution not in {None, "source"}:
             raise ValueError("use small/full with the source distribution; historical toy is in legacy_engine")
         assignment_spec = resolve_coupon_assignment(self.settings.get("coupon_assignment")
             if coupon_assignment is None else coupon_assignment)
+        if customer_id_prefix is not None and "customer_ids" in assignment_spec:
+            assignment_spec["customer_ids"] = [internal_customer_id(uid, customer_id_prefix)
+                                               for uid in assignment_spec["customer_ids"]]
         weekly = months is None or weeks is not None
         if weeks is not None and (type(weeks) is not int or weeks != 104 or months is not None):
             raise ValueError("weekly generation requires weeks=104 and no calendar months")
@@ -164,7 +179,7 @@ class EcommerceSimulator:
         runtime_paths = {"engine": Path(__file__),
                          "session_observations": Path(__file__).parents[1] / "session_observations.py",
                          **{name: Path(__file__).with_name(f"{name}.py")
-                             for name in ("lifecycle", "item_choice", "outcomes", "raw_store", "coupon_response", "coupon_assignment", "population_profiles", "cart_expiry")},
+                             for name in ("lifecycle", "item_choice", "outcomes", "raw_store", "coupon_response", "coupon_assignment", "customer_ids", "population_profiles", "cart_expiry", "decision_trace")},
                          **{name: Path(__file__).parents[1] / "irl" / f"{name}.py"
                             for name in ("fit_shopping", "fit_return")}}
         runtime_hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in runtime_paths.items()}
@@ -196,6 +211,11 @@ class EcommerceSimulator:
             from simulate.v4.irl.fit_latent_shopping import policy, sample_component, validate_model
             from simulate.v4.irl.shopping_history import ShoppingHistory
             validate_model(model)
+            inventory_contract = latent_block.get("cart_inventory_contract")
+            if inventory_contract is not None:
+                from simulate.v4.irl.fit_latent_shopping import validate_cart_inventory_contract
+                if validate_cart_inventory_contract(inventory_contract) != self.cart_expiry_weeks:
+                    raise ValueError("shopping IRL inventory contract must match the configured cart expiry weeks")
             causal_policy, latent_sampler = policy, sample_component
             for name in ("fit_latent_shopping", "shopping_history", "fit_causal_shopping"):
                 path = Path(__file__).parents[1] / "irl" / f"{name}.py"
@@ -288,6 +308,17 @@ class EcommerceSimulator:
             if isinstance(row["unit_price_minor"], bool) or not isinstance(row["unit_price_minor"], (int, np.integer)) or row["unit_price_minor"] <= 0:
                 raise ValueError("catalog prices must be positive integer minor amounts")
         products_by_id = {row["product_id"]: row for row in product_rows}
+        population_item_kernel = population.get("item_choice") if population is not None else None
+        population_item_index = None
+        if population_item_kernel is not None:
+            from .item_choice import compile_population_items, sample_population_item, validate_population_item_choice
+            validate_population_item_choice(population_item_kernel)
+            if population_item_kernel["fit"]["cart_expiry_weeks"] != self.cart_expiry_weeks:
+                raise ValueError("population item model must match the configured cart expiry weeks")
+            population_item_index = compile_population_items(products_by_id,
+                price_order=population_item_kernel['schema_version'] >= 2)
+            runtime_hashes["item_choice"] = hashlib.sha256(Path(__file__).with_name("item_choice.py").read_bytes()).hexdigest()
+        uses_item_model = item_kernel is not None or population_item_kernel is not None
         profiles = model.get("profiles", [])
         if population is not None:
             if any(len(group["component_probabilities"]) != len(latent_block["mixture_weights"])
@@ -532,14 +563,21 @@ class EcommerceSimulator:
                 price_until = t0 + pd.Timedelta(days=coupon_effects["price_days"])
                 induced_purchase_weight = math.exp(np.clip(coupon_effects["induced_purchase_log_odds"], -40, 40))
                 price_purchase_weight = math.exp(np.clip(coupon_effects["price_purchase_log_odds"], -40, 40))
-        canonical_model = None
+        canonical_model = effect_model = None
+        effect_path = settings.get("coupon_effect_model_path")
+        if effect_path and not canonical_path:
+            raise ValueError("learned coupon effects require configured canonical types")
         if canonical_path:
             from . import population_response
-            from .canonical_response import response_offsets
+            from .canonical_response import response_offsets, shift_purchase_probabilities
             from .outcomes import paper_return_probability
             if population is None or not gmm_return_only or coupon_effects is None:
                 raise ValueError("IRL canonical types require population profiles, conditional-return GMM and coupon effects")
             canonical_model = population_response.load_response(canonical_path, model, gaussian_block)
+            if effect_path:
+                from .population_effect import load_effect
+                effect_model = load_effect(effect_path, canonical_model, model, gaussian_block)
+                runtime_hashes["population_effect"] = hashlib.sha256(Path(__file__).with_name("population_effect.py").read_bytes()).hexdigest()
             runtime_hashes["population_response"] = hashlib.sha256(Path(population_response.__file__).read_bytes()).hexdigest()
             runtime_hashes["canonical_response"] = hashlib.sha256(Path(__file__).with_name("canonical_response.py").read_bytes()).hexdigest()
         coupon_use = float(coupon_model["groups"]["baseline"]["coupon_use_probability"]) if coupon_model else 0.0
@@ -597,7 +635,17 @@ class EcommerceSimulator:
         available_products = set(products_by_id)
         item_choice_scopes, item_choice_fallbacks = Counter(), Counter()
 
-        def selected_item(profile, action, previous_action, previous_product, held=None):
+        def selected_item(profile, action, previous_action, previous_product, held=None, exposures=None):
+            if population_item_kernel is not None:
+                product, detail = sample_population_item(population_item_kernel, profile, action,
+                    previous_action, previous_product, products_by_id, rng,
+                    held=held, exposures=exposures, catalog_index=population_item_index)
+                if product is None:
+                    raise ValueError(f"no fitted population item support for {action}")
+                item_choice_scopes[f"{action}:{detail.get('scope', 'population')}"] += 1
+                if detail.get("fallback_reason"):
+                    item_choice_fallbacks[f"{action}:{detail['fallback_reason']}"] += 1
+                return product
             probabilities, detail = item_probabilities(
                 item_kernel, profile["profile_id"], profile["home_group"], action,
                 previous_action, previous_product, available_products, held)
@@ -611,8 +659,15 @@ class EcommerceSimulator:
             return products[int(rng.choice(len(products), p=p / p.sum()))]
 
         checkout_banks, checkout_scopes, checkout_support = {}, Counter(), {}
+        if _first_checkout_trace:
+            if checkout_spending is None:
+                raise ValueError("private checkout trace requires the materialized persistent-spending pool")
+            from .checkout_diagnostics import record_intent, finish_checkout_trace, check_persistent_preference
+            runtime_hashes["checkout_diagnostics"] = hashlib.sha256(Path(__file__).with_name("checkout_diagnostics.py").read_bytes()).hexdigest()
 
-        def checkout_basket(profile, state):
+        def checkout_basket(profile, state, trace=None):
+            if _first_checkout_trace:
+                check_persistent_preference(state, profile["checkout_spending_preference"])
             group = model["home_groups"][profile["home_group"]]
             target_units = None
             for scope, key, templates in (
@@ -657,7 +712,12 @@ class EcommerceSimulator:
                                 probabilities, units, means, profile["checkout_spending_preference"])
                         weighted = personal_weights[cache_key]
                         checkout_scopes[f"{scope}_persistent_spending_pool"] += 1
-                        return baskets[int(rng.choice(len(baskets), p=weighted))].copy()
+                        before = deepcopy(rng.bit_generator.state) if trace is not None else None
+                        chosen = int(rng.choice(len(baskets), p=weighted))
+                        if trace is not None:
+                            record_intent(trace, units, means, probabilities, weighted, chosen,
+                                profile["checkout_spending_preference"], before, rng.bit_generator.state)
+                        return baskets[chosen].copy()
                     if checkout_kernel is not None:
                         frequencies, units, means = checkout_support[cache_key]
                         if scope == "profile":
@@ -764,6 +824,300 @@ class EcommerceSimulator:
                                                    if at - 2 * activity_window >= start else None)
             return context
 
+        def run_session(uid, profile, state, local, when, upper, treatment=False,
+                        *, next_start=None, induced_visit=False, session_origin=None):
+            """One shopping session; natural and receipt visits share all draws/state updates."""
+            sid = f"{uid}:S{state['sessions'] + 1}"
+            session_start = when
+            processed_at = when
+            expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
+            cart_quantity_after = sum(state["cart"].values())
+            state["sessions"] += 1
+            if return_state_model is not None:
+                return_eta_at_start = state["return_dynamics"].begin_session(when)
+                return_eta_updates_at_start = state["return_dynamics"].updates
+            previous, in_session, prior_gap = "start", 0, 0.0
+            previous_run_length = 0
+            shopping_history = state.get("shopping_history")
+            if shopping_history is not None:
+                shopping_history.begin_session(sid, when)
+            offer_seen = None
+            previous_category = None
+            previous_product = None
+            product = None if uses_item_model else offered(profile)
+            if product is None:
+                price = None
+            else:
+                price = products_by_id[product]["unit_price_minor"]
+            def event(kind, pid=None, quantity=None, offer=None):
+                token = f"{uid}:E{len(local['events']) + 1}"
+                local["events"].append({"event_id": token, "customer_id": uid, "session_id": sid,
+                    "event_at": when, "event_type": kind, "product_id": pid,
+                    "quantity": quantity, "unit_price_minor": products_by_id[pid]["unit_price_minor"] if pid is not None else None,
+                    "offer_product_id": offer, "offer_unit_price_minor": products_by_id[offer]["unit_price_minor"] if offer is not None else None,
+                    "related_purchase_event_id": None, "coupon_id": None, "order_line_no": None, "discount_minor": None,
+                    "rating": None, "rating_kind": None, "contact_id": None})
+                if kind == "coupon_usage":
+                    return token
+                if pid is not None and kind in {"view", "cart", "remove_from_cart"}:
+                    state["item_exposures"][pid] += quantity or 1
+                if state["first_event_at"] is None:
+                    state["first_event_at"] = when
+                state["reference_price"] = (state["price_sum"] / state["price_count"] if state["price_count"]
+                                            else model.get("reference_price_minor", profile["preferred_price_minor"]))
+                observed_product = pid if pid is not None else offer
+                if observed_product is not None and kind != "purchase":
+                    state["price_sum"] += products_by_id[observed_product]["unit_price_minor"]
+                    state["price_count"] += 1
+                return token
+            length_key = "session_choice_lengths" if checkout_episodes else "session_lengths"
+            if causal_policy is not None and termination_mode == "policy_end":
+                decision_limit, limited, termination_reason = max_events, True, "max_events"
+            else:
+                observed_length = int(sample(profile, length_key, [1], positive=True))
+                limited = observed_length > max_events
+                termination_reason = "max_events" if limited else "donor_length"
+                decision_limit = min(observed_length, max_events)
+            for decision in range(decision_limit):
+                expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
+                flush_reviews(uid, state, local, when)
+                category = previous_category or (products_by_id[product]["category_id"] if product is not None else None)
+                context = {"previous_action": previous, "unit_price_minor": price if offer_seen is not None else None,
+                    "reference_price_minor": state["reference_price"], "cart_quantity": state["cart"][product] if offer_seen is not None else 0,
+                    "cart_total_quantity": sum(state["cart"].values()),
+                    "days_since_first_observed": (when - state["first_event_at"]).total_seconds() / 86400 if state["first_event_at"] is not None else 0.0,
+                    "days_since_purchase": (when - state["last_purchase"]).total_seconds() / 86400 if state["last_purchase"] is not None else None,
+                    "purchase_count": state["purchased_units"], "product_purchase_count": state["purchased_products"][product] if offer_seen is not None else 0,
+                    "purchase_in_current_session": state.get("last_purchase_session") == sid,
+                    "category_purchase_share": state["purchased_categories"][category] / max(1, state["purchased_units"]),
+                    "session_event_count": in_session, "session_decision_count": decision,
+                    "observed_session_number": state["sessions"],
+                    "prior_gap_seconds": prior_gap}
+                if shopping_history is not None:
+                    context.update(shopping_history.snapshot(when))
+                    context["previous_action_run_length"] = previous_run_length
+                if latent_block is not None:
+                    probabilities = (causal_policy(model, context, None if gmm_path else state["latent_reward_component"],
+                                     state["gaussian_reward"]["policy"]) if continuous_shopping else
+                                     causal_policy(model, context, state["latent_reward_component"]))
+                elif causal_policy is not None:
+                    probabilities = causal_policy(model, context)
+                elif decision == 0:
+                    first_counts = profile.get("session_first_action_counts", {"view": profile["observed_sessions"]})
+                    probabilities = {key: float(first_counts.get(key, 0)) for key in ("view", "cart", "remove", "purchase", "end")}
+                else:
+                    probabilities = choice_probabilities(model, context)
+                    baseline = model["validation"]["frequency_baseline_probabilities"]
+                    counts = profile["decision_action_counts"] if checkout_episodes else profile["action_counts"]
+                    total = sum(counts.values()) + profile["observed_sessions"]
+                    for action in probabilities:
+                        if donor_prior is not None:
+                            probabilities[action] *= donor_weights[profile["profile_id"]][action]
+                        else:
+                            count_a = profile["observed_sessions"] if action == "end" else counts.get(action, 0)
+                            probabilities[action] *= ((count_a + 0.5) / (total + 2.5)) / max(1e-6, baseline[action])
+                    if donor_purchase_timing is not None:
+                        probabilities["purchase"] *= donor_purchase_timing(donor_prior, context)
+                if not any(state["cart"].values()):
+                    probabilities["remove"] = 0.0
+                if causal_policy is None or termination_mode == "source_length":
+                    probabilities["end"] = 0.0
+                actions = list(probabilities)
+                p = np.array(list(probabilities.values()), dtype=float)
+                if not p.sum():
+                    # An observed remove-only start with unknown initial cart cannot be fabricated in a complete empty-cart history.
+                    limited = True
+                    termination_reason = "infeasible_initial_action" if decision == 0 else "no_nonterminal_support"
+                    break
+                gap_key = "choice_gap_seconds" if checkout_episodes else "event_gap_seconds"
+                next_time, gap_rng_state = None, None
+                paper_effect = canonical_model is not None and treatment and t0 <= when < t0 + pd.Timedelta(weeks=5)
+                legacy_effect = (canonical_model is None and coupon_effects is not None and treatment and t0 <= when < coupon_expires_at
+                        and (when < price_until or (induced_visit and when < contact_until))
+                        and (state["last_purchase"] is None or state["last_purchase"] < t0))
+                if paper_effect:
+                    # The action decision precedes latency and later receipts.
+                    p = shift_purchase_probabilities(p, canonical_offsets(state, when)["purchase"],
+                        purchase_index=actions.index("purchase"))
+                if legacy_effect:
+                    # Keep the seeded action draw before the gap while gating the odds at the emitted time.
+                    action_draw = rng.random()
+                    gap_rng_state = rng.bit_generator.state if decision and probabilities.get("end", 0.) else None
+                    gap = float(sample(profile, gap_key, [0.0])) if decision else 0.0
+                    next_time = when + pd.Timedelta(seconds=gap)
+                    purchase_index = actions.index("purchase")
+                    if induced_visit and next_time < contact_until:
+                        p[purchase_index] *= induced_purchase_weight
+                    if next_time < price_until:
+                        p[purchase_index] *= price_purchase_weight
+                    cdf = (p / p.sum()).cumsum()
+                    cdf /= cdf[-1]
+                    action = actions[cdf.searchsorted(action_draw, side="right")]
+                else:
+                    action = actions[int(rng.choice(len(actions), p=p / p.sum()))]
+                if action == "end":
+                    record_first_planned_action(state, t0, when, when, dict(zip(actions, p)), action, context)
+                    if gap_rng_state is not None:
+                        rng.bit_generator.state = gap_rng_state
+                    limited, termination_reason = False, "causal_policy_end"
+                    break
+                if next_time is None:
+                    gap = float(sample(profile, gap_key, [0.0])) if decision else 0.0
+                    next_time = when + pd.Timedelta(seconds=gap)
+                record_first_planned_action(state, t0, when, next_time, dict(zip(actions, p)), action, context)
+                if next_time >= upper or (next_start is not None and next_time > next_start):
+                    limited, termination_reason = True, "scheduled_next_start" if next_start is not None and next_start < upper else "window_end"
+                    break
+                flush_reviews(uid, state, local, next_time)
+                expire_cart(state["cart"], state["cart_last_added"], next_time, self.cart_expiry_period)
+                if action == "remove" and not any(state["cart"].values()):
+                    processed_at = next_time
+                    limited, termination_reason = True, "cart_expired_before_remove"
+                    break
+                when, prior_gap = next_time, gap
+                decision_offer = offer_seen
+                interaction_units = 1
+                if action == "view":
+                    if uses_item_model:
+                        product = selected_item(profile, "view", previous, previous_product,
+                                                state["cart"], state["item_exposures"])
+                    elif decision:
+                        product = offered(profile)
+                    price = products_by_id[product]["unit_price_minor"]
+                    event("view", product, offer=decision_offer)
+                    offer_seen = product
+                    previous_product = product
+                    previous_category = products_by_id[product]["category_id"]
+                elif action == "cart":
+                    added = (selected_item(profile, "cart", previous, previous_product,
+                                           state["cart"], state["item_exposures"])
+                             if uses_item_model else product)
+                    state["cart"][added] += 1
+                    state["cart_last_added"][added] = when
+                    event("cart", added, 1, decision_offer)
+                    previous_product = added
+                    previous_category = products_by_id[added]["category_id"]
+                elif action == "remove":
+                    held = [pid for pid, quantity in state["cart"].items() if quantity > 0]
+                    removed = (selected_item(profile, "remove", previous, previous_product,
+                                             state["cart"], state["item_exposures"])
+                               if uses_item_model else str(rng.choice(held)))
+                    state["cart"][removed] -= 1
+                    event("remove_from_cart", removed, 1, decision_offer)
+                    previous_product = removed
+                    previous_category = products_by_id[removed]["category_id"]
+                elif action == "purchase":
+                    if checkout_episodes:
+                        trace = ({} if _first_checkout_trace and t0 <= when < t0+pd.Timedelta(weeks=4)
+                            and "first_checkout_trace" not in state else None)
+                        basket = checkout_basket(profile, state, trace=trace)
+                        basket = align_checkout_basket(basket, profile, products_by_id, rng, cart=state["cart"],
+                            cart_fulfillment=checkout_spending.get("cart_fulfillment") if checkout_spending else None,
+                            item_choice=population_item_kernel, item_exposures=state["item_exposures"],
+                            **({"trace": trace} if trace is not None else {}))
+                        held_units = sum(min(state["cart"][pid], quantity) for pid, quantity in basket.items())
+                        interaction_units = sum(basket.values())
+                        source = "cart" if held_units == interaction_units else "mixed" if held_units else "buy_now"
+                    else:
+                        basket = {pid: quantity for pid, quantity in state["cart"].items() if quantity > 0}
+                        source = "cart" if basket else "buy_now"
+                        basket = basket or {product: 1}
+                    token = event("purchase", offer=decision_offer)
+                    order_id = f"{uid}:O{state['purchases'] + 1}"
+                    gross = sum(quantity * products_by_id[pid]["unit_price_minor"] for pid, quantity in basket.items())
+                    response_record = state.get("coupon_response")
+                    use_coupon = (treatment and not state["coupon_used"]
+                                  and state["coupon_received_at"] <= when < coupon_expires_at)
+                    target_line, target_product = max(enumerate(basket, 1),
+                        key=lambda item: (products_by_id[item[1]]["unit_price_minor"], -item[0]))
+                    reduction = discount_minor(products_by_id[target_product]["unit_price_minor"], discount) if use_coupon else 0
+                    local["orders"].append({"order_id": order_id, "purchase_event_id": token, "checkout_source": source,
+                        "coupon_id": f"{uid}:C1" if use_coupon else None,
+                        "gross_minor": gross, "discount_minor": reduction, "paid_minor": gross - reduction})
+                    for line, (pid, quantity) in enumerate(basket.items(), 1):
+                        local["order_items"].append({"order_id": order_id, "line_no": line, "product_id": pid,
+                            "quantity": quantity, "unit_price_minor": products_by_id[pid]["unit_price_minor"]})
+                        state["purchased_products"][pid] += quantity
+                        state["item_exposures"][pid] += quantity
+                        state["purchased_categories"][products_by_id[pid]["category_id"]] += quantity
+                        state["purchased_units"] += quantity
+                        # Source uses the last item interaction; aggregate checkout retains that item-level proxy.
+                        previous_category = products_by_id[pid]["category_id"]
+                        previous_product = pid
+                        unit = products_by_id[pid]["unit_price_minor"]
+                        prior_count = state["price_count"] + quantity - 1
+                        state["reference_price"] = ((state["price_sum"] + (quantity - 1) * unit) / prior_count
+                                                    if prior_count else model.get("reference_price_minor", profile["preferred_price_minor"]))
+                        state["price_sum"] += quantity * unit
+                        state["price_count"] += quantity
+                        if source in {"cart", "mixed"}:
+                            state["cart"][pid] -= min(state["cart"][pid], quantity)
+                    if checkout_episodes and trace is not None:
+                        finish_checkout_trace(trace, cart_after=state["cart"], order_id=order_id, gross_minor=gross)
+                        trace["purchased_at"] = when.isoformat()
+                        state["first_checkout_trace"] = trace
+                    if use_coupon:
+                        event("coupon_usage", target_product, 1)
+                        local["events"][-1].update(related_purchase_event_id=token, coupon_id=f"{uid}:C1",
+                                                   order_line_no=target_line, discount_minor=reduction)
+                    if checkout_episodes and interaction_units > 1:
+                        prior_gap = 0.0
+                    state["purchases"] += 1
+                    state["last_purchase"] = when
+                    state["last_purchase_session"] = sid
+                    if checkout_kernel is not None:
+                        state["last_checkout_unit_mean"] = gross / interaction_units
+                    state["coupon_used"] |= use_coupon
+                    schedule_review(uid, state, when, token, order_id, basket)
+                    if use_coupon and purchase_response is not None:
+                        response_record.update(opportunity_at=when, baseline_action="purchase",
+                                               coupon_used=True, purchase_event_id=token)
+                if shopping_history is not None:
+                    shopping_history.record_action(sid, when, action, quantity=interaction_units,
+                        view_price_minor=price if action == "view" else None)
+                previous_run_length = previous_run_length + 1 if action == previous else 1
+                previous = action
+                in_session += interaction_units
+                cart_quantity_after = sum(state["cart"].values())
+            if shopping_history is not None:
+                shopping_history.end_session(sid, when, completed=termination_reason in {"causal_policy_end", "donor_length"})
+            local["sessions"].append({"session_id": sid, "customer_id": uid, "started_at": session_start, "ended_at": when})
+            session_diagnostic_rows.append({"customer_id": uid, "session_id": sid, "as_of_at": when,
+                "session_started_at": session_start, "cart_quantity_after": cart_quantity_after,
+                "truncated_session": limited, "termination_reason": termination_reason})
+            if session_origin is not None:
+                session_diagnostic_rows[-1]["session_origin"] = session_origin
+            if fail_on_session_cap and termination_reason == "max_events":
+                raise ValueError(f"Main session cap reached ({max_events}); customer={uid}, session={sid}; candidate is unscorable")
+            if return_state_model is not None:
+                dynamics = state["return_dynamics"]
+                dynamics.complete_session(when, termination_reason, bool(limited))
+                session_diagnostic_rows[-1].update(return_eta_at_session_start=float(return_eta_at_start),
+                    return_eta_known_updates_at_start=return_eta_updates_at_start,
+                    return_eta_pending_completions=len(dynamics.pending))
+            # Cancellation may process expiry after the last observed action.
+            # Preserve that raw end clock, but never schedule back into an
+            # earlier cart state after processing the future cancellation.
+            state["last_end"] = max(when, processed_at)
+            return sid
+
+        def receive_session(uid, profile, state, local, at, upper, treatment, origin):
+            for row in reversed(local["sessions"]):
+                if (row["customer_id"] == uid and row["started_at"] <= at
+                        and (pd.isna(row["ended_at"]) or at <= row["ended_at"])):
+                    if pd.notna(row["ended_at"]):
+                        state["last_end"] = max(state["last_end"] or at, row["ended_at"])
+                    return row["session_id"]
+            flush_reviews(uid, state, local, at)
+            return run_session(uid, profile, state, local, at, upper, treatment, session_origin=origin)
+
+        receipt_hours = None
+        def receipt_clock(uid):
+            nonlocal receipt_hours
+            if receipt_hours is None:
+                receipt_hours = receipt_hour_probabilities(visit_timing_model, model)
+            return receipt_at(seed, uid, t0, receipt_hours)
+
         def user_segment(uid, profile, signed, lower, upper, probability, state, local, treatment=False,
                          baseline_probability=None, history_starts=None):
             """Fitted activity-window probability, conditional timing and shopping choice."""
@@ -803,6 +1157,9 @@ class EcommerceSimulator:
                     anchor = signed.normalize() if entry else lower
                 scheduled = [anchor + pd.Timedelta(seconds=value) for value in offsets]
                 scheduled = [at for at in scheduled if max(lower, signed) <= at < upper]
+                if state.get("receipt_session_end") is not None:
+                    earliest = state["receipt_session_end"] + pd.Timedelta(seconds=1)
+                    scheduled = [max(at, earliest) for at in scheduled if max(at, earliest) < upper]
                 count = len(scheduled)
                 if not count or (canonical_model is None and baseline_probability is not None and
                                  not (active if scheduled[0] < contact_until else baseline_active)):
@@ -814,11 +1171,16 @@ class EcommerceSimulator:
                 count = int(sample(profile, "session_counts_active_30d", [1], positive=True))
                 # shortcut: independent bounded timing can clip planned visits; native joint templates are used when configured.
                 available = (upper - max(lower, signed)).total_seconds()
+                if state.get("receipt_session_end") is not None:
+                    available = (upper - max(lower, signed, state["receipt_session_end"] + pd.Timedelta(seconds=1))).total_seconds()
                 if available <= 1:
                     expire_cart(state["cart"], state["cart_last_added"], upper, self.cart_expiry_period)
                     return
                 first_gap = float(sample(profile, "idle_gap_seconds", [1.0], positive=True))
                 when = max(lower, signed) + pd.Timedelta(seconds=min(first_gap, available * rng.random()))
+                if state.get("receipt_session_end") is not None:
+                    # Same draw, shifted to start after the receipt visit.
+                    when += max(lower, signed, state["receipt_session_end"] + pd.Timedelta(seconds=1)) - max(lower, signed)
                 if state["last_end"] is not None:
                     when = max(when, state["last_end"] + pd.Timedelta(seconds=1))
             for session_index in range(count):
@@ -827,8 +1189,7 @@ class EcommerceSimulator:
                     when = scheduled[session_index]
                     if canonical_model is not None and baseline_probability is not None:
                         shift = canonical_offsets(state, when)["return"]
-                        visit_probability = (baseline_probability if shift == 0 else
-                                             float(_sigmoid(_logit(baseline_probability) + shift)))
+                        visit_probability = shift_return_probability(baseline_probability, shift)
                         if activity_draw >= visit_probability:
                             continue
                     if session_index + 1 < count:
@@ -837,260 +1198,8 @@ class EcommerceSimulator:
                         raise ValueError("scheduled source sessions must not overlap a generated session")
                 if when >= (upper if scheduled is not None else upper - pd.Timedelta(seconds=1)):
                     break
-                sid = f"{uid}:S{state['sessions'] + 1}"
-                session_start = when
-                processed_at = when
-                expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
-                cart_quantity_after = sum(state["cart"].values())
-                state["sessions"] += 1
-                if return_state_model is not None:
-                    return_eta_at_start = state["return_dynamics"].begin_session(when)
-                    return_eta_updates_at_start = state["return_dynamics"].updates
-                previous, in_session, prior_gap = "start", 0, 0.0
-                previous_run_length = 0
-                shopping_history = state.get("shopping_history")
-                if shopping_history is not None:
-                    shopping_history.begin_session(sid, when)
-                offer_seen = None
-                previous_category = None
-                previous_product = None
-                product = None if item_kernel else offered(profile)
-                if product is None:
-                    price = None
-                else:
-                    price = products_by_id[product]["unit_price_minor"]
-                def event(kind, pid=None, quantity=None, offer=None):
-                    token = f"{uid}:E{len(local['events']) + 1}"
-                    local["events"].append({"event_id": token, "customer_id": uid, "session_id": sid,
-                        "event_at": when, "event_type": kind, "product_id": pid,
-                        "quantity": quantity, "unit_price_minor": products_by_id[pid]["unit_price_minor"] if pid is not None else None,
-                        "offer_product_id": offer, "offer_unit_price_minor": products_by_id[offer]["unit_price_minor"] if offer is not None else None,
-                        "related_purchase_event_id": None, "coupon_id": None, "order_line_no": None, "discount_minor": None,
-                        "rating": None, "rating_kind": None, "contact_id": None})
-                    if kind == "coupon_usage":
-                        return token
-                    if state["first_event_at"] is None:
-                        state["first_event_at"] = when
-                    state["reference_price"] = (state["price_sum"] / state["price_count"] if state["price_count"]
-                                                else model.get("reference_price_minor", profile["preferred_price_minor"]))
-                    observed_product = pid if pid is not None else offer
-                    if observed_product is not None and kind != "purchase":
-                        state["price_sum"] += products_by_id[observed_product]["unit_price_minor"]
-                        state["price_count"] += 1
-                    return token
-                length_key = "session_choice_lengths" if checkout_episodes else "session_lengths"
-                if causal_policy is not None and termination_mode == "policy_end":
-                    decision_limit, limited, termination_reason = max_events, True, "max_events"
-                else:
-                    observed_length = int(sample(profile, length_key, [1], positive=True))
-                    limited = observed_length > max_events
-                    termination_reason = "max_events" if limited else "donor_length"
-                    decision_limit = min(observed_length, max_events)
-                for decision in range(decision_limit):
-                    expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
-                    flush_reviews(uid, state, local, when)
-                    category = previous_category or (products_by_id[product]["category_id"] if product is not None else None)
-                    context = {"previous_action": previous, "unit_price_minor": price if offer_seen is not None else None,
-                        "reference_price_minor": state["reference_price"], "cart_quantity": state["cart"][product] if offer_seen is not None else 0,
-                        "cart_total_quantity": sum(state["cart"].values()),
-                        "days_since_first_observed": (when - state["first_event_at"]).total_seconds() / 86400 if state["first_event_at"] is not None else 0.0,
-                        "days_since_purchase": (when - state["last_purchase"]).total_seconds() / 86400 if state["last_purchase"] is not None else None,
-                        "purchase_count": state["purchased_units"], "product_purchase_count": state["purchased_products"][product] if offer_seen is not None else 0,
-                        "purchase_in_current_session": state.get("last_purchase_session") == sid,
-                        "category_purchase_share": state["purchased_categories"][category] / max(1, state["purchased_units"]),
-                        "session_event_count": in_session, "session_decision_count": decision,
-                        "observed_session_number": state["sessions"],
-                        "prior_gap_seconds": prior_gap}
-                    if shopping_history is not None:
-                        context.update(shopping_history.snapshot(when))
-                        context["previous_action_run_length"] = previous_run_length
-                    if latent_block is not None:
-                        probabilities = (causal_policy(model, context, None if gmm_path else state["latent_reward_component"],
-                                         state["gaussian_reward"]["policy"]) if continuous_shopping else
-                                         causal_policy(model, context, state["latent_reward_component"]))
-                    elif causal_policy is not None:
-                        probabilities = causal_policy(model, context)
-                    elif decision == 0:
-                        first_counts = profile.get("session_first_action_counts", {"view": profile["observed_sessions"]})
-                        probabilities = {key: float(first_counts.get(key, 0)) for key in ("view", "cart", "remove", "purchase", "end")}
-                    else:
-                        probabilities = choice_probabilities(model, context)
-                        baseline = model["validation"]["frequency_baseline_probabilities"]
-                        counts = profile["decision_action_counts"] if checkout_episodes else profile["action_counts"]
-                        total = sum(counts.values()) + profile["observed_sessions"]
-                        for action in probabilities:
-                            if donor_prior is not None:
-                                probabilities[action] *= donor_weights[profile["profile_id"]][action]
-                            else:
-                                count_a = profile["observed_sessions"] if action == "end" else counts.get(action, 0)
-                                probabilities[action] *= ((count_a + 0.5) / (total + 2.5)) / max(1e-6, baseline[action])
-                        if donor_purchase_timing is not None:
-                            probabilities["purchase"] *= donor_purchase_timing(donor_prior, context)
-                    if not any(state["cart"].values()):
-                        probabilities["remove"] = 0.0
-                    if causal_policy is None or termination_mode == "source_length":
-                        probabilities["end"] = 0.0
-                    actions = list(probabilities)
-                    p = np.array(list(probabilities.values()), dtype=float)
-                    if not p.sum():
-                        # An observed remove-only start with unknown initial cart cannot be fabricated in a complete empty-cart history.
-                        limited = True
-                        termination_reason = "infeasible_initial_action" if decision == 0 else "no_nonterminal_support"
-                        break
-                    gap_key = "choice_gap_seconds" if checkout_episodes else "event_gap_seconds"
-                    next_time, gap_rng_state = None, None
-                    paper_effect = canonical_model is not None and treatment and t0 <= when < t0 + pd.Timedelta(weeks=5)
-                    legacy_effect = (canonical_model is None and coupon_effects is not None and treatment and t0 <= when < coupon_expires_at
-                            and (when < price_until or (induced_visit and when < contact_until))
-                            and (state["last_purchase"] is None or state["last_purchase"] < t0))
-                    if paper_effect or legacy_effect:
-                        # Keep the seeded action draw before the gap while gating the odds at the emitted time.
-                        action_draw = rng.random()
-                        gap_rng_state = rng.bit_generator.state if decision and probabilities.get("end", 0.) else None
-                        gap = float(sample(profile, gap_key, [0.0])) if decision else 0.0
-                        next_time = when + pd.Timedelta(seconds=gap)
-                        purchase_index = actions.index("purchase")
-                        if paper_effect:
-                            p[purchase_index] *= math.exp(np.clip(canonical_offsets(state, next_time)["purchase"], -40, 40))
-                        else:
-                            if induced_visit and next_time < contact_until:
-                                p[purchase_index] *= induced_purchase_weight
-                            if next_time < price_until:
-                                p[purchase_index] *= price_purchase_weight
-                        cdf = (p / p.sum()).cumsum()
-                        cdf /= cdf[-1]
-                        action = actions[cdf.searchsorted(action_draw, side="right")]
-                    else:
-                        action = actions[int(rng.choice(len(actions), p=p / p.sum()))]
-                    if action == "end":
-                        if gap_rng_state is not None:
-                            rng.bit_generator.state = gap_rng_state
-                        limited, termination_reason = False, "causal_policy_end"
-                        break
-                    if next_time is None:
-                        gap = float(sample(profile, gap_key, [0.0])) if decision else 0.0
-                        next_time = when + pd.Timedelta(seconds=gap)
-                    if next_time >= upper or (scheduled is not None and next_time > session_upper):
-                        limited, termination_reason = True, "scheduled_next_start" if session_upper < upper else "window_end"
-                        break
-                    flush_reviews(uid, state, local, next_time)
-                    expire_cart(state["cart"], state["cart_last_added"], next_time, self.cart_expiry_period)
-                    if action == "remove" and not any(state["cart"].values()):
-                        processed_at = next_time
-                        limited, termination_reason = True, "cart_expired_before_remove"
-                        break
-                    when, prior_gap = next_time, gap
-                    decision_offer = offer_seen
-                    interaction_units = 1
-                    if action == "view":
-                        if item_kernel:
-                            product = selected_item(profile, "view", previous, previous_product)
-                        elif decision:
-                            product = offered(profile)
-                        price = products_by_id[product]["unit_price_minor"]
-                        event("view", product, offer=decision_offer)
-                        offer_seen = product
-                        previous_product = product
-                        previous_category = products_by_id[product]["category_id"]
-                    elif action == "cart":
-                        added = selected_item(profile, "cart", previous, previous_product) if item_kernel else product
-                        state["cart"][added] += 1
-                        state["cart_last_added"][added] = when
-                        event("cart", added, 1, decision_offer)
-                        previous_product = added
-                        previous_category = products_by_id[added]["category_id"]
-                    elif action == "remove":
-                        held = [pid for pid, quantity in state["cart"].items() if quantity > 0]
-                        removed = (selected_item(profile, "remove", previous, previous_product, state["cart"])
-                                   if item_kernel else str(rng.choice(held)))
-                        state["cart"][removed] -= 1
-                        event("remove_from_cart", removed, 1, decision_offer)
-                        previous_product = removed
-                        previous_category = products_by_id[removed]["category_id"]
-                    elif action == "purchase":
-                        if checkout_episodes:
-                            basket = checkout_basket(profile, state)
-                            basket = align_checkout_basket(basket, profile, products_by_id, rng, cart=state["cart"],
-                                cart_fulfillment=checkout_spending.get("cart_fulfillment") if checkout_spending else None)
-                            held_units = sum(min(state["cart"][pid], quantity) for pid, quantity in basket.items())
-                            interaction_units = sum(basket.values())
-                            source = "cart" if held_units == interaction_units else "mixed" if held_units else "buy_now"
-                        else:
-                            basket = {pid: quantity for pid, quantity in state["cart"].items() if quantity > 0}
-                            source = "cart" if basket else "buy_now"
-                            basket = basket or {product: 1}
-                        token = event("purchase", offer=decision_offer)
-                        order_id = f"{uid}:O{state['purchases'] + 1}"
-                        gross = sum(quantity * products_by_id[pid]["unit_price_minor"] for pid, quantity in basket.items())
-                        response_record = state.get("coupon_response")
-                        use_coupon = (treatment and not state["coupon_used"]
-                                      and (response_record["response_selected"] and response_record["response_ready_at"] <= when
-                                           if purchase_response is not None else state["will_use_coupon"])
-                                      and t0 <= when < coupon_expires_at)
-                        target_line, target_product = max(enumerate(basket, 1),
-                            key=lambda item: (products_by_id[item[1]]["unit_price_minor"], -item[0]))
-                        reduction = discount_minor(products_by_id[target_product]["unit_price_minor"], discount) if use_coupon else 0
-                        local["orders"].append({"order_id": order_id, "purchase_event_id": token, "checkout_source": source,
-                            "coupon_id": f"{uid}:C1" if use_coupon else None,
-                            "gross_minor": gross, "discount_minor": reduction, "paid_minor": gross - reduction})
-                        for line, (pid, quantity) in enumerate(basket.items(), 1):
-                            local["order_items"].append({"order_id": order_id, "line_no": line, "product_id": pid,
-                                "quantity": quantity, "unit_price_minor": products_by_id[pid]["unit_price_minor"]})
-                            state["purchased_products"][pid] += quantity
-                            state["purchased_categories"][products_by_id[pid]["category_id"]] += quantity
-                            state["purchased_units"] += quantity
-                            # Source uses the last item interaction; aggregate checkout retains that item-level proxy.
-                            previous_category = products_by_id[pid]["category_id"]
-                            previous_product = pid
-                            unit = products_by_id[pid]["unit_price_minor"]
-                            prior_count = state["price_count"] + quantity - 1
-                            state["reference_price"] = ((state["price_sum"] + (quantity - 1) * unit) / prior_count
-                                                        if prior_count else model.get("reference_price_minor", profile["preferred_price_minor"]))
-                            state["price_sum"] += quantity * unit
-                            state["price_count"] += quantity
-                            if source in {"cart", "mixed"}:
-                                state["cart"][pid] -= min(state["cart"][pid], quantity)
-                        if use_coupon:
-                            event("coupon_usage", target_product, 1)
-                            local["events"][-1].update(related_purchase_event_id=token, coupon_id=f"{uid}:C1",
-                                                       order_line_no=target_line, discount_minor=reduction)
-                        if checkout_episodes and interaction_units > 1:
-                            prior_gap = 0.0
-                        state["purchases"] += 1
-                        state["last_purchase"] = when
-                        state["last_purchase_session"] = sid
-                        if checkout_kernel is not None:
-                            state["last_checkout_unit_mean"] = gross / interaction_units
-                        state["coupon_used"] |= use_coupon
-                        schedule_review(uid, state, when, token, order_id, basket)
-                        if use_coupon and purchase_response is not None:
-                            response_record.update(opportunity_at=when, baseline_action="purchase",
-                                                   coupon_used=True, purchase_event_id=token)
-                    if shopping_history is not None:
-                        shopping_history.record_action(sid, when, action, quantity=interaction_units,
-                            view_price_minor=price if action == "view" else None)
-                    previous_run_length = previous_run_length + 1 if action == previous else 1
-                    previous = action
-                    in_session += interaction_units
-                    cart_quantity_after = sum(state["cart"].values())
-                if shopping_history is not None:
-                    shopping_history.end_session(sid, when, completed=termination_reason in {"causal_policy_end", "donor_length"})
-                local["sessions"].append({"session_id": sid, "customer_id": uid, "started_at": session_start, "ended_at": when})
-                session_diagnostic_rows.append({"customer_id": uid, "session_id": sid, "as_of_at": when,
-                    "session_started_at": session_start, "cart_quantity_after": cart_quantity_after,
-                    "truncated_session": limited, "termination_reason": termination_reason})
-                if fail_on_session_cap and termination_reason == "max_events":
-                    raise ValueError(f"Main session cap reached ({max_events}); customer={uid}, session={sid}; candidate is unscorable")
-                if return_state_model is not None:
-                    dynamics = state["return_dynamics"]
-                    dynamics.complete_session(when, termination_reason, bool(limited))
-                    session_diagnostic_rows[-1].update(return_eta_at_session_start=float(return_eta_at_start),
-                        return_eta_known_updates_at_start=return_eta_updates_at_start,
-                        return_eta_pending_completions=len(dynamics.pending))
-                # Cancellation may process expiry after the last observed action.
-                # Preserve that raw end clock, but never schedule back into an
-                # earlier cart state after processing the future cancellation.
-                state["last_end"] = max(when, processed_at)
+                run_session(uid, profile, state, local, when, upper, treatment,
+                    next_start=session_upper if scheduled is not None else None, induced_visit=induced_visit)
                 if scheduled is None:
                     idle = float(sample(profile, "idle_gap_seconds", [1.0], positive=True))
                     when = state["last_end"] + pd.Timedelta(seconds=max(1.0, idle))
@@ -1099,6 +1208,23 @@ class EcommerceSimulator:
 
         donors = []
         candidates = 0
+        initial_bank_reuse = None
+        if _initial_bank is not None:
+            if (canonical_model is None or population is None or not gmm_return_only or target is not None
+                    or customers is not None or products is not None):
+                raise ValueError("private prefix reuse requires the original native canonical population")
+            from .initial_bank import load_initial_bank
+            donors, prefix_diagnostics, candidates, outer_state, initial_bank_reuse = load_initial_bank(
+                _initial_bank, self.config, seed=seed, customers=n_customers, mode=mode, start=start, t0=t0,
+                model=model, products=products_by_id, canonical=canonical_model, engine_path=__file__,
+                tracing=_first_checkout_trace)
+            session_diagnostic_rows.extend(prefix_diagnostics)
+            rng.bit_generator.state = outer_state
+            for _, _, _, _, state, _ in donors:
+                private = state["canonical_type_response"]
+                private.update(population_response.effect_response(canonical_model,
+                    private["canonical_type"], state["latent_reward_component"],
+                    **({"effect_model": effect_model, "coefficients": private["latent_coefficients"]} if effect_model is not None else {})))
         while len(donors) < n_customers and candidates < max_candidates:
             history_starts = None
             if history_bank is not None:
@@ -1125,6 +1251,7 @@ class EcommerceSimulator:
             if not start <= signed < t0:
                 raise ValueError("signup must precede the experimental snapshot within observation")
             state = {"sessions": 0, "purchases": 0, "purchased_units": 0, "cart": Counter(), "cart_last_added": {},
+                     "item_exposures": Counter(),
                      "purchased_products": Counter(), "purchased_categories": Counter(), "last_purchase": None,
                      "last_end": None, "coupon_used": False,
                      "price_sum": 0, "price_count": 0, "reference_price": None, "first_event_at": None,
@@ -1157,7 +1284,8 @@ class EcommerceSimulator:
                     canonical_model, coefficients, profile["home_group"],
                     auxiliary_rng(f"{uid}:{candidates}", "canonical_type"))
                 state["canonical_type_response"].update(population_response.effect_response(
-                    canonical_model, state["canonical_type_response"]["canonical_type"], component))
+                    canonical_model, state["canonical_type_response"]["canonical_type"], component,
+                    **({"effect_model": effect_model, "coefficients": coefficients} if effect_model is not None else {})))
             state.update(review_rng=auxiliary_rng(uid, "review"),
                          reviews=[], prior_orders=[], review_queue=[], review_diagnostics=[])
             if return_state_model is not None:
@@ -1190,6 +1318,7 @@ class EcommerceSimulator:
                 LOGGER.info("Eligible history: %s/%s customers (%s candidates)", len(donors), n_customers, candidates)
         if len(donors) != n_customers:
             raise ValueError("unable to populate the eligible active-customer panel; check min_customer_history_days and observation period")
+        preference_check_start = t0 if initial_bank_reuse is not None else start
         if count_conditioned_timing:
             for _, _, _, _, state, local in donors:
                 state["snapshot_timing_context"] = timing_context_at(local, t0)
@@ -1217,6 +1346,130 @@ class EcommerceSimulator:
         if assignment_spec["mode"] == "auto":
             legacy_assignments = np.array([1] * (n_customers // 2) + [0] * (n_customers - n_customers // 2))
             rng.shuffle(legacy_assignments)
+        if _initial_bank_callback is not None:
+            if canonical_model is None or population is None or not gmm_return_only or target is not None:
+                raise ValueError("private validation bank requires the native source-retention canonical population")
+            from . import population_calibration
+            bank = []
+            for position, ((uid, index, profile, signed, state, local), snapshot_logit) in enumerate(zip(donors, snapshot_logits)):
+                events = local["events"]
+                flags = {"active_past4w": any(t0-pd.Timedelta(weeks=4) <= s["started_at"] < t0 for s in local["sessions"]),
+                    "observed_history_13w": state["first_event_at"] is not None and state["first_event_at"] <= t0-pd.Timedelta(weeks=13),
+                    "no_purchase_past4w": not any(e["event_type"] == "purchase" and t0-pd.Timedelta(weeks=4) <= e["event_at"] < t0 for e in events),
+                    "quiet_past2w": not any(e["event_type"] in {"view", "purchase"} and t0-pd.Timedelta(weeks=2) <= e["event_at"] < t0 for e in events),
+                    "observed_prior30d_before_quiet": any(e["event_type"] in {"view", "purchase"}
+                        and t0-pd.Timedelta(days=44) <= e["event_at"] < t0-pd.Timedelta(weeks=2) for e in events)}
+                # Potential timing exists independently of the activity gate. Use
+                # private noise, not the live stream; inactive customers retain a
+                # complete first-window bank for analytical gate integration.
+                noise = auxiliary_rng(uid, "coupon-calibrated-outcome")
+                draw = float(noise.random())
+                timing_context = timing_context_at(local, t0)
+                offsets, scope = sample_session_offsets(visit_timing_model, profile["home_group"], False,
+                    timing_context["prior_session_count"] > 0, noise, **timing_context)
+                potential = [t0 + pd.Timedelta(seconds=float(value)) for value in offsets]
+                potential = [at for at in potential if t0 <= at < t0 + activity_window]
+                private = state["canonical_type_response"]
+                bank.append({"index": position, "customer_id": uid, "actor": state["latent_reward_component"],
+                    "canonical_type": private["canonical_type"], "canonical_probabilities": list(private["canonical_probabilities"]),
+                    "signed_up_at": signed, "as_of_at": t0, "profile_index": index, "profile": profile,
+                    "state": state, "local": local, "baseline_return_logit": float(snapshot_logit), "cohort_flags": flags,
+                    "first_window": {"baseline_probability": float(_sigmoid(snapshot_logit + outcome_shift)),
+                        "activity_draw": draw, "potential_start_times": potential, "timing_context": timing_context, "scope": scope}})
+
+            def continue_snapshot(entry, parameters, treatment, days=42):
+                nonlocal rng
+                if type(treatment) in (int, bool) and treatment in (0, 1):
+                    arm = "receipt" if treatment else "control"
+                elif isinstance(treatment, str) and treatment in {"control", "visit_only", "receipt", "zero_effect_receipt"}:
+                    arm = treatment
+                else:
+                    raise ValueError("private continuation requires control, visit_only, receipt or zero_effect_receipt")
+                if type(days) is not int or not 1 <= days <= 42:
+                    raise ValueError("private continuation requires at most six weeks")
+                treatment = arm in {"receipt", "zero_effect_receipt"}
+                parameters = (None if parameters is None else population_calibration.effect_parameters(parameters))
+                if parameters is not None and any(parameters[key] not in (0., 1.)
+                        for key in ("purchase_strength", "return_strength")):
+                    raise ValueError("private validation only permits zero or unit effect multipliers")
+                uid, profile, signed = entry["customer_id"], entry["profile"], entry["signed_up_at"]
+                state, local = deepcopy((entry["state"], entry["local"]))
+                private = state["canonical_type_response"]
+                private.update(population_response.effect_response(canonical_model, private["canonical_type"],
+                    state["latent_reward_component"],
+                    **({"effect_model": effect_model, "coefficients": private["latent_coefficients"]} if effect_model is not None else {})))
+                if parameters is not None:
+                    private["purchase_offset"] *= parameters["purchase_strength"]
+                    private["return_offset"] *= parameters["return_strength"]
+                if arm == "zero_effect_receipt":
+                    private["purchase_offset"] = private["return_offset"] = 0.
+                if treatment:
+                    state["coupon_received_at"] = receipt_clock(uid)
+                    state["coupon_response"] = automatic_coupon_response(purchase_response, uid, t0,
+                        state["last_purchase"], state["coupon_received_at"])
+                else:
+                    state["coupon_response"] = sample_coupon_response(purchase_response, seed, uid, t0, state["last_purchase"],
+                        odds_multiplier=(coupon_effects["redemption_odds_multiplier"] if parameters is None
+                                         else parameters["redemption_odds_multiplier"]))
+                state["coupon_sent_at"] = t0 if treatment else None
+                state["coupon_used"] = False
+                old_rng, diagnostic_length = rng, len(session_diagnostic_rows)
+                counters = (timing_scopes, item_choice_scopes, item_choice_fallbacks, checkout_scopes)
+                saved_counters = [counter.copy() for counter in counters]
+                rng = auxiliary_rng(uid, "coupon-calibrated-outcome")
+                try:
+                    window, stop = t0, t0 + pd.Timedelta(days=days)
+                    received_session_id = forced_rng = forced_review_rng = None
+                    coupons = []
+                    if arm != "control":
+                        state["coupon_received_at"] = receipt_clock(uid)
+                        received_session_id = receive_session(uid, profile, state, local, state["coupon_received_at"],
+                            min(t0 + activity_window, stop), treatment,
+                            "coupon_receipt" if treatment else "visit_only")
+                        forced_rng = deepcopy(rng.bit_generator.state)
+                        forced_review_rng = deepcopy(state["review_rng"].bit_generator.state)
+                        state["receipt_session_end"] = state["last_end"]
+                        if treatment:
+                            coupons.append({"coupon_id": f"{uid}:C1", "customer_id": uid, "sent_at": t0,
+                                "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
+                                "send_cost_minor": send_cost, "received_session_id": received_session_id})
+                    while window < stop:
+                        upper = min(window + activity_window, stop)
+                        baseline_logit = (entry["baseline_return_logit"] if window == t0 else
+                            source_return_logit(local, entry["profile_index"], window, state))
+                        shift = canonical_offsets(state, window)["return"]
+                        baseline = float(_sigmoid(baseline_logit + outcome_shift))
+                        probability = shift_return_probability(baseline, shift)
+                        user_segment(uid, profile, signed, window, upper, probability, state, local, bool(treatment),
+                            baseline_probability=baseline if treatment else None)
+                        window = upper
+                    flush_reviews(uid, state, local, stop)
+                    return {"local": local, "state": state, "as_of_at": t0, "outcome_end_at": stop,
+                        "session_diagnostics": deepcopy(session_diagnostic_rows[diagnostic_length:]),
+                        "first_window": entry["first_window"], "source_rng_state": deepcopy(rng.bit_generator.state),
+                        "review_rng_state": deepcopy(state["review_rng"].bit_generator.state),
+                        "received_session_id": received_session_id, "coupons": coupons,
+                        "forced_session_rng_state": forced_rng, "forced_review_rng_state": forced_review_rng}
+                finally:
+                    rng = old_rng
+                    del session_diagnostic_rows[diagnostic_length:]
+                    for counter, saved in zip(counters, saved_counters):
+                        counter.clear(); counter.update(saved)
+
+            _initial_bank_callback(bank, continue_snapshot, {"seed": seed, "as_of_at": t0,
+                "observation_start_at": start, "canonical_model": canonical_model, "source_model": model,
+                "receipt_model": purchase_response, "products": products_by_id,
+                "prefix_session_diagnostics": deepcopy(session_diagnostic_rows),
+                "accepted_candidate_count": candidates, "outer_rng_state": deepcopy(rng.bit_generator.state),
+                "initial_bank_schema_version": 1,
+                "generation_mode": mode, "private_first_checkout_trace": _first_checkout_trace,
+                "validation_only": True, "effect_model": effect_model,
+                "effect_model_sha256": hashlib.sha256(Path(effect_path).read_bytes()).hexdigest() if effect_path else None,
+                "prefix_bank_sha256": initial_bank_reuse["bank_sha256"] if initial_bank_reuse else None,
+                "coupon_validity_days": coupon_validity_days, "cart_expiry_weeks": self.cart_expiry_weeks,
+                "checkout_preference_check_scope_start_at": preference_check_start,
+                "calibration_world": population_calibration.calibration_world(self.config)})
+
         assignments, assignment_probabilities, assignment_metadata = assign_coupons(
             [row[0] for row in donors], assignment_spec, seed=seed, legacy=legacy_assignments)
         for treatment, propensity, (uid, index, profile, signed, state, local), snapshot_logit in zip(
@@ -1224,7 +1477,11 @@ class EcommerceSimulator:
             if coupon_effects is not None:
                 rng = auxiliary_rng(uid, "coupon-calibrated-outcome")
             if purchase_response is not None:
-                if coupon_effects is None:
+                if treatment:
+                    state["coupon_received_at"] = receipt_clock(uid)
+                    record = automatic_coupon_response(purchase_response, uid, t0, state["last_purchase"],
+                        state["coupon_received_at"])
+                elif coupon_effects is None:
                     record = sample_coupon_response(purchase_response, seed, uid, t0, state["last_purchase"])
                 else:
                     record = sample_coupon_response(purchase_response, seed, uid, t0, state["last_purchase"],
@@ -1239,27 +1496,35 @@ class EcommerceSimulator:
                 shift = response_offsets(state["canonical_type_response"], [0.])["return"]
                 state["coupon_sent_at"] = t0 if treatment else None
             coupon_id = f"{uid}:C1" if treatment else None
+            window = t0
             if treatment:
+                state["coupon_sent_at"] = t0
+                state["coupon_received_at"] = receipt_clock(uid)
+                received_session_id = receive_session(uid, profile, state, local, state["coupon_received_at"],
+                    min(t0 + activity_window, end), True, "coupon_receipt")
+                state["receipt_session_end"] = state["last_end"]
                 frames["coupons"].append({"coupon_id": coupon_id, "customer_id": uid, "sent_at": t0,
                     "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
-                    "send_cost_minor": send_cost})
+                    "send_cost_minor": send_cost, "received_session_id": received_session_id})
             treatment_rows.append({"customer_id": uid, "as_of_at": t0, "assigned_at": t0,
                 "treatment": int(treatment), "assignment_probability": float(propensity), "experiment_id": experiment_policy,
                 "coupon_id": coupon_id, "actual_sent": bool(treatment), "sent": bool(treatment),
                 "send_cost_minor": send_cost if treatment else 0,
                 "intervention_spec": f"one 10% coupon at t0 on the highest-unit-price purchased unit, valid {coupon_validity_days}d, no later sending"})
-            window = t0
+            first_outcome_window = True
             while window < end:
                 upper = min(window + activity_window, end)
                 baseline_logit = snapshot_logit if window == t0 else source_return_logit(local, index, window, state)
                 current_shift = (canonical_offsets(state, window)["return"] if canonical_model is not None else
-                                 shift if treatment and window == t0 else 0.)
-                probability = float(_sigmoid(baseline_logit + outcome_shift + current_shift))
+                                 shift if treatment and first_outcome_window else 0.)
+                probability = (shift_return_probability(float(_sigmoid(baseline_logit + outcome_shift)), current_shift)
+                               if canonical_model is not None else float(_sigmoid(baseline_logit + outcome_shift + current_shift)))
                 baseline_probability = (float(_sigmoid(baseline_logit + outcome_shift))
-                                        if coupon_effects is not None and treatment and (canonical_model is not None or window == t0) else None)
+                                        if coupon_effects is not None and treatment and (canonical_model is not None or first_outcome_window) else None)
                 user_segment(uid, profile, signed, window, upper, probability, state, local, bool(treatment),
                              baseline_probability=baseline_probability)
                 window = upper
+                first_outcome_window = False
             flush_reviews(uid, state, local, end)
             frames["customers"].append({"customer_id": uid, "signed_up_at": signed})
             for key in local:
@@ -1289,6 +1554,14 @@ class EcommerceSimulator:
                 f"no_coupon_return_probability_{activity_days}d": baseline_return,
                 f"coupon_return_probability_{activity_days}d": coupon_return,
                 "intervention_logit_shift": shift})
+            diagnostic_rows[-1].update(state.get("first_planned_action_trace", {}))
+            if _first_checkout_trace:
+                diagnostic_rows[-1].update(checkout_preference_checks=state.get("checkout_preference_checks", 0),
+                    checkout_preference_check_scope_start_at=preference_check_start,
+                    checkout_preference_sha256=state.get("checkout_preference_sha256"),
+                    checkout_preference_log_units=profile["checkout_spending_preference"][0],
+                    checkout_preference_log_price=profile["checkout_spending_preference"][1],
+                    first_checkout_trace=json.dumps(state["first_checkout_trace"], allow_nan=False) if "first_checkout_trace" in state else None)
             if count_conditioned_timing:
                 diagnostic_rows[-1]["timing_prior_session_count_4w"] = state["snapshot_timing_context"]["prior_session_count"]
                 if memory_timing:
@@ -1348,7 +1621,8 @@ class EcommerceSimulator:
                     frame[column] = pd.to_datetime(frame[column], utc=True)
         purchase_lookup = tables["events"].set_index("event_id")[["customer_id", "event_at"]]
         order_details = tables["orders"].join(purchase_lookup, on="purchase_event_id")
-        future_sessions = tables["sessions"].loc[(tables["sessions"].started_at >= t0) & (tables["sessions"].started_at < outcome_end)]
+        natural_sessions = return_sessions(tables)
+        future_sessions = natural_sessions.loc[(natural_sessions.started_at >= t0) & (natural_sessions.started_at < outcome_end)]
         active = set(future_sessions.customer_id)
         window_revenue = order_details.loc[(order_details.event_at >= t0) & (order_details.event_at < outcome_end)].groupby("customer_id").paid_minor.sum()
         clv_end = t0 + pd.Timedelta(days=WEEKLY_TIME_SPEC["clv_label_days"])
@@ -1374,7 +1648,7 @@ class EcommerceSimulator:
                 "scheduled", "delay_seconds", "source_order_score", "response_probability", "source_cohort",
                 "emitted", "review_event_id", "rating", "status"])
         observed = float(tables["labels"].churn.mean())
-        unit_tag = "checkout-items" if item_kernel else "checkout" if checkout_episodes else "unit"
+        unit_tag = "checkout-items" if uses_item_model else "checkout" if checkout_episodes else "unit"
         if purchase_response is not None:
             unit_tag += "-tianchi"
         if causal_policy is not None and termination_mode == "source_length":
@@ -1398,7 +1672,8 @@ class EcommerceSimulator:
         version = 14 if checkout_spending is not None else 13 if choice_gmm_path else 12 if gmm_path and continuous_shopping else 11 if continuous_shopping else 10 if latent_return_offset is not None else 9 if latent_block is not None else 8 if causal_policy is not None else 7 if "review" in event_models else 6 if donor_prior is not None or checkout_kernel is not None or retention_mode == "source" else 5
         if native_four_week:
             version = 15
-        metadata = {"schema_version": 7, "raw_schema_version": 5 if "review" in event_models else 4,
+        metadata = {"schema_version": 7, "raw_schema_version": 6,
+            "coupon_receipt_contract": "session_v1",
             "dataset_id": f"cosmetics-source-v{version}-six-event-{unit_tag}-{mode}-{'104w' if weekly else str(months)+'m'}-seed{seed}",
             "seed": seed, "months": months, "clv_label_days": WEEKLY_TIME_SPEC["clv_label_days"],
             "currency": model["currency"], "amount_unit": model["minor_unit"],
@@ -1520,6 +1795,7 @@ class EcommerceSimulator:
             "checkout_selection_policy": CHECKOUT_SELECTION_POLICY,
             "checkout_policy_version": 2,
             "cart_expiry_weeks": self.cart_expiry_weeks,
+            "cart_inventory_training": latent_block.get("cart_inventory_contract") if latent_block else None,
             "checkout_template_scope_counts": dict(checkout_scopes),
             "checkout_generation": ({"type": checkout_spending["type"], "schema_version": checkout_spending["schema_version"],
                 "fit": checkout_spending["fit"], "preference_clock": "one private draw per synthetic customer, fixed across all purchases",
@@ -1538,7 +1814,10 @@ class EcommerceSimulator:
             "sampling_diagnostic_scope": "all generation attempts, including rejected enrollment histories; not factual event counts",
             "item_choice_scope_counts": dict(item_choice_scopes),
             "item_choice_fallback_counts": dict(item_choice_fallbacks),
-            "item_choice_type": ("synthetic customer SKU preferences" if population is not None else
+            "item_choice_schema_version": population_item_kernel["schema_version"] if population_item_kernel else None,
+            "first_planned_action_trace": "private first post-snapshot four-week planning decision; emitted-time censoring retained",
+            "item_choice_type": (population_item_kernel["type"] if population_item_kernel is not None else
+                                 "synthetic customer SKU preferences" if population is not None else
                                  item_kernel.get("type") if item_kernel else "fixed donor all-action top16 product frequencies"),
             "purchase_proxy": model.get("checkout_episode_definition") if checkout_episodes else "whole cart or one direct item; source has no verified orders",
             "assumptions": ["native Cosmetics currency not documented; no KRW conversion",
@@ -1585,6 +1864,10 @@ class EcommerceSimulator:
                 probability_scope="Tianchi purchase-history odds and delay shape, scaled to trial redemption among buyers",
                 response_type_scope="visit shifts remain a latent scenario; no identified purchase effect types",
             )
+        if initial_bank_reuse is not None:
+            metadata["private_initial_bank_reuse"] = initial_bank_reuse
+        if _first_checkout_trace:
+            metadata["checkout_preference_check_scope_start_at"] = preference_check_start.isoformat()
         if canonical_model is not None:
             metadata["canonical_type_assignment"] = {
                 "model_path": str(canonical_path),
@@ -1597,14 +1880,25 @@ class EcommerceSimulator:
                 "zero_effect_at_weeks": 5,
                 "visibility": "private state and diagnostics only",
                 "causal_effect_identified": False}
-            metadata["coupon_effect_calibration"]["aggregate_effects_recalibrated"] = False
+            calibrated_protocol = canonical_model["coupon_effects"].get("calibration_protocol_sha256")
+            metadata["coupon_effect_calibration"]["aggregate_effects_recalibrated"] = calibrated_protocol is not None
             metadata["coupon_effect_calibration"].pop("visit_logit_shifts")
             metadata["coupon_effect_calibration"]["direction_rule"] = "P positive, SD negative, ST/LC zero; all past receipt memories decay via paper Eq4 independently of discount use/expiry"
             metadata["coupon_memory"] = canonical_model["coupon_effects"]
             metadata["coupon_purchase_response"].update(
                 mechanism="initial fixed IRL canonical type signs the purchase-choice odds; redemption remains a separate draw on actual purchases",
                 response_type_scope="initial four-type latent scenario, not a visit-sign label or an identified individual counterfactual")
-            metadata["marketing_effect_source"] = "paper section3.4 equations3-4; Tianchi matched proportions and IRL covariates, with paper-model strength initializer4"
+            metadata["marketing_effect_source"] = (
+                "paper section3.4 equations3-4; Tianchi matched proportions and IRL covariates, with paper-model strength initializer4"
+                if calibrated_protocol is None else
+                "paper section3.4 equations3-4; persona strengths from same-customer send/no-send 14-day purchase calibration "
+                f"(protocol {calibrated_protocol}, {canonical_model['coupon_effects'].get('strength_status')})")
+            metadata["canonical_type_assignment"]["learned_effect_head"] = effect_model is not None
+            if effect_model is not None:
+                metadata["coupon_effect_head"] = {"model_sha256": hashlib.sha256(Path(effect_path).read_bytes()).hexdigest(),
+                    "type": effect_model["type"], "formula": "type_sign * Eq4_exposure * softplus(intercept + weights @ standardized_theta)",
+                    "q_and_birth_type_unchanged": True, "causal_effect_identified": False}
+                metadata["marketing_effect_source"] = "Tianchi-fitted latent/type magnitude head with paper section3.4 Eq4 receipt memory; cross-domain transport"
         if purchase_response is not None:
             metadata["coupon_takeup_source"] = (
                 "Tianchi timing and recency odds scaled to a trial redemption share among purchasers"
@@ -1647,8 +1941,28 @@ class EcommerceSimulator:
                 "update": "natural untruncated END +30min strictly before current clock; no EXIT/reentry reset",
                 "emission": "global GLM + persistent static return offset + private eta, each added once",
                 "visibility": "private diagnostics only; no public predictor added"}
+        # Receipt/return-scope code is part of every generation identity, with or without coupons,
+        # so no-coupon baselines and coupon replays of the same world share one runtime fingerprint.
+        for name in ("coupon_receipt", "receipt_visits"):
+            metadata["runtime_code_sha256"][name] = hashlib.sha256(Path(__file__).with_name(f"{name}.py").read_bytes()).hexdigest()
+        if frames["coupons"]:
+            metadata["retention_session_scope"] = "sessions excluding coupons.received_session_id"
+            metadata["coupon_redemption_policy"] = "first_eligible_order_v1"
+            metadata["coupon_receipt_timing"] = {
+                "policy": "fitted_start_hour_within_first_day_v1",
+                "hour_probabilities_utc": receipt_hours.tolist(),
+                "source": "session-weighted START hours from fitted regular timing pool; legacy shopping START hours fallback",
+                "rng_key": "seed, internal customer id, coupon_receipt_time"}
+            if metadata.get("coupon_purchase_response") is not None:
+                metadata["coupon_purchase_response"].update(
+                    mechanism="automatically applied to first actual order at or after receipt and before expiry; single use",
+                    probability_scope="conditional on an eligible order, application probability is one; controls retain legacy descriptive diagnostics")
+            metadata["coupon_takeup_source"] = "explicit user-adopted auto-application policy; Tianchi unconditional take-up is not applied again"
         if weekly:metadata.update(weekly_metadata(), weeks=104,
             clock_resolution="weekly clock in Asia/Seoul; naive legacy start_at is interpreted in Asia/Seoul")
+        if customer_id_prefix is not None:
+            metadata.update(customer_id_prefix=customer_id_prefix,
+                customer_id_scheme="internal U%07d, public PREFIX-%07d; RNG keyed by internal")
         identity = {key: metadata.get(key) for key in ("configuration_sha256", "model_sha256", "return_model_sha256",
             "coupon_model_sha256", "marketing_proxy_sha256", "runtime_code_sha256", "event_models", "visit_timing",
             "seed", "months", "start_at", "end_at")}
@@ -1665,6 +1979,8 @@ class EcommerceSimulator:
             identity["canonical_type_model_sha256"] = metadata["canonical_type_assignment"]["model_sha256"]
         identity["n_customers"] = n_customers
         identity["coupon_assignment"] = assignment_metadata
+        if customer_id_prefix is not None:
+            identity["customer_id_prefix"] = customer_id_prefix
         identity["time_spec"] = metadata.get("time_spec")
         identity["products_input_sha256"] = hashlib.sha256(pd.util.hash_pandas_object(
             pd.DataFrame(product_rows), index=False).to_numpy().tobytes()).hexdigest()
@@ -1686,4 +2002,5 @@ class EcommerceSimulator:
             tables, metadata, outcome_days=self.settings.get("outcome_days", 28), shopping_model=model,
             eligibility_days=eligibility_days,
             **({"visit_timing_model": visit_timing_model} if visit_timing_model is not None else {}))
+        tables, metadata = relabel_customer_ids(tables, metadata, customer_id_prefix)
         return SimulationResult(tables, time.perf_counter() - started, metadata)

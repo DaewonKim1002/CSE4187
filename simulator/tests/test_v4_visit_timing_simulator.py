@@ -40,7 +40,7 @@ def test_joint_timing_keeps_visits_without_resampling_or_overlap(checkout_fixtur
     result = EcommerceSimulator(config).generate(months=3, seed=17, customers=_customers())
     sessions = result.tables['sessions']
     for _, group in sessions.groupby('customer_id', sort=False):
-        ordered = group.sort_values(['started_at', 'session_id'])
+        ordered = group.sort_values('started_at', kind='stable')
         first = ordered.head(3)
         assert first.started_at.tolist() == [pd.Timestamp('2024-01-10T05:00:00Z')]*2 + [pd.Timestamp('2024-01-10T05:00:05Z')]
         assert (ordered.started_at.iloc[1:].to_numpy() >= ordered.ended_at.iloc[:-1].to_numpy()).all()

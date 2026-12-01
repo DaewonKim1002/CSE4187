@@ -19,6 +19,7 @@ from ..storage import _sql_frame, materialize_features
 from ..time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
 from ..simulator.coupon_assignment import resolve_coupon_assignment, assign_coupons
 from ..simulator.outcomes import NATIVE_TIME_SPEC, generation_window_days
+from ..simulator.receipt_visits import RETENTION_SESSION_SCOPE, receipt_session_ids, return_sessions
 
 
 def _json(path,value):
@@ -112,7 +113,7 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
     cohort=[str(identity(_seed(seed,domain,user))) if identity else str(user) for user in range(customers)]
     treatment,propensities,assignment_metadata=assign_coupons(cohort,spec,seed=seed,legacy=legacy)
     started=time.monotonic();output.mkdir(parents=True)
-    frames={};snapshots=[];labels=[];assignments=[];daily_weeks=[];event_offset=0;customer_timing=[];customer_start={}
+    frames={};snapshots=[];labels=[];assignments=[];receipt_clocks={};daily_weeks=[];event_offset=0;customer_timing=[];customer_start={}
     model_shas=deepcopy(env.model_shas);daily=domain=='tianchi';metadata=None
     try:
         for user,(action,propensity) in enumerate(zip(treatment,propensities)):
@@ -142,6 +143,9 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             native_generation=metadata.get('generation_time_spec')==NATIVE_TIME_SPEC
             if native_generation:generation_window_days(metadata)
             issued=tables.get('coupons',pd.DataFrame())
+            for receipt in getattr(env,'_receipts',[]):
+                if receipt.get('received_at') is not None:
+                    receipt_clocks[receipt['coupon_id']]=pd.Timestamp(receipt['received_at']).tz_convert('UTC').isoformat()
             if action:
                 if len(issued)!=1:raise ValueError('assigned customers require exactly one t0 coupon')
                 if not (pd.to_datetime(issued.sent_at,utc=True).eq(t0).all()
@@ -168,7 +172,8 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             else:
                 events=tables['events'];sessions=tables['sessions'];orders=tables['orders']
                 observed=set(events.loc[events.event_type.isin(['view','cart','remove_from_cart','purchase']),'session_id'])
-                retained=int((sessions.session_id.isin(observed)&sessions.started_at.ge(t0)&sessions.started_at.lt(follow)).any())
+                natural_sessions=return_sessions(tables)
+                retained=int((natural_sessions.session_id.isin(observed)&natural_sessions.started_at.ge(t0)&natural_sessions.started_at.lt(follow)).any())
                 purchases=events.loc[events.event_type.eq('purchase'),['event_id','event_at']]
                 paid=orders.merge(purchases,left_on='purchase_event_id',right_on='event_id',validate='one_to_one')
                 purchased=int(paid.event_at.ge(t0).where(paid.event_at.lt(follow),False).any())
@@ -215,6 +220,9 @@ def export_campaign(env,output,*,domain,customers=128,seed=20261127,coupon_assig
             definition_id='future_no_active_date_28d_active28d' if daily else 'future_no_session_28d_active28d',policy_id='randomized_once_t0',
             randomized_assignment=assignment_metadata['randomized'],assignment_design=assignment_metadata['design'],
             coupon_assignment=assignment_metadata,**weekly_metadata())
+        if not daily and receipt_session_ids(combined):
+            metadata['retention_session_scope']=RETENTION_SESSION_SCOPE
+            metadata['coupon_receipt_at']=dict(sorted(receipt_clocks.items()))
         if spec['mode']!='auto':metadata['dataset_id']+=f"-{spec['mode']}-{assignment_metadata['assignment_sha256'][:12]}"
         metadata['model_asset_sha256']=model_shas
         metadata['campaign_export_sha256']=file_sha(Path(__file__))

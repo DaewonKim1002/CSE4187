@@ -122,6 +122,8 @@ def train(prepared, source_model_path, population_config, output):
     block = source_model['latent_shopping']
     if any(block[key] != original['latent_shopping'][key] for key in ACTOR_FIELDS):
         raise ValueError('weekly refit cannot change the chosen shopping actor basis')
+    if block.get('cart_inventory_contract') != original['latent_shopping'].get('cart_inventory_contract'):
+        raise ValueError('weekly refit requires the same fitted cart inventory contract')
     frozen = {key: deepcopy(original['latent_shopping'][key]) for key in ACTOR_FIELDS}
     rows = pd.read_parquet(prepared)
     cutoff = pd.Timestamp(descriptor['outer_cutoff_at'])
@@ -140,7 +142,8 @@ def train(prepared, source_model_path, population_config, output):
     return_bytes = _json_bytes(population_return)
     (output/'population_return.json').write_bytes(return_bytes)
     activity, panel_audit = joint.build_activity_panel(rows, returning)
-    data = shopping.build_source(rows, source_model['observation_end'], int(source_model.get('seed', 42)))
+    expiry = shopping.validate_cart_inventory_contract(block['cart_inventory_contract']) if 'cart_inventory_contract' in block else None
+    data = shopping.build_source(rows, source_model['observation_end'], int(source_model.get('seed', 42)), cart_expiry_weeks=expiry)
     states, fallback = shopping.encode(block['encoder'], data['features'])
     records = data['records'].copy()
     records['state'] = states

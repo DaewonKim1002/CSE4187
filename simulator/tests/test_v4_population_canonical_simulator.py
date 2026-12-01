@@ -52,7 +52,8 @@ def test_initial_four_types_are_fixed_across_coupon_modes_and_private(monkeypatc
     for name in RAW_COLUMNS:
         assert not any(column.startswith("canonical_") or column == "response_type" for column in treated.tables[name])
     validate_raw_dataset({name: treated.tables[name] for name in RAW_COLUMNS}, treated.metadata)
-    assert treated.metadata["coupon_effect_calibration"]["aggregate_effects_recalibrated"] is False
+    # The installed asset carries calibrated persona strengths (paper section 3.4 protocol).
+    assert treated.metadata["coupon_effect_calibration"]["aggregate_effects_recalibrated"] is True
 
 
 def test_bundled_population_config_supports_online_coupons_and_rejects_full_gmm():
@@ -104,5 +105,5 @@ def test_checkout_fulfillment_rejects_a_different_cart_expiry():
     config['source_simulation']['cart_expiry_weeks'] = 8
     with pytest.raises(ValueError, match='fulfillment.*cart expiry'):
         MainCampaignEnv(config, warmup_days=28, min_history_days=0, horizon_days=7)
-    with pytest.raises(ValueError, match='fulfillment.*cart expiry'):
+    with pytest.raises(ValueError, match='(fulfillment|inventory contract).*cart expiry'):
         EcommerceSimulator(config).generate(n_customers=8, weeks=104)

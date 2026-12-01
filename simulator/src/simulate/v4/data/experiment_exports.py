@@ -13,6 +13,7 @@ import pandas as pd
 from simulate.v4.data.weekly import build_experiment_log, build_weekly_panel
 from simulate.v4.simulator.outcomes import experiment_window_days
 from simulate.v4.simulator.paired_evaluation import PAIRED_METHOD_VERSION, paired_retention_rollouts
+from simulate.v4.simulator.receipt_visits import RETENTION_SESSION_SCOPE, receipt_session_ids
 from simulate.v4.time_spec import is_weekly, weekly_metadata
 
 
@@ -71,7 +72,7 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
     """Write already-loaded facts and private pairs; never reload or regenerate raw data."""
     output, evaluation_output = Path(output), Path(evaluation_output)
     if "evaluation_only" not in evaluation_output.parts or output.resolve() == evaluation_output.resolve():
-        raise ValueError("paired evaluation must have a separate evaluation_only destination")
+        raise ValueError("paired evaluation must have a separate destination containing a directory named evaluation_only, e.g. artifacts/evaluation_only/run1")
     if isinstance(repetitions, bool) or not isinstance(repetitions, numbers.Integral) or repetitions < 1:
         raise ValueError("repetitions must be a positive integer")
     days, eligibility_days = _horizon(tables, metadata)
@@ -83,6 +84,11 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
         "dataset_id", "seed", "definition_id", "model_sha256", "return_model_sha256", "simulator_code_sha256",
         "raw_database_sha256", "source_raw_database_sha256", "simulator_version", "policy_id",
         "observation_start_at", "observation_end_at", "as_of_at", "currency", "amount_unit")}
+    if metadata.get("coupon_receipt_contract") == "session_v1":
+        fingerprint.update(coupon_receipt_contract="session_v1",
+            session_count_scope="natural and coupon receipt sessions; coupon sends create receipt visits")
+    if receipt_session_ids(tables):
+        fingerprint["retention_session_scope"] = RETENTION_SESSION_SCOPE
     if history_days:
         fingerprint["min_customer_history_days"] = int(history_days)
     fingerprint["sidecar_sha256"] = {
@@ -92,6 +98,8 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
                        paired_method_version=PAIRED_METHOD_VERSION, export_schema_version=2,
                        event_scope_version="shopping_coupon_review_v1")
     analysis_metadata = dict(metadata)
+    if receipt_session_ids(tables):
+        analysis_metadata["retention_session_scope"] = RETENTION_SESSION_SCOPE
     if is_weekly(metadata):
         # Rebuilding old raw facts produces the current public weekly schema.
         # Keep the source metadata untouched and distinguish old seconds caches.

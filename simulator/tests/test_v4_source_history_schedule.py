@@ -56,7 +56,7 @@ def test_schedule_translation_preserves_gaps_and_cannot_extend_observation(check
     with pytest.raises(ValueError,match='available past'):source_history.draw_history_schedule(bank,np.random.default_rng(1),t,earliest=t-pd.Timedelta(days=20))
 
 
-def test_engine_generates_past_actions_at_bound_starts_and_does_not_force_return(checkout_fixture,tmp_path,monkeypatch):
+def test_engine_generates_bound_past_actions_and_only_forces_coupon_receipt_visits(checkout_fixture,tmp_path,monkeypatch):
     from simulate.v4.irl import fit_latent_shopping as latent,fit_visit_timing as timing
     config,model=copy.deepcopy(checkout_fixture);path,bank=bank_fixture(tmp_path,model)
     model['latent_shopping']={'type':'fixture','mixture_weights':[1.], 'discount':.95,
@@ -77,9 +77,19 @@ def test_engine_generates_past_actions_at_bound_starts_and_does_not_force_return
     monkeypatch.setattr(timing,'first_session_share',lambda *args:1.)
     result=EcommerceSimulator(config).generate(n_customers=2,months=3,seed=17)
     t=pd.Timestamp(result.metadata['as_of_at'])
-    for _,sessions in result.tables['sessions'].groupby('customer_id'):
-        assert sessions.started_at.tolist()==[t-pd.Timedelta(days=25),t-pd.Timedelta(days=2)]
+    from simulate.v4.simulator.coupon_receipt import recorded_receipt_at
+    coupons={row['customer_id']:row for row in result.tables['coupons'].to_dict('records')}
+    for uid,sessions in result.tables['sessions'].groupby('customer_id'):
+        expected=[t-pd.Timedelta(days=25),t-pd.Timedelta(days=2)]
+        # The receipt visit starts at the recorded receipt clock within the first day after sending.
+        receipt=[recorded_receipt_at(coupons[uid],result.metadata)] if uid in coupons else []
+        assert all(t<=at<t+pd.Timedelta(days=1) for at in receipt)
+        assert sessions.started_at.tolist()==expected+receipt
     events=result.tables['events'];assert events.event_type.eq('view').all()
-    assert len(events)==4 and (events.event_at<t).all()
+    receipts={uid:recorded_receipt_at(row,result.metadata) for uid,row in coupons.items()}
+    assert len(events)==4+len(receipts)
+    future=events.loc[events.event_at.ge(t)]
+    assert future.apply(lambda row:row.event_at==receipts.get(row.customer_id),axis=1).all()
+    assert set(future.customer_id)==set(receipts)
     assert result.metadata['candidate_customers']==2
     assert result.metadata['source_history_conditioning']['donor_users']==1

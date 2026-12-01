@@ -18,9 +18,12 @@ from scipy.stats import ks_2samp, wasserstein_distance
 from simulate.v4.data.loader import check_generation_sidecars
 from simulate.v4.irl.fit_shopping import load_source, prepare_source
 from simulate.v4.simulator.coupon_response import sample_redemption_delay, scale_redemption_probability
+from simulate.v4.simulator.coupon_receipt import expected_coupon_orders, recorded_receipt_at
 from simulate.v4.simulator.outcomes import experiment_window_days, generation_window_days, outcome_contract
+from simulate.v4.simulator.receipt_visits import return_sessions
 from simulate.v4.simulator.raw_store import cart_at, load_raw_dataset
 from simulate.v4.simulator.coupon_assignment import validate_coupon_assignments
+from simulate.v4.simulator.customer_ids import internal_customer_id
 from simulate.v4.time_spec import is_weekly,WEEKLY_TIME_SPEC
 
 
@@ -99,7 +102,7 @@ def audit_coupon_usage(tables, metadata):
     """Independently pair raw3 usage records with one highest-priced purchased unit."""
     events, orders, items, coupons = (tables[name] for name in ("events", "orders", "order_items", "coupons"))
     version = metadata.get("raw_schema_version", 1)
-    if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version not in (1, 2, 3, 4, 5):
+    if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version not in (1, 2, 3, 4, 5, 6):
         raise ValueError("unsupported raw schema version for coupon usage audit")
     usage = events.loc[events.event_type.eq("coupon_usage")]
     mismatches = Counter()
@@ -130,7 +133,23 @@ def audit_coupon_usage(tables, metadata):
     parent_map = {row.event_id: row for row in events.loc[events.event_type.isin(["purchase", "coupon_usage"])].itertuples(index=False)}
     order_map = {row.purchase_event_id: row for row in orders.itertuples(index=False)}
     coupon_map = {row.coupon_id: row for row in coupons.itertuples(index=False)}
+    if metadata.get("coupon_redemption_policy") == "first_eligible_order_v1":
+        expected = expected_coupon_orders(coupons.to_dict("records"), purchase.to_dict("records"), metadata)
+        mismatches["automatic_first_eligible_order"] = sum(
+            (None if pd.isna(row.coupon_id) else row.coupon_id) != expected.get(row.purchase_event_id)
+            for row in orders.itertuples(index=False))
     session_map = {row.session_id: row for row in tables["sessions"].itertuples(index=False)}
+    if version >= 6:
+        if "received_session_id" not in coupons:
+            raise ValueError("raw6 coupon receipt audit requires received_session_id")
+        mismatches["coupon_receipt_contract"] = int(metadata.get("coupon_receipt_contract") != "session_v1")
+        for coupon in coupons.itertuples(index=False):
+            session = session_map.get(coupon.received_session_id)
+            mismatches["coupon_receipt_session_fk"] += session is None
+            if session is not None:
+                mismatches["coupon_receipt_customer"] += coupon.customer_id != session.customer_id
+                mismatches["coupon_receipt_clock"] += (pd.isna(session.ended_at) or
+                    not _time(session.started_at) <= recorded_receipt_at(coupon._asdict(), metadata) <= _time(session.ended_at))
     order_lines = {}
     for line in items.itertuples(index=False):
         order_lines.setdefault(line.order_id, []).append(line)
@@ -186,7 +205,7 @@ def audit_coupon_usage(tables, metadata):
             mismatches["usage_coupon_fk"] += 1
         else:
             mismatches["usage_coupon_customer"] += coupon.customer_id != row.customer_id
-            mismatches["usage_coupon_clock"] += not _time(coupon.sent_at) <= at < _time(coupon.expires_at)
+            mismatches["usage_coupon_clock"] += not recorded_receipt_at(coupon._asdict(), metadata) <= at < _time(coupon.expires_at)
         target = expected_discounts.get(parent.event_id)
         if target is not None:
             line, discount = target
@@ -207,7 +226,7 @@ def audit_auxiliary_events(tables, metadata):
     events = tables["events"]
     auxiliary = events.loc[events.event_type.isin(["search", "review", "cs_contact"])]
     version = metadata.get("raw_schema_version", 1)
-    if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version not in (1, 2, 3, 4, 5):
+    if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version not in (1, 2, 3, 4, 5, 6):
         raise ValueError("unsupported raw schema version for auxiliary event audit")
     allowed = {"view", "cart", "remove_from_cart", "purchase"}
     if version >= 3:
@@ -341,7 +360,8 @@ def audit_sidecars(tables, metadata, labels, treatments, lifecycle=None, diagnos
             mismatches["minimum_customer_history"] += int((~enough_history).sum())
             eligible &= enough_history
         mismatches["signup_at_or_after_snapshot"] += int(group.customer_id.map(signups).ge(t0).sum())
-        future = sessions.loc[sessions.started_at.ge(t0) & sessions.started_at.lt(until)]
+        natural_sessions = return_sessions(tables)
+        future = natural_sessions.loc[natural_sessions.started_at.ge(t0) & natural_sessions.started_at.lt(until)]
         retained = group.customer_id.isin(future.customer_id).astype(int)
         mismatches["churn_label"] += int(pd.to_numeric(group.churn, errors="coerce").ne(1 - retained).sum())
         for column in ("retained", "future_retained"):
@@ -541,34 +561,43 @@ def audit_coupon_responses(tables, metadata, coupon_response_diagnostics, treatm
         prior = orders.loc[orders.event_at.lt(t0)].groupby("customer_id").event_at.max()
         mismatches["snapshot_differs_from_metadata"] += int(t0 != _time(metadata["as_of_at"])) * len(group)
         for row in group.itertuples(index=False):
+            treated = row.treatment_assignment == 1
+            automatic = treated and metadata.get("coupon_redemption_policy") == "first_eligible_order_v1"
             last = prior.get(row.customer_id)
             cohort = ("no_observed_purchase" if last is None else "purchased_within_28d"
                       if t0 - last <= pd.Timedelta(days=28) else "lapsed_purchase")
             source_cohort = cohort if groups[cohort]["receipts"] else "pooled"
             source = groups[source_cohort]
-            probability = scale_redemption_probability(source["response_probability"], odds_multiplier)
-            key = json.dumps(["tianchi-coupon-response-v1", int(metadata["seed"]), row.customer_id, t0.isoformat()]).encode()
-            noise = np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
-            uniform = float(noise.random())
-            selected = uniform < probability
-            delay = sample_redemption_delay(source, noise) if selected else None
+            if automatic:
+                probability, uniform, selected, delay = 1., None, True, None
+                coupon = coupons.loc[row.coupon_id_assignment]
+                ready = recorded_receipt_at(coupon.to_dict(), metadata)
+            else:
+                probability = scale_redemption_probability(source["response_probability"], odds_multiplier)
+                uid = internal_customer_id(row.customer_id, metadata.get("customer_id_prefix"))
+                key = json.dumps(["tianchi-coupon-response-v1", int(metadata["seed"]), uid, t0.isoformat()]).encode()
+                noise = np.random.default_rng(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
+                uniform = float(noise.random())
+                selected = uniform < probability
+                delay = sample_redemption_delay(source, noise) if selected else None
+                ready = t0 + pd.Timedelta(days=delay) if selected else pd.NaT
             cohorts[cohort] += 1
             mismatches["history_cohort"] += row.history_cohort != cohort
             mismatches["source_cohort"] += row.source_cohort != source_cohort
             mismatches["response_probability"] += not np.isclose(row.response_probability, probability, rtol=0, atol=1e-12)
-            mismatches["response_uniform"] += not np.isclose(row.response_uniform, uniform, rtol=0, atol=1e-15)
+            mismatches["response_uniform"] += (pd.notna(row.response_uniform) if automatic else
+                not np.isclose(row.response_uniform, uniform, rtol=0, atol=1e-15))
             valid_flags = all(isinstance(value, (bool, np.bool_)) for value in
                               (row.response_selected, row.coupon_used, row.promoted_purchase))
             mismatches["boolean_flags"] += not valid_flags
             if not valid_flags:
                 continue
             mismatches["response_selected"] += row.response_selected != selected
-            mismatches["source_delay_days"] += (pd.isna(row.source_delay_days) if selected else pd.notna(row.source_delay_days)) or (selected and row.source_delay_days != delay)
-            ready = t0 + pd.Timedelta(days=delay) if selected else pd.NaT
+            mismatches["source_delay_days"] += (pd.notna(row.source_delay_days) if automatic else
+                (pd.isna(row.source_delay_days) if selected else pd.notna(row.source_delay_days)) or (selected and row.source_delay_days != delay))
             mismatches["source_clock"] += pd.isna(row.response_ready_at) if selected else pd.notna(row.response_ready_at)
             if selected and pd.notna(row.response_ready_at):
                 mismatches["source_clock"] += row.response_ready_at != ready
-            treated = row.treatment_assignment == 1
             mismatches["treatment"] += row.treatment != row.treatment_assignment
             same_coupon = ((pd.isna(row.coupon_id) and pd.isna(row.coupon_id_assignment)) or
                            (pd.notna(row.coupon_id) and pd.notna(row.coupon_id_assignment) and row.coupon_id == row.coupon_id_assignment))

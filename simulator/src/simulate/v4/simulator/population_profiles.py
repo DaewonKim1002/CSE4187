@@ -215,7 +215,7 @@ def prepare_population(population, products, rng, *, catalog_index=None):
     return groups, draw_profile
 
 
-def _select_cart_lines(basket, held, profile, products_by_id, budget):
+def _select_cart_lines(basket, held, profile, products_by_id, budget, rng, item_choice, item_exposures):
     """Match sampled lines by unit price; retain unfilled sampled units directly."""
     preference = profile.get("product_weights", {})
     result = Counter()
@@ -223,9 +223,15 @@ def _select_cart_lines(basket, held, profile, products_by_id, budget):
         candidates = [sku for sku in held if sku == target or sku not in basket] if budget else []
         take = 0
         if candidates:
-            sku = min(candidates, key=lambda pid: (
-                abs(products_by_id[pid]["unit_price_minor"] - products_by_id[target]["unit_price_minor"]),
-                -preference.get(pid, 0), pid != target, pid))
+            if item_choice is not None:
+                from .item_choice import population_purchase_item_weights
+                weights = population_purchase_item_weights(item_choice, candidates, held, item_exposures or {},
+                    products_by_id, products_by_id[target]["unit_price_minor"])
+                sku = candidates[int(rng.choice(len(candidates), p=weights))]
+            else:
+                sku = min(candidates, key=lambda pid: (
+                    abs(products_by_id[pid]["unit_price_minor"] - products_by_id[target]["unit_price_minor"]),
+                    -preference.get(pid, 0), pid != target, pid))
             take = min(held.pop(sku), quantity, budget)
             result[sku] += take
             budget -= take
@@ -251,7 +257,8 @@ def _cart_unit_budget(fulfillment, capacity, rng):
     return budget + int(bool(remainder) and rng.random() < remainder / denominator)
 
 
-def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, cart_fulfillment=None):
+def _align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, cart_fulfillment=None,
+                           item_choice=None, item_exposures=None):
     """Preserve sampled checkout size while selecting partial cart and direct units."""
     if not basket or any(not _positive_integer(quantity) for quantity in basket.values()):
         raise ValueError("checkout target quantities must be positive integers")
@@ -262,7 +269,7 @@ def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, ca
         capacity = min(sum(held.values()), sum(basket.values()))
         budget = _cart_unit_budget(cart_fulfillment, capacity, rng)
         # Source fractions guide allocation; a coincident direct SKU may consume held units too.
-        return _select_cart_lines(basket, held, profile, products_by_id, budget)
+        return _select_cart_lines(basket, held, profile, products_by_id, budget, rng, item_choice, item_exposures)
     share = profile.get("checkout_preference_share", 0)
     favorites_by_price = defaultdict(list)
     for sku in reversed(profile.get("product_weights", {})):
@@ -275,3 +282,12 @@ def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, ca
             sku = favorites.pop()
         result[sku] += quantity
     return dict(result)
+
+
+def align_checkout_basket(basket, profile, products_by_id, rng, *, cart=None, cart_fulfillment=None,
+                          item_choice=None, item_exposures=None, trace=None):
+    arguments = dict(cart=cart, cart_fulfillment=cart_fulfillment, item_choice=item_choice, item_exposures=item_exposures)
+    if trace is not None:
+        from .checkout_diagnostics import trace_alignment
+        return trace_alignment(trace, _align_checkout_basket, basket, profile, products_by_id, rng, **arguments)
+    return _align_checkout_basket(basket, profile, products_by_id, rng, **arguments)

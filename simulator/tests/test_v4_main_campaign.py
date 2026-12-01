@@ -55,7 +55,9 @@ def factory(tmp_path, monkeypatch):
         model_path=write('shopping.json',model)
         return_path=write('return.json',returns)
         settings={'model_path':model_path,'return_model_path':return_path,
-                  'visit_timing_model_path':write('timing.json',{'source_domain':model['source_contract']['domain']}),'max_events_per_session':8}
+                  'visit_timing_model_path':write('timing.json',{'source_domain':model['source_contract']['domain'],
+                      'regular_anchor_hour_utc':15, 'regular_pool':{'offsets_seconds':[[86400.]],'frequencies':[1]}}),
+                  'max_events_per_session':8}
         if eta is not None:settings['return_state_model_path']=write('eta.json',eta)
         if gmm is not None:
             artifact={'schema_version':1,'type':'source_persona_joint_reward_gmm','purpose':'synthesis_only',
@@ -333,6 +335,52 @@ def test_max_events_is_fatal_and_not_an_initial_candidate_retry(factory,monkeypa
     with pytest.raises(RuntimeError,match='session cap'):env.advance(0)
 
 
+
+def test_receipt_session_expired_remove_restarts_without_rewinding_private_state(factory, monkeypatch):
+    env = factory(horizon_days=60, eta=make_model(.7, .5),
+        response_sampler=lambda env, at: {'response_selected': False, 'response_ready_at': None})
+    env.reset(42)
+    def policy(model, context, component, probabilities=None):
+        action = ('cart', 'remove', 'end')[min(context['session_decision_count'], 2)]
+        return {key: float(key == action) for key in main.shopping.ACTIONS}
+    monkeypatch.setattr(main.shopping, 'policy', policy)
+    delay = pd.Timedelta(weeks=4, days=1)
+    env.profile['choice_gap_seconds'] = [delay.total_seconds()]
+    env.cart_expiry_period = pd.Timedelta(weeks=4)
+    at = env.now
+    env.advance(1, 7)
+    sid = env.records['coupons'][-1]['received_session_id']
+    received_at = env._receipts[-1]['received_at']
+    assert env._active['planned'][:2] == (received_at + delay, 'remove')
+    env.advance(0, 25)
+    diagnostic = next(row for row in env.records['session_diagnostics'] if row['session_id'] == sid)
+    assert diagnostic['termination_reason'] == 'cart_expired_before_remove'
+    assert env._window['lower'] == at + pd.Timedelta(days=env.activity_days)
+    assert all(row['started_at'] >= received_at + delay for row in env.records['sessions']
+        if row['started_at'] > at and row['session_id'] != sid)
+    assert env.state['return_state'].clock == env.now
+
+
+def test_large_finite_purchase_logit_shift_can_remove_practical_end_support(factory,monkeypatch):
+    def edit(model):
+        model['latent_shopping']['component_policies'] = [[[.2]*5]*2]*2
+        model['latent_shopping']['action_mask'] = [[True]*5]*2
+    template = factory(edit=edit, horizon_days=7)
+    config = copy.deepcopy(template.config)
+    config['source_simulation']['choice_model'] = 'fixed_irl_critic'
+    monkeypatch.setattr(main.shopping, 'policy', lambda model, context, component, probabilities=None:
+        dict(zip(main.shopping.ACTIONS, probabilities[0])))
+    env = main.MainCampaignEnv(config, warmup_days=30, min_history_days=0, horizon_days=7,
+        runtime_reward_offsets=lambda env, at: {'purchase_choice_logit_shift': 33.})
+    with pytest.raises(RuntimeError, match='session cap'):
+        env.reset(11)
+    shifted = env._shifted_policies[33.][0]
+    assert np.isfinite(shifted).all() and shifted.sum() == pytest.approx(1)
+    assert 0 < shifted[main.shopping.ACTIONS.index('end')] < 1e-12
+    assert shifted[main.shopping.ACTIONS.index('purchase')] > 1-1e-12
+    assert env.records['session_diagnostics'][-1]['termination_reason'] == 'max_events'
+
+
 def test_source_profile_gaussian_draw_persists_and_is_not_discrete_offset_double_counted(factory):
     env=factory(gmm={},horizon_days=35)
     env.reset(12)
@@ -508,15 +556,19 @@ def test_private_churning_exit_and_coupon_reentry_keep_same_history_and_theta(fa
     bank=env._window;draw=bank['draw'];potential=list(bank['potential'])
     assert env._lifecycle_phase=='EXIT'
     assert 'CHURNING' in [r['phase'] for r in env.records['runtime_lifecycle']]
+    receipt_at = env.now
     env.advance(1,7)
+    # Receipt restores the same activity grid and its strict-past gate draw.
     assert env._window is bank and bank['draw']==draw and bank['potential']==potential
-    assert env._lifecycle_phase=='NEW' and env.state['observed_session_number']==2
-    assert env.state['cart']['A']==initial_cart+1
+    assert env._window['lower'] == env.decision_start
+    assert receipt_at <= env.records['sessions'][1]['started_at'] < receipt_at + pd.Timedelta(days=1)
+    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==3
+    assert env.state['cart']['A']==initial_cart+2
     env.advance(0,30)
     assert env._lifecycle_phase=='EXIT'
     env.advance(1,28)
-    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==3
-    assert env.state['cart']['A']==initial_cart+2
+    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==5
+    assert env.state['cart']['A']==initial_cart+4
     np.testing.assert_array_equal(env.theta,theta)
     rows=env.records['runtime_lifecycle']
     assert any(r['reason']=='actual_START_return_after_EXIT' and r['phase']=='HOME' for r in rows)

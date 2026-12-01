@@ -114,6 +114,28 @@ def test_projected_training_records_match_full_validated_reader(simulator_releas
         np.testing.assert_array_equal(left, right)
 
 
+def test_training_verification_excludes_receipt_only_session(simulator_release, monkeypatch):
+    from retention import simulator_input as inputs
+    dataset, features = simulator_release
+    tables, metadata = inputs.read_raw(dataset)
+    load_features, *remaining = inputs.simulator_imports()
+    meta, matrix, labels = load_features(features)
+    point = inputs.aware_utc(metadata["as_of_at"])
+    user = tables["coupons"].customer_id.iloc[0]
+    receipt = tables["coupons"].set_index("customer_id").loc[user, "received_session_id"]
+    sessions = tables["sessions"]
+    # Keep all strict-past history and this customer's receipt visit, no natural return.
+    tables["sessions"] = sessions.loc[~sessions.customer_id.eq(user) | sessions.started_at.lt(point)
+                                      | sessions.session_id.eq(receipt)].copy()
+    labels = labels.copy()
+    labels.loc[meta.customer_id.eq(user)] = 1
+    monkeypatch.setattr(inputs, "simulator_imports", lambda: (
+        lambda _: (meta.copy(), matrix.copy(), labels.copy()), *remaining))
+    monkeypatch.setattr(inputs, "read_training_raw", lambda *_: (tables, metadata))
+    verified, _, _, _, _ = inputs.training_inputs({"input_dir": dataset, "feature_dir": features})
+    assert verified.set_index("customer_id").loc[user, "y"] == 1
+
+
 def test_projected_prediction_prefix_matches_full_validated_reader(simulator_release, monkeypatch):
     from retention import simulator_input
     dataset, _ = simulator_release

@@ -24,6 +24,10 @@ REPORT_PERCENTAGES = {
 TRANSPORT = Path(__file__).parents[1] / "config/population_persona_transport.json"
 P1_TARGET = TRANSPORT.with_name("population_p1_target.json")
 PAPER_SHA256 = "96410bbdf75ea0edc6f1e509f442675694c1d8398ee46522f1b75dcbeb6c4c6a"
+PERSONA_EFFECT_PROTOCOL_SHA256 = "abf01b71b1a11e7d1bfba63568cf052c9f3d757eabec2ec0fb0db24c849b03eb"
+COUPON_EFFECT_V4_PROTOCOL_SHA256 = "e3fc629c9917902ec659063343a997cd121dbf799a6eb97489919fb412f92c9a"
+COUPON_EFFECT_V5_PROTOCOL_SHA256 = "39b6e9bee6be3a63a1666f8306adfceecd2a73807fdc12948886dd0ba560c665"
+COUPON_EFFECT_V5_Q_PAYLOAD_SHA256 = "dda8e74679dc808e6cac084746222900290048d8dce14752602b2ede0c2c8923"
 REPORT_RETURN_RATES = {"P0": [.082, .189], "P2": [.183, .276], "P3": [.178, .317]}
 
 
@@ -149,7 +153,11 @@ def _paper_effects(transport, targets, evidence):
             "return_scope": "Original P0/P2/P3 seven-day return assumptions; P1 matched two-week activity proxy. Cross-horizon transport is a scenario."}
 
 
-def effect_response(model, kind, component):
+def effect_response(model, kind, component, *, effect_model=None, coefficients=None):
+    """Keep the birth type fixed; a separate learned head only sets its magnitude."""
+    if effect_model is not None:
+        from .population_effect import effect_offsets
+        return effect_offsets(effect_model, kind, coefficients)
     effects = model["coupon_effects"]
     offsets = effects["component_logit_offsets"][component]
     sign = effect_sign(kind)
@@ -227,7 +235,8 @@ def load_response(path, shopping_model, gmm_model):
             raise ValueError("canonical P1 target evidence changed")
         effects = model.get("coupon_effects")
         expected_effects = _paper_effects(transport, {name: spec["target_probabilities"] for name, spec in model["personas"].items()}, evidence)
-        if not _paper_effects_match(effects, expected_effects):
+        if not (_paper_effects_match(effects, expected_effects)
+                or _calibrated_paper_effects_match(effects, expected_effects, transport)):
             raise ValueError("canonical coupon offsets must retain the paper formula and bound persona magnitudes")
     for key, shape in (("weights", (5, 4)), ("intercept", (4,)), ("latent_mean", (5,)), ("latent_scale", (5,))):
         values = np.asarray(model.get(key), float)
@@ -241,7 +250,56 @@ def load_response(path, shopping_model, gmm_model):
             if (probability.shape != (4,) or not np.isfinite(probability).all() or (probability < 0).any()
                     or not np.isclose(probability.sum(), 1., rtol=0, atol=1e-10)):
                 raise ValueError(f"invalid canonical persona distribution: {persona}")
+    effects = model.get("coupon_effects")
+    if (isinstance(effects, dict)
+            and effects.get("calibration_protocol_sha256") == COUPON_EFFECT_V5_PROTOCOL_SHA256):
+        payload = json.dumps({key: value for key, value in model.items() if key != "coupon_effects"},
+                             separators=(",", ":"), allow_nan=False).encode()
+        if hashlib.sha256(payload).hexdigest() != COUPON_EFFECT_V5_Q_PAYLOAD_SHA256:
+            raise ValueError("coupon effect v5 requires unchanged frozen q payload bytes")
     return model
+
+
+def _calibrated_paper_effects_match(actual, expected, transport):
+    """Frozen strength candidates change magnitudes, never type or transport law."""
+    mutable = {"component_logit_offsets", "persona_logit_offsets", "default_strength", "strength_status"}
+    versions = {PERSONA_EFFECT_PROTOCOL_SHA256: "persona_v3_train_calibrated_candidate",
+                COUPON_EFFECT_V4_PROTOCOL_SHA256: "coupon_effect_v4_train_calibrated_candidate",
+                COUPON_EFFECT_V5_PROTOCOL_SHA256: "coupon_effect_v5_paper_calibrated_candidate"}
+    if (not isinstance(actual, dict) or actual.keys() != expected.keys() | {"calibration_protocol_sha256"}
+            or actual.get("calibration_protocol_sha256") not in versions
+            or type(actual.get("default_strength")) not in (int, float) or actual.get("default_strength") != 1.
+            or actual.get("strength_status") != versions[actual["calibration_protocol_sha256"]]
+            or any(actual[key] != expected[key] for key in expected.keys() - mutable)):
+        return False
+    roles = transport["cluster_personas"]
+    offsets = actual.get("persona_logit_offsets")
+    if not isinstance(offsets, dict) or offsets.keys() != set(roles):
+        return False
+    try:
+        strength = np.asarray([offsets[role] for role in roles])
+        component = np.asarray(actual.get("component_logit_offsets"))
+        counts = np.asarray(transport["soft_customer_counts"], float)
+        probabilities = counts / counts.sum(axis=1, keepdims=True)
+        if (actual["calibration_protocol_sha256"] == COUPON_EFFECT_V4_PROTOCOL_SHA256
+                and (strength.shape != (len(roles), 2) or not np.array_equal(strength, np.tile(strength[0], (len(roles), 1))))):
+            return False
+        if actual["calibration_protocol_sha256"] == COUPON_EFFECT_V5_PROTOCOL_SHA256:
+            if strength.dtype.kind not in "iuf" or strength.shape != (len(roles), 2):
+                return False
+            paper_rows = np.asarray([expected["persona_logit_offsets"][role] for role in roles], float)
+            multipliers = strength[:, 0] / paper_rows[:, 0]
+            if (not np.isfinite(multipliers).all() or (multipliers < 0).any() or (multipliers > 8 + 1e-12).any()
+                    or not np.allclose(strength, multipliers[:, None] * paper_rows, rtol=0, atol=1e-12)
+                    or not np.isclose(multipliers[roles.index("P0")], multipliers[roles.index("P2")], rtol=0, atol=1e-12)):
+                return False
+        return (strength.dtype.kind in "iuf" and strength.shape == (len(roles), 2)
+                and np.isfinite(strength).all() and (strength >= 0).all()
+                and component.dtype.kind in "iuf" and component.shape == (len(counts), 2)
+                and np.isfinite(component).all()
+                and np.allclose(component, probabilities @ strength, rtol=0, atol=1e-12))
+    except (TypeError, ValueError):
+        return False
 
 
 def _paper_effects_match(actual, expected):

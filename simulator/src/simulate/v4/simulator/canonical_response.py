@@ -73,6 +73,25 @@ def response_offsets(response, receipt_ages_days, strength=1.):
             "return": exposure * response["return_offset"]}
 
 
+def shift_purchase_probabilities(probabilities, shift, *, purchase_index=3):
+    """Apply the canonical utility in log space, preserving zero effect/support."""
+    values = np.asarray(probabilities, dtype=float)
+    if (values.ndim not in (1, 2) or not np.isfinite(values).all() or (values < 0).any()
+            or not np.isfinite(values.sum(axis=-1)).all() or (values.sum(axis=-1) <= 0).any()
+            or type(purchase_index) is not int or not 0 <= purchase_index < values.shape[-1]
+            or isinstance(shift, (bool, np.bool_)) or not isinstance(shift, (int, float, np.number))
+            or not math.isfinite(float(shift))):
+        raise ValueError("canonical purchase tilt requires finite supported probabilities and a finite logit shift")
+    if shift == 0:
+        return values.copy()
+    logits = np.full(values.shape, -np.inf)
+    np.log(values, out=logits, where=values > 0)
+    logits[..., purchase_index] += float(shift)
+    logits -= logits.max(axis=-1, keepdims=True)
+    weights = np.exp(logits)
+    return weights / weights.sum(axis=-1, keepdims=True)
+
+
 def _matrix_literal(content):
     marker=content.index(b'"canonical_assignment"')
     start=content.index(b'[',content.index(b'"matrix"',marker))

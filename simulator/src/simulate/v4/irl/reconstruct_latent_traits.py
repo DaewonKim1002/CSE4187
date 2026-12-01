@@ -26,7 +26,8 @@ def digest(path):
 def source_trait_posteriors(rows, model, return_model):
     """Use all supported complete source sessions and matured activity windows."""
     block = model['latent_shopping']
-    data = shopping.build_source(rows, model['observation_end'], int(model.get('seed', 42)))
+    expiry = shopping.validate_cart_inventory_contract(block['cart_inventory_contract']) if 'cart_inventory_contract' in block else None
+    data = shopping.build_source(rows, model['observation_end'], int(model.get('seed', 42)), cart_expiry_weeks=expiry)
     sessions = data['sessions']
     valid = ~sessions.invalid_total_cart & ~sessions.ambiguous_clock_sessions & ~sessions.is_censored
     valid &= sessions.terminal_known_at.le(pd.Timestamp(model['observation_end']))
@@ -60,7 +61,7 @@ def source_trait_posteriors(rows, model, return_model):
         'posterior_entropy_mean': float(-(posterior * np.log(np.maximum(posterior, 1e-300))).sum(axis=1).mean()),
         'posterior_max_probability_mean': float(posterior.max(axis=1).mean()),
         'source_audit': data['audit'],
-        'likelihood_rule': 'sum of supported source action/END log policies plus fully observed non-entry 30d activity log probabilities; one source user per prior draw',
+        'likelihood_rule': f"sum of supported source action/END log policies plus fully observed non-entry {block['return_activity']['horizon_days']}-day activity log probabilities; one source user per prior draw",
         'support_rule': 'known-total valid, unambiguous, fully observed whole sessions; no unsupported source row stitching; original known-SKU ledger unchanged',
         'availability_rule': 'END target last_action+30m <= source observation_end; activity window_end <= source observation_end; synthesis after the source observation period only',
     }
