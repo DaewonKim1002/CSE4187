@@ -3,8 +3,8 @@
 쿠폰 미발송 시뮬레이터 데이터로 최종 학습한 번들이다(clv 0.4.0, 번들 형식 3, 학습 코드 커밋 `be97680`).
 52주 모델 4종과 4주 조건부 총구매액 후보 4종이 모두 들어 있다.
 
-**상태: 후보.** 전달 번들(`clv.api.HANDOFF_BUNDLE` = `artifacts/population-24m-n20000-seed42`)은 바꾸지 않았다.
-지금 쓰려면 `model_dir`로 이 디렉터리를 직접 넘긴다.
+**상태: 이전 후보 번들.** 시뮬레이터 `d1992c4` 데이터로 학습했고 전달 번들로 쓰인 적은 없다. 지금 전달 번들은
+`artifacts/population-104w-n20000-seed42-none-5bbc3f3`(`clv.api.HANDOFF_BUNDLE`)이다. 쓰려면 `model_dir`로 이 디렉터리를 직접 넘긴다.
 
 ```python
 from clv.api import predict_for_strategy

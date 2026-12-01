@@ -203,7 +203,7 @@ def test_handoff_bundle_serves_strategy_batches_on_simulator_outputs(simulated):
 
     dataset, features = simulated
     model = load_model(HANDOFF_BUNDLE)
-    assert model.name == "xgboost" and model.policy_condition == "control_no_coupon"
+    assert model.name == "xgboost_two_part" and model.policy_condition == "control_no_coupon"
     assert model.registry["predictors"] == list(EXTENDED_FEATURES) and model.gross_4w_status == "trained"
     result = predict_for_strategy(features, ledger=dataset, model_dir=HANDOFF_BUNDLE, require_gross_4w=True,
                                   require_control_only=True)

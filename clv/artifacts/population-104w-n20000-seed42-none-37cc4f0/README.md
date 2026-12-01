@@ -1,8 +1,8 @@
-# 전달 번들 `population-104w-n20000-seed42-none-37cc4f0`
+# 이전 전달 번들 `population-104w-n20000-seed42-none-37cc4f0`
 
 `clv/scripts/package_bundle.py`가 만든 문서다. 수치는 `model_card.json`, `registry.json`, `reports/verification/`에서 그대로 옮겼다. 해석과 전달 여부는 사람이 판단해 덧붙인다.
 
-**상태: 전달 번들.** `clv.api.HANDOFF_BUNDLE`이 이 디렉터리다.
+**상태: 이전 전달 번들.** 시뮬레이터 37cc4f0 데이터로 학습했다. 지금 전달 번들은 최종 시뮬레이터로 학습한 `artifacts/population-104w-n20000-seed42-none-5bbc3f3`이다. 이 번들은 호환 확인용으로 남겨 둔다.
 
 ```python
 from clv.api import predict_for_strategy

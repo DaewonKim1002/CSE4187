@@ -293,7 +293,7 @@ def test_candidate_no_coupon_bundle_gives_both_horizons(outputs):
     """쿠폰 미발송 데이터(시뮬레이터 d1992c4)로 학습한 첫 후보 번들(기본 17개): 체크섬 대조 후 52주와 4주 batch를 함께 낸다."""
     pytest.importorskip("xgboost")
     weekly, _, _ = outputs
-    assert HANDOFF_BUNDLE.name == "population-104w-n20000-seed42-none-37cc4f0" and LEGACY_BUNDLE.is_dir()
+    assert HANDOFF_BUNDLE.name == "population-104w-n20000-seed42-none-5bbc3f3" and LEGACY_BUNDLE.is_dir()
     model = load_model(CANDIDATE_BUNDLE)
     assert model.name == "xgboost_two_part" and model.policy_condition == "control_no_coupon"
     assert model.has_gross_4w and model.gross_4w_status == "trained"
