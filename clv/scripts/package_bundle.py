@@ -96,11 +96,13 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
                   f"고객 {holdout['customers']:,}명, 정답 평균 {_number(holdout['actual_distribution']['mean'])}, "
                   f"정답 0원 비율 {holdout['actual_distribution']['share_zero']:.1%}.", ""]
         reports = {"이 번들": holdout, **({"기본 피처 번들": base} if base else {})}
-        lines += ["| 번들 | 모델 | RMSE | MAE | Spearman |", "|---|---|---|---|---|"]
+        lines += ["| 번들 | 모델 | RMSE | MAE | Spearman | 예측 평균 / 실제 평균 |", "|---|---|---|---|---|---|"]
         for label, report in reports.items():
             for model, metrics in report["models"].items():
+                ratio = (metrics["mean_predicted"] / metrics["mean_actual"]
+                         if metrics.get("mean_actual") and metrics.get("mean_predicted") is not None else None)
                 lines.append(f"| {label} | `{model}` | {_number(metrics['rmse'])} | {_number(metrics['mae'])} | "
-                             f"{_number(metrics.get('spearman'), 3)} |")
+                             f"{_number(metrics.get('spearman'), 3)} | {_number(ratio, 2)} |")
     if compare:
         pairs = {key: value for key, value in compare["clv_52w"].items() if " - " in key}
         lines += ["", "## 기본 피처 번들과 비교(같은 고객, 고객 단위 bootstrap 95% 구간)", "",
@@ -110,6 +112,20 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
                   f"{_number(value['mae_diff_ci95'][1])}] | {_number(value['rmse_diff'])} | "
                   f"[{_number(value['rmse_diff_ci95'][0])}, {_number(value['rmse_diff_ci95'][1])}] |"
                   for key, value in pairs.items()]
+    final = registry.get("final_selection") or {}
+    if final.get("draws") and final.get("table"):
+        metric, column = final["metric"].upper(), f"validation_{final['metric']}"
+        lines += ["", "## 52주 최종 모델 선택(Validation 고객)", "",
+                  f"Validation {final['customers']:,}명. {metric}가 가장 낮은 `{final['best']}`와의 차이를 고객 단위 bootstrap "
+                  f"{final['draws']:,}회로 계산해 95% 구간에 0이 들어가면 같은 수준으로 보고, 그중 Spearman이 가장 높은 "
+                  f"`{final['chosen']}`를 골랐다(`registry.json`의 `final_selection`).", "",
+                  f"| 모델 | Validation {metric} | 차이 | 95% 구간 | 같은 수준 | Spearman | 예측 평균 / 실제 평균 | 선택 |",
+                  "|---|---|---|---|---|---|---|---|"]
+        lines += [f"| `{row['model']}` | {_number(row[column])} | {_number(row['minus_best'])} | "
+                  f"[{_number(row['difference_ci95'][0])}, {_number(row['difference_ci95'][1])}] | "
+                  f"{'예' if row['tied_with_best'] else '아니오'} | {_number(row.get('spearman'), 3)} | "
+                  f"{_number(row.get('mean_predicted_over_actual'), 2)} | {'기본' if row['selected'] else ''} |"
+                  for row in final["table"]]
     selection = gross.get("selection") or {}
     if selection.get("table"):
         lines += ["", "## 4주 조건부 총구매액 기본 모델", "",
