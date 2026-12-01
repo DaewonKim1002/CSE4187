@@ -68,47 +68,6 @@ def test_candidate_changes_only_offsets_and_keeps_frozen_q(cli, world, tmp_path)
             cli.candidate_asset(canonical, strengths, world["shopping"], world["gmm"])
 
 
-def test_visit_cache_and_st_lc_shortcut_equal_real_brute_force(cli, world):
-    entries = deepcopy(world["bank"])
-    for entry, kind in zip(entries, ("P", "SD", "ST", "LC")):
-        entry["state"]["canonical_type_response"]["canonical_type"] = kind
-    calls = []
-
-    def continuation(entry, parameters, arm, days):
-        calls.append((entry["customer_id"], arm, days))
-        return world["continuation"](entry, parameters, arm, days)
-
-    evaluator = cli.PairedEvaluator(world["context"]["canonical_model"], entries, continuation,
-                                    world["shopping"], world["gmm"])
-    for strengths in ([0., 0.], [.6, .7]):
-        result = evaluator.evaluate(strengths)
-        differences, caps = [], Counter()
-        for entry in entries:
-            visit = world["continuation"](entry, None, "visit_only", days=29)
-            receipt = world["continuation"](entry, None, "receipt", days=29)
-            differences.append(evaluator._outcomes(receipt) - evaluator._outcomes(visit))
-            for arm, value in (("visit_only", visit), ("receipt", receipt)):
-                caps[arm] += sum(row["termination_reason"] == "max_events"
-                                 for row in value["session_diagnostics"])
-        differences = np.asarray(differences)
-        np.testing.assert_array_equal(result["delta"], differences.mean(axis=0))
-        np.testing.assert_allclose([result["persona_delta"][role] for role in evaluator.roles],
-                                   evaluator.weights.T @ differences / evaluator.mass[:, None],
-                                   atol=1e-15, rtol=0)
-        for index, kind in enumerate(("P", "SD", "ST", "LC")):
-            row = result["canonical_type_delta"][kind]
-            values = row["delta"] if isinstance(row, dict) else row
-            np.testing.assert_array_equal(values, differences[index])
-        assert not differences[2:].any()
-        assert result["session_caps"] == dict(caps)
-    counts = Counter((uid, arm) for uid, arm, days in calls)
-    assert all(days == 29 for uid, arm, days in calls)
-    for entry in entries:
-        assert counts[(entry["customer_id"], "visit_only")] == 1
-        if entry["state"]["canonical_type_response"]["canonical_type"] in ("ST", "LC"):
-            assert counts[(entry["customer_id"], "receipt")] == 1
-
-
 @pytest.mark.parametrize("offset,expected", [
     (pd.Timedelta(0), 0), (pd.Timedelta(hours=23, minutes=59), 0),
     (pd.Timedelta(days=1), 1), (pd.Timedelta(days=28, hours=23, minutes=59), 1),

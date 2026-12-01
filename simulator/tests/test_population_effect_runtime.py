@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from analysis.uplift.type_effect import dose
-from simulate.v4.simulator.coupon_receipt import receipt_at, receipt_hour_probabilities
+from simulate.v4.simulator.coupon_receipt import MUST_VISIT_TYPES, receipt_at, receipt_hour_probabilities
 from simulate.v4.configuration import POPULATION_CONFIG, load_config
 from simulate.v4.simulator import canonical_response, engine, main_campaign, population_effect, population_response
 from simulate.v4.simulator.engine import EcommerceSimulator
@@ -327,9 +327,13 @@ def test_zero_effect_receipts_equal_visit_only_offline_gross_path_and_rng(bank, 
     monkeypatch.setattr(population_effect, 'effect_offsets', lambda *args:
         {'purchase_offset': 0., 'return_offset': 0., 'strength': 1.})
     for entry in bank['entries']:
-        control = bank['continuation'](entry, None, 'visit_only', 28)
+        control = bank['continuation'](entry, None, 'control', 28)
         receipt = bank['continuation'](entry, None, 'zero_effect_receipt', 28)
         assert receipt['state']['coupon_sent_at'] == entry['as_of_at']
+        if entry['state']['canonical_type_response']['canonical_type'] in MUST_VISIT_TYPES:
+            # ST/P make the day-0 coupon visit and claim the coupon there.
+            assert receipt['received_session_id'] is not None
+            continue
         assert pairs._sha(pairs._gross_path(control['local'])) == pairs._sha(pairs._gross_path(receipt['local']))
         for name in ('source_rng_state', 'review_rng_state'):
             assert control[name] == receipt[name]
@@ -343,8 +347,10 @@ def test_zero_effect_receipts_equal_visit_only_online_gross_path_and_rng(world, 
     _schedule_start(control)
     before = len(control.records['events'])
     receipt = deepcopy(control)
-    control._force_visit(receipt_at(control.seed, control.uid, control.now,
-        receipt_hour_probabilities(control.timing_model, control.model)), origin='visit_only')
+    # Without a coupon, only ST/P would have made the day-0 coupon visit.
+    if (control.state.get('canonical_type_response') or {}).get('canonical_type') in MUST_VISIT_TYPES:
+        control._force_visit(receipt_at(control.seed, control.uid, control.now,
+            receipt_hour_probabilities(control.timing_model, control.model)))
     control.advance(0, 28)
     receipt.advance(1, 28)
     assert len(receipt.records['coupons']) == 1

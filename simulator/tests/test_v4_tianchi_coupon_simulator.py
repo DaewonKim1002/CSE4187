@@ -86,62 +86,6 @@ def test_calibrated_redemption_cannot_create_a_purchase(checkout_fixture, tmp_pa
     assert not diagnostics.coupon_used.any()
 
 
-@pytest.mark.parametrize("gap, purchases_expected", [(.5, True), (1., False), (2., False)])
-@pytest.mark.parametrize("receipt_purchase", [True, False])
-def test_price_odds_use_purchase_event_timestamp(
-        checkout_fixture, tmp_path, monkeypatch, gap, purchases_expected, receipt_purchase):
-    from simulate.v4.irl import fit_shopping, fit_visit_timing as timing
-    from simulate.v4.simulator import coupon_receipt, engine
-
-    at_send = lambda seed, uid, sent, hours: pd.Timestamp(sent)
-    monkeypatch.setattr(engine, "receipt_at", at_send)
-    monkeypatch.setattr(coupon_receipt, "receipt_at", at_send)
-
-    config = _config(checkout_fixture, tmp_path, decisions=2)
-    settings = config["source_simulation"]
-    model_path = Path(settings["model_path"])
-    model = json.loads(model_path.read_text())
-    for profile in model["profiles"]:
-        profile["choice_gap_seconds"] = [gap]
-    model_path.write_text(json.dumps(model))
-    clock_path = tmp_path / "timing.json"
-    clock_path.write_text(json.dumps({"source": model["source"], "type": "fixture", "horizon_days": 30}))
-    settings.update(visit_timing_model_path=str(clock_path), coupon_effect_calibration={
-        "contact_days": 14, "contact_visit_lift": 0., "induced_purchase_log_odds": 0.,
-        "price_days": 1, "price_purchase_log_odds": 40., "redemption_odds_multiplier": 0.,
-    })
-    monkeypatch.setattr(timing, "validate_model", lambda model: None)
-    # Price support uses the event clock; the activity grid stays anchored at sending.
-    monkeypatch.setattr(timing, "sample_session_offsets", lambda *args: ([86399.], "fixture"))
-    monkeypatch.setattr(timing, "first_session_share", lambda *args: 1.)
-    def probabilities(model, context):
-        # This fixture has one history session; optionally leave receipt S2 without a purchase.
-        purchase = .000001 if receipt_purchase or context["observed_session_number"] != 2 else 0.
-        return {"view": 1. - purchase, "cart": 0., "remove": 0., "purchase": purchase, "end": 0.}
-    monkeypatch.setattr(fit_shopping, "choice_probabilities", probabilities)
-    result = _run(config)
-    t0 = pd.Timestamp(result.metadata["as_of_at"])
-    cutoff = t0 + pd.Timedelta(days=1)
-    sessions = result.tables["sessions"]
-    assert sessions.loc[sessions.started_at.lt(t0)].groupby("customer_id").size().eq(1).all()
-    receipt_ids = set(result.tables["coupons"].received_session_id)
-    purchases = result.tables["events"].query("event_type == 'purchase'")
-    receipt = purchases.loc[purchases.session_id.isin(receipt_ids)]
-    natural = purchases.loc[~purchases.session_id.isin(receipt_ids)]
-    if receipt_purchase:
-        assert set(receipt.session_id) == receipt_ids
-        assert receipt.event_at.eq(t0 + pd.Timedelta(seconds=gap)).all()
-        assert natural.empty  # Existing legacy price effect stops after the first purchase.
-    else:
-        assert receipt.empty
-        assert (not natural.empty) == purchases_expected
-        assert natural.event_at.eq(cutoff + pd.Timedelta(seconds=gap - 1.)).all()
-        treated = set(result.tables["coupons"].customer_id)
-        starts = sessions.loc[sessions.customer_id.isin(treated) & sessions.started_at.gt(t0), "started_at"]
-        assert starts.eq(cutoff - pd.Timedelta(seconds=1.)).any()
-    assert purchases.event_at.lt(cutoff).all()
-
-
 def test_coupon_day_histogram_replays_ordered_delays(checkout_fixture, tmp_path):
     from simulate.v4.simulator.coupon_response import sample_coupon_response, validate_response_model
 
@@ -276,7 +220,8 @@ def test_source_day29_delay_does_not_postpone_auto_application(checkout_fixture,
     bought=bought.loc[bought.coupon_id.notna()]
     assert not bought.empty
     assert bought.event_at.ge(t0).all()
-    assert bought.event_at.lt(t0+pd.Timedelta(days=1)).all()
+    # Claimed on the next visit after sending; used on the first order within validity.
+    assert bought.event_at.lt(t0+pd.Timedelta(days=28)).all()
     visits=tables["sessions"].set_index("session_id")
     assert bought.event_at.eq(bought.session_id.map(visits.started_at)).all()
     for name in RAW_COLUMNS:
@@ -302,14 +247,15 @@ def test_auto_coupon_is_single_use_and_later_expired_orders_pay_full_price(check
     orders = result.tables["orders"].merge(result.tables["events"][["event_id", "event_at"]],
         left_on="purchase_event_id", right_on="event_id", validate="one_to_one")
     used = orders.loc[orders.coupon_id.notna()]
-    assert len(used) == len(result.tables["coupons"]) and used.coupon_id.is_unique
+    claimed = result.tables["coupons"].loc[lambda frame: frame.received_session_id.notna()]
+    assert len(used) == len(claimed) and set(used.coupon_id) == set(claimed.coupon_id) and used.coupon_id.is_unique
     assert used.event_at.lt(expiry).all()
     assert orders.loc[orders.event_at.ge(expiry), "coupon_id"].isna().all()
     assert orders.loc[orders.event_at.ge(expiry), "discount_minor"].eq(0).all()
     treated = result.tables["coupon_response_diagnostics"].query("treatment == 1")
     assert treated.response_selected.all()
     assert treated.response_ready_at.lt(t0 + pd.Timedelta(days=1)).all()
-    assert treated.response_status.eq("redeemed").all()
+    assert treated.loc[treated.customer_id.isin(set(claimed.customer_id)), "response_status"].eq("redeemed").all()
 
 
 def test_selected_response_without_opportunity_before_expiry_creates_no_order(checkout_fixture,tmp_path):

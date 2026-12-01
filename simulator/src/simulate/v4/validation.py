@@ -18,7 +18,7 @@ from scipy.stats import ks_2samp, wasserstein_distance
 from simulate.v4.data.loader import check_generation_sidecars
 from simulate.v4.irl.fit_shopping import load_source, prepare_source
 from simulate.v4.simulator.coupon_response import sample_redemption_delay, scale_redemption_probability
-from simulate.v4.simulator.coupon_receipt import expected_coupon_orders, recorded_receipt_at
+from simulate.v4.simulator.coupon_receipt import RECEIPT_CONTRACT, expected_coupon_orders, recorded_receipt_at
 from simulate.v4.simulator.outcomes import experiment_window_days, generation_window_days, outcome_contract
 from simulate.v4.simulator.receipt_visits import return_sessions
 from simulate.v4.simulator.raw_store import cart_at, load_raw_dataset
@@ -105,6 +105,7 @@ def audit_coupon_usage(tables, metadata):
     if isinstance(version, bool) or not isinstance(version, (int, np.integer)) or version not in (1, 2, 3, 4, 5, 6):
         raise ValueError("unsupported raw schema version for coupon usage audit")
     usage = events.loc[events.event_type.eq("coupon_usage")]
+    session_starts = {row.session_id: _time(row.started_at) for row in tables["sessions"].itertuples(index=False)}
     mismatches = Counter()
     summary = {"raw_schema_version": version, "coupon_usage_events": len(usage),
                "purchase_events": int(events.event_type.eq("purchase").sum()),
@@ -134,7 +135,7 @@ def audit_coupon_usage(tables, metadata):
     order_map = {row.purchase_event_id: row for row in orders.itertuples(index=False)}
     coupon_map = {row.coupon_id: row for row in coupons.itertuples(index=False)}
     if metadata.get("coupon_redemption_policy") == "first_eligible_order_v1":
-        expected = expected_coupon_orders(coupons.to_dict("records"), purchase.to_dict("records"), metadata)
+        expected = expected_coupon_orders(coupons.to_dict("records"), purchase.to_dict("records"), metadata, session_starts)
         mismatches["automatic_first_eligible_order"] = sum(
             (None if pd.isna(row.coupon_id) else row.coupon_id) != expected.get(row.purchase_event_id)
             for row in orders.itertuples(index=False))
@@ -142,14 +143,22 @@ def audit_coupon_usage(tables, metadata):
     if version >= 6:
         if "received_session_id" not in coupons:
             raise ValueError("raw6 coupon receipt audit requires received_session_id")
-        mismatches["coupon_receipt_contract"] = int(metadata.get("coupon_receipt_contract") != "session_v1")
+        mismatches["coupon_receipt_contract"] = int(metadata.get("coupon_receipt_contract") != RECEIPT_CONTRACT)
+        starts_by_customer = {}
+        for row in tables["sessions"].itertuples(index=False):
+            starts_by_customer.setdefault(row.customer_id, []).append(_time(row.started_at))
         for coupon in coupons.itertuples(index=False):
-            session = session_map.get(coupon.received_session_id)
-            mismatches["coupon_receipt_session_fk"] += session is None
-            if session is not None:
-                mismatches["coupon_receipt_customer"] += coupon.customer_id != session.customer_id
-                mismatches["coupon_receipt_clock"] += (pd.isna(session.ended_at) or
-                    not _time(session.started_at) <= recorded_receipt_at(coupon._asdict(), metadata) <= _time(session.ended_at))
+            claimed = isinstance(coupon.received_session_id, str)
+            sent, expires = _time(coupon.sent_at), _time(coupon.expires_at)
+            # The coupon is claimed on the first visit started in [sent, expires), if any.
+            first = min((at for at in starts_by_customer.get(coupon.customer_id, []) if sent <= at < expires), default=None)
+            mismatches["coupon_receipt_first_visit"] += claimed != (first is not None)
+            if claimed:
+                session = session_map.get(coupon.received_session_id)
+                mismatches["coupon_receipt_session_fk"] += session is None
+                if session is not None:
+                    mismatches["coupon_receipt_customer"] += coupon.customer_id != session.customer_id
+                    mismatches["coupon_receipt_clock"] += _time(session.started_at) != first
     order_lines = {}
     for line in items.itertuples(index=False):
         order_lines.setdefault(line.order_id, []).append(line)
@@ -205,7 +214,7 @@ def audit_coupon_usage(tables, metadata):
             mismatches["usage_coupon_fk"] += 1
         else:
             mismatches["usage_coupon_customer"] += coupon.customer_id != row.customer_id
-            mismatches["usage_coupon_clock"] += not recorded_receipt_at(coupon._asdict(), metadata) <= at < _time(coupon.expires_at)
+            mismatches["usage_coupon_clock"] += not recorded_receipt_at(coupon._asdict(), metadata, session_starts) <= at < _time(coupon.expires_at)
         target = expected_discounts.get(parent.event_id)
         if target is not None:
             line, discount = target
@@ -518,6 +527,7 @@ def audit_coupon_responses(tables, metadata, coupon_response_diagnostics, treatm
         if metadata.get("coupon_purchase_response") is not None:
             raise ValueError("coupon response diagnostics are required when a response model is declared")
         return {"passed": True, "status": "not_present", "customers": 0, "mismatch_counts": {}}
+    session_starts = {row.session_id: _time(row.started_at) for row in tables["sessions"].itertuples(index=False)}
     required = {"customer_id", "as_of_at", "treatment", "coupon_id", "history_cohort", "source_cohort",
                 "response_probability", "response_uniform", "response_selected", "source_delay_days",
                 "response_ready_at", "opportunity_at", "baseline_action", "purchase_event_id",
@@ -571,7 +581,7 @@ def audit_coupon_responses(tables, metadata, coupon_response_diagnostics, treatm
             if automatic:
                 probability, uniform, selected, delay = 1., None, True, None
                 coupon = coupons.loc[row.coupon_id_assignment]
-                ready = recorded_receipt_at(coupon.to_dict(), metadata)
+                ready = recorded_receipt_at(coupon.to_dict(), metadata, session_starts)
             else:
                 probability = scale_redemption_probability(source["response_probability"], odds_multiplier)
                 uid = internal_customer_id(row.customer_id, metadata.get("customer_id_prefix"))

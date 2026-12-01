@@ -213,7 +213,8 @@ def test_future_labels_are_recomputed_from_observed_sessions_and_paid_orders(gen
     assert tables["coupons"].expires_at.eq(t0 + pd.Timedelta(days=28)).all()
     assert tables["coupons"].policy_id.eq("one_coupon_10pct_highest_unit_28d").all()
     assert tables["treatments"].experiment_id.eq("coupon_once_highest_unit_28d").all()
-    sessions = tables["sessions"].loc[~tables["sessions"].session_id.isin(tables["coupons"].received_session_id)]
+    # Every visit counts, including the one that claims a coupon (receipt = visit).
+    sessions = tables["sessions"]
     future = sessions.loc[sessions.started_at.ge(t0) & sessions.started_at.lt(upper)]
     active = set(future.customer_id)
     assert labels.set_index("customer_id").churn.to_dict() == {

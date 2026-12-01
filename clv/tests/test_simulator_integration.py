@@ -111,9 +111,9 @@ def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_pa
     for name in ("weekly_panel.parquet", "manifest.json"):
         shutil.copy(features / name, bare / name)
     with pytest.raises(ValueError, match="cart_qty_current"):
-        predict(bare, dataset, tmp_path / "clv")
+        predict(bare, dataset, tmp_path / "clv", model="xgboost")
     with pytest.raises(ValueError, match="need the order ledger"):
-        predict(features, None, tmp_path / "clv")
+        predict(features, None, tmp_path / "clv", model="xgboost")
     # Feature Store에 없는 고객은 장바구니 상태가 결측이다. 학습에 없던 값이라 그 고객을 예측하지 않는다.
     partial = tmp_path / "features-partial-store"
     partial.mkdir()
@@ -121,7 +121,7 @@ def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_pa
         shutil.copy(features / name, partial / name)
     pd.read_parquet(features / "feature_store.parquet").iloc[1:].to_parquet(partial / "feature_store.parquet")
     with pytest.raises(ValueError, match="1 customers have no cart snapshot"):
-        predict(partial, dataset, tmp_path / "clv", verify_checksum=False)
+        predict(partial, dataset, tmp_path / "clv", model="xgboost", verify_checksum=False)
     base = train(features, dataset, tmp_path / "clv-base", CLVConfig.from_dict({**FAST, "feature_set": "base"}))
     assert base["predictors"] == list(PREDICTOR_FEATURES) and base["skipped_feature_groups"] == []
     assert len(predict(bare, dataset, tmp_path / "clv-base")) > 0

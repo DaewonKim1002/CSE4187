@@ -23,6 +23,8 @@ from simulate.v4.simulator.initial_bank import file_sha as sha
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'artifacts/coupon_effect_v5_paper_20261201'
 POSTFIX_OUTPUT = ROOT / 'artifacts/coupon_effect_v5_paper_postfix_20261201'
+# Rerun after the next-visit receipt rule (ST/P visit to use the coupon; others claim on their next visit).
+NEXT_VISIT_OUTPUT = ROOT / 'artifacts/coupon_effect_v5_paper_nextvisit_20261201'
 PROTOCOL_SHA256 = '39b6e9bee6be3a63a1666f8306adfceecd2a73807fdc12948886dd0ba560c665'
 LIVE_ASSET = ROOT / 'src/simulate/v4/config/population_canonical.json'
 # After the user-approved installation the live asset holds the adopted v5 rows;
@@ -501,7 +503,7 @@ def run(stage, output):
     output = Path(output).resolve()
     protocol = load_protocol(output)
     # Same frozen protocol rerun after the receipt-window/receipt-clock fixes (2026-12-01 review).
-    if output not in (OUTPUT, POSTFIX_OUTPUT) or stage != 'calibrate':
+    if output not in (OUTPUT, POSTFIX_OUTPUT, NEXT_VISIT_OUTPUT) or stage != 'calibrate':
         raise ValueError('v5 requires calibrate in artifacts/coupon_effect_v5_paper_20261201 or its postfix rerun')
     return run_calibrate(output, protocol)
 

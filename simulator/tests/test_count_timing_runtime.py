@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from simulate.v4.simulator.coupon_receipt import receipt_at, receipt_hour_probabilities
+from simulate.v4.simulator.coupon_receipt import MUST_VISIT_TYPES, receipt_at, receipt_hour_probabilities
 from simulate.v4.configuration import POPULATION_CONFIG, load_config
 from simulate.v4.irl.fit_return import WEEKLY_FEATURE_NAMES
 from simulate.v4.irl.fit_visit_timing import _count_conditioning, _pack, first_session_share, validate_model
@@ -122,8 +122,10 @@ def test_online_zero_effect_coupon_preserves_count_conditioned_shopping(count_ti
     initial.state['canonical_type_response'].update(return_offset=0., purchase_offset=0.)
     control, treated = deepcopy(initial), deepcopy(initial)
     # R7 compares with the same R1 receipt visit, without a coupon.
-    control._force_visit(receipt_at(control.seed, control.uid, control.now,
-        receipt_hour_probabilities(control.timing_model, control.model)), origin="visit_only")
+    # Without a coupon, only ST/P would have made the day-0 coupon visit.
+    if (control.state.get('canonical_type_response') or {}).get('canonical_type') in MUST_VISIT_TYPES:
+        control._force_visit(receipt_at(control.seed, control.uid, control.now,
+            receipt_hour_probabilities(control.timing_model, control.model)))
     control.advance(0, 28)
     treated.advance(1, 28)
     assert len(treated.records['coupons']) == 1 and not control.records['coupons']

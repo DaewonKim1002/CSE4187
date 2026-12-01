@@ -215,7 +215,7 @@ def test_empty_relations_can_roundtrip(dataset, tmp_path):
 @pytest.fixture
 def receipt_dataset(dataset):
     tables, metadata = dataset
-    metadata.update(raw_schema_version=6, coupon_receipt_contract="session_v1")
+    metadata.update(raw_schema_version=6, coupon_receipt_contract="next_visit_v1")
     tables["coupons"]["received_session_id"] = "s1"
     tables["coupons"]["sent_at"] = tables["sessions"].iloc[0].started_at
     tables["orders"].loc[1, ["discount_minor", "paid_minor"]] = [10, 141]
@@ -234,19 +234,20 @@ def test_receipt_schema_roundtrip_reconciles_money_and_has_required_session_fk(r
     path = tmp_path / "receipt.sqlite"
     save_raw_dataset(path, tables, metadata)
     loaded, saved = load_raw_dataset(path)
-    assert saved["coupon_receipt_contract"] == "session_v1"
+    assert saved["coupon_receipt_contract"] == "next_visit_v1"
     assert loaded["coupons"].received_session_id.tolist() == ["s1"]
     assert loaded["orders"].gross_minor.sum() == loaded["orders"].paid_minor.sum() + loaded["orders"].discount_minor.sum()
     with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         columns = {row[1]: row for row in connection.execute("PRAGMA table_info(coupons)")}
-        assert columns["received_session_id"][2:4] == ("TEXT", 1)
+        # Nullable: a sent coupon is unclaimed when the customer never visits before expiry.
+        assert columns["received_session_id"][2:4] == ("TEXT", 0)
         assert any(row[2:5] == ("sessions", "received_session_id", "session_id")
                    for row in connection.execute("PRAGMA foreign_key_list(coupons)"))
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("case", ["missing_column", "null", "unknown", "owner", "before", "after", "open", "contract"])
+@pytest.mark.parametrize("case", ["missing_column", "unknown", "owner", "after", "contract"])
 def test_receipt_schema_rejects_missing_foreign_customer_and_outside_session(receipt_dataset, case):
     tables, metadata = receipt_dataset
     if case == "missing_column":
@@ -265,5 +266,5 @@ def test_receipt_schema_rejects_missing_foreign_customer_and_outside_session(rec
         tables["sessions"].loc[0, "ended_at"] = pd.NaT
     else:
         metadata.pop("coupon_receipt_contract")
-    with pytest.raises(ValueError, match="received_session_id|coupon receipt|coupon_receipt_contract"):
+    with pytest.raises(ValueError, match="received_session_id|coupon receipt|coupon_receipt_contract|coupon must be"):
         validate_raw_dataset(tables, metadata)

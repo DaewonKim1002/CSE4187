@@ -316,10 +316,10 @@ def test_pending_choice_cannot_be_changed_by_future_coupon_and_copy_isolated(fac
     assert len(decisions)==chosen  # not emitted yet; no retroactive resampling
     assert not env._receipts and not env.records['coupons']
     state,reward,done,info=clone.advance(1,7)
-    assert done and reward==900 and info['orders']==info['converted_sessions']==info['redemptions']==1
-    assert info['discount_minor']==100 and info['paid_minor']==900
-    assert clone.records['orders'][0]['coupon_id']==f'{clone.uid}:C1'
-    assert clone._receipts[0]['used'] and not clone._receipts[1]['used']
+    # Coupons are claimed on the next visit after sending; the visit already in progress cannot use them.
+    assert done and info['orders']==info['converted_sessions']==1 and info['redemptions']==0
+    assert info['discount_minor']==0 and clone.records['orders'][0]['coupon_id'] is None
+    assert not clone._receipts[0]['used'] and not clone._receipts[1]['used']
     assert env._active['row']['ended_at'] is None
     oracle(clone)
     validate_raw_dataset({k:v for k,v in clone.tables.items() if k in RAW_COLUMNS},clone.records['_metadata'])
@@ -334,31 +334,6 @@ def test_max_events_is_fatal_and_not_an_initial_candidate_retry(factory,monkeypa
     assert len(env.records['sessions'])==1
     with pytest.raises(RuntimeError,match='session cap'):env.advance(0)
 
-
-
-def test_receipt_session_expired_remove_restarts_without_rewinding_private_state(factory, monkeypatch):
-    env = factory(horizon_days=60, eta=make_model(.7, .5),
-        response_sampler=lambda env, at: {'response_selected': False, 'response_ready_at': None})
-    env.reset(42)
-    def policy(model, context, component, probabilities=None):
-        action = ('cart', 'remove', 'end')[min(context['session_decision_count'], 2)]
-        return {key: float(key == action) for key in main.shopping.ACTIONS}
-    monkeypatch.setattr(main.shopping, 'policy', policy)
-    delay = pd.Timedelta(weeks=4, days=1)
-    env.profile['choice_gap_seconds'] = [delay.total_seconds()]
-    env.cart_expiry_period = pd.Timedelta(weeks=4)
-    at = env.now
-    env.advance(1, 7)
-    sid = env.records['coupons'][-1]['received_session_id']
-    received_at = env._receipts[-1]['received_at']
-    assert env._active['planned'][:2] == (received_at + delay, 'remove')
-    env.advance(0, 25)
-    diagnostic = next(row for row in env.records['session_diagnostics'] if row['session_id'] == sid)
-    assert diagnostic['termination_reason'] == 'cart_expired_before_remove'
-    assert env._window['lower'] == at + pd.Timedelta(days=env.activity_days)
-    assert all(row['started_at'] >= received_at + delay for row in env.records['sessions']
-        if row['started_at'] > at and row['session_id'] != sid)
-    assert env.state['return_state'].clock == env.now
 
 
 def test_large_finite_purchase_logit_shift_can_remove_practical_end_support(factory,monkeypatch):
@@ -556,19 +531,17 @@ def test_private_churning_exit_and_coupon_reentry_keep_same_history_and_theta(fa
     bank=env._window;draw=bank['draw'];potential=list(bank['potential'])
     assert env._lifecycle_phase=='EXIT'
     assert 'CHURNING' in [r['phase'] for r in env.records['runtime_lifecycle']]
-    receipt_at = env.now
     env.advance(1,7)
-    # Receipt restores the same activity grid and its strict-past gate draw.
     assert env._window is bank and bank['draw']==draw and bank['potential']==potential
-    assert env._window['lower'] == env.decision_start
-    assert receipt_at <= env.records['sessions'][1]['started_at'] < receipt_at + pd.Timedelta(days=1)
-    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==3
-    assert env.state['cart']['A']==initial_cart+2
+    assert env._lifecycle_phase=='NEW' and env.state['observed_session_number']==2
+    # The coupon-raised return visit claims the coupon (receipt = visit).
+    assert env.records['coupons'][0]['received_session_id'] == env.records['sessions'][-1]['session_id']
+    assert env.state['cart']['A']==initial_cart+1
     env.advance(0,30)
     assert env._lifecycle_phase=='EXIT'
     env.advance(1,28)
-    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==5
-    assert env.state['cart']['A']==initial_cart+4
+    assert env._lifecycle_phase=='HOME' and env.state['observed_session_number']==3
+    assert env.state['cart']['A']==initial_cart+2
     np.testing.assert_array_equal(env.theta,theta)
     rows=env.records['runtime_lifecycle']
     assert any(r['reason']=='actual_START_return_after_EXIT' and r['phase']=='HOME' for r in rows)

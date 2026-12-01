@@ -84,9 +84,9 @@ def export_tables(tables, metadata, output, evaluation_output, repetitions=32):
         "dataset_id", "seed", "definition_id", "model_sha256", "return_model_sha256", "simulator_code_sha256",
         "raw_database_sha256", "source_raw_database_sha256", "simulator_version", "policy_id",
         "observation_start_at", "observation_end_at", "as_of_at", "currency", "amount_unit")}
-    if metadata.get("coupon_receipt_contract") == "session_v1":
-        fingerprint.update(coupon_receipt_contract="session_v1",
-            session_count_scope="natural and coupon receipt sessions; coupon sends create receipt visits")
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        fingerprint.update(coupon_receipt_contract="next_visit_v1",
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     if receipt_session_ids(tables):
         fingerprint["retention_session_scope"] = RETENTION_SESSION_SCOPE
     if history_days:

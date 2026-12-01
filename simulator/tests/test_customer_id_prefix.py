@@ -169,13 +169,13 @@ def test_prefixed_directory_weekly_experiment_features_and_money(prefix_runs, pr
         public.tables["orders"].gross_minor - public.tables["orders"].discount_minor).all()
     features = tmp_path / "features"
     feature_manifest = materialize_features(output, features)
-    assert feature_manifest["coupon_receipt_contract"] == "session_v1"
-    assert "coupon sends create receipt visits" in feature_manifest["session_count_scope"]
+    assert feature_manifest["coupon_receipt_contract"] == "next_visit_v1"
+    assert "ST/P visit on day 0 to use a sent coupon" in feature_manifest["session_count_scope"]
     panel = build_weekly_panel(public.tables, public.metadata)
-    assert panel.attrs["coupon_receipt_contract"] == "session_v1"
+    assert panel.attrs["coupon_receipt_contract"] == "next_visit_v1"
     assert panel.sessions.sum() == len(public.tables["sessions"])
     experiment = build_experiment_log(public.tables, public.metadata)
-    assert experiment.attrs["coupon_receipt_contract"] == "session_v1"
+    assert experiment.attrs["coupon_receipt_contract"] == "next_visit_v1"
     assert experiment.factual_no_session.astype(int).tolist() == experiment.factual_churn_label.tolist()
     for path in features.glob("*.parquet"):
         _assert_public(pd.read_parquet(path))

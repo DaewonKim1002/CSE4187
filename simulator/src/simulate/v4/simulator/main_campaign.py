@@ -32,9 +32,9 @@ from . import review_events
 from .item_choice import item_probabilities
 from .decision_trace import record_first_planned_action
 from .outcomes import shift_return_probability
-from .coupon_receipt import receipt_at, receipt_hour_probabilities
 from .raw_store import RAW_COLUMNS, discount_minor
 from .private_return import PrivateReturnState
+from .coupon_receipt import MUST_VISIT_TYPES, receipt_at, receipt_hour_probabilities
 from .cart_expiry import cart_expiry_period, expire_cart
 from .population_profiles import CHECKOUT_QUANTITY_POLICY, CHECKOUT_SELECTION_POLICY
 from . import population_response
@@ -390,9 +390,6 @@ class MainCampaignEnv:
             for column in ("signed_up_at", "started_at", "ended_at", "event_at", "sent_at", "expires_at", "as_of_at", "session_started_at"):
                 if column in frame:
                     frame[column] = pd.to_datetime(frame[column], utc=True)
-        if self._active is not None and any(
-                row["received_session_id"] == self._active["id"] for row in self.records["coupons"]):
-            result["sessions"].loc[result["sessions"].session_id.eq(self._active["id"]), "ended_at"] = self.now
         result["_metadata"] = copy.deepcopy(self.records["_metadata"])
         if self.now > self.origin:
             from .lifecycle import build_observed_lifecycle
@@ -491,7 +488,7 @@ class MainCampaignEnv:
         self.records["session_diagnostics"] = []
         self.records["runtime_lifecycle"] = []
         self.records["_metadata"] = {"raw_schema_version": 6,
-            "coupon_receipt_contract": "session_v1",
+            "coupon_receipt_contract": "next_visit_v1",
             "dataset_id": f"main-weekly-{self.domain}-{seed}", "seed": seed,
             "currency": self.model["currency"], "amount_unit": self.model["minor_unit"],
             "observation_start_at": self.origin.isoformat(), "observation_end_at": self.episode_end.isoformat(),
@@ -735,7 +732,8 @@ class MainCampaignEnv:
         if completed and session["converted"]:
             self._set_runtime_phase("PURCHASE_EXIT", session["last_at"], "natural_END_of_purchase_session")
         self._active = None
-        if session.get("session_origin") in {"coupon_receipt", "visit_only"}:
+        if session.get("session_origin") == "coupon_visit":
+            # Resume the natural activity window after the coupon visit.
             self._window = self._receipt_activity_window
             earliest = max(session["last_at"], self.now) + pd.Timedelta(seconds=1)
             self._window["potential"] = [max(at, earliest) for at in self._window["potential"][self._window["index"]:]
@@ -860,7 +858,7 @@ class MainCampaignEnv:
         order_id=f"{self.uid}:O{len(self.records['orders'])+1}"
         gross=sum(self.product_prices[pid]*qty for pid,qty in basket.items())
         eligible=[r for r in self._receipts if not r["used"]
-                  and r.get("received_at", r["sent_at"])<=at<r["expires_at"]]
+                  and r.get("received_at") is not None and r["received_at"]<=at<r["expires_at"]]
         receipt=eligible[0] if eligible else None
         line,target=max(enumerate(basket,1),key=lambda pair:(self.product_prices[pair[1]],-pair[0]))
         reduction=discount_minor(self.product_prices[target],.1) if receipt else 0
@@ -945,6 +943,12 @@ class MainCampaignEnv:
     def _start_session(self, at, next_start, session_origin=None):
         expire_cart(self.state["cart"], self.state["cart_last_added"], at, self.cart_expiry_period)
         sid = f"{self.uid}:S{len(self.records['sessions'])+1}"
+        for receipt in self._receipts:
+            if receipt["received_at"] is None and receipt["sent_at"] <= at < receipt["expires_at"]:
+                # Receipt = visit: a pending coupon is claimed on this visit.
+                receipt["received_at"], receipt["received_session_id"] = at, sid
+                next(row for row in self.records["coupons"]
+                     if row["coupon_id"] == receipt["coupon_id"])["received_session_id"] = sid
         row = {"session_id": sid, "customer_id": self.uid, "started_at": at, "ended_at": None}
         diagnostic = {"customer_id": self.uid, "session_id": sid, "as_of_at": at, "session_started_at": at,
                       "cart_quantity_after": None, "truncated_session": True, "termination_reason": "ongoing"}
@@ -972,7 +976,7 @@ class MainCampaignEnv:
             self._active["session_origin"] = session_origin
         self._plan()
 
-    def _force_visit(self, at, origin="coupon_receipt"):
+    def _force_visit(self, at, origin="coupon_visit"):
         if self._active is not None:
             # Receipt itself is an act inside the still-open session.
             self._active["receipt_at"] = max(self._active.get("receipt_at", at), at)
@@ -1048,22 +1052,7 @@ class MainCampaignEnv:
             raise ValueError("episode finished; reset before advancing")
         before, lower = self._totals.copy(), self.now
         if action:
-            receipt_hours = receipt_hour_probabilities(self.timing_model, self.model)
-            received_at = receipt_at(self.seed, self.uid, lower, receipt_hours)
-            self.records["_metadata"]["coupon_receipt_timing"] = {
-                "policy": "fitted_start_hour_within_first_day_v1",
-                "hour_probabilities_utc": receipt_hours.tolist(),
-                "source": "session-weighted START hours from fitted regular timing pool; legacy shopping START hours fallback",
-                "rng_key": "seed, internal customer id, coupon_receipt_time"}
             self.records["_metadata"]["coupon_redemption_policy"] = "first_eligible_order_v1"
-            if self._active is None and (self._window is None or self._window["lower"] < self.decision_start):
-                self._next_window = lower
-                self._new_window()
-            if self._active is not None:
-                # Finish pending actions, but hold new visits until receipt.
-                self._window["potential"] = [max(at, received_at) for at in self._window["potential"]
-                    if max(at, received_at) < self._window["upper"]]
-                self._run_until(received_at)
             if self.response_sampler is None:
                 raise ValueError("coupon sending requires an explicit response_sampler scenario")
             response = copy.deepcopy(self.response_sampler(self, lower))
@@ -1077,16 +1066,28 @@ class MainCampaignEnv:
             else:
                 response["response_ready_at"] = None
             coupon_id = f"{self.uid}:C{len(self.records['coupons'])+1}"
-            sid = self._active["id"] if self._active is not None else f"{self.uid}:S{len(self.records['sessions'])+1}"
+            # Claimed on the next visit started before expiry (see _start_session); NULL otherwise.
             row = {"coupon_id": coupon_id, "customer_id": self.uid, "sent_at": lower,
-                "received_session_id": sid,
+                "received_session_id": None,
                 "expires_at": lower + pd.Timedelta(days=self.coupon_valid_days), "discount_rate": .1,
                 "policy_id": "main_weekly_fifo_10pct_28d", "send_cost_minor": self.send_cost}
             self.records["coupons"].append(row)
             self._receipts.append({**row, "used": False, "response": response})
             self._totals.update(sends=1, send_cost_minor=self.send_cost)
-            self._receipts[-1]["received_at"] = received_at
-            self._force_visit(received_at)
+            self._receipts[-1]["received_at"] = None
+            kind = (self.state.get("canonical_type_response") or {}).get("canonical_type")
+            if kind in MUST_VISIT_TYPES:
+                # ST/P always visit on day 0 to use the coupon (user assumption).
+                visit_at = receipt_at(self.seed, self.uid, lower, receipt_hour_probabilities(self.timing_model, self.model))
+                self._run_until(visit_at)
+                receipt = self._receipts[-1]
+                if receipt["received_at"] is None:
+                    if self._active is not None:
+                        receipt["received_at"], receipt["received_session_id"] = visit_at, self._active["id"]
+                        row["received_session_id"] = self._active["id"]
+                        self._active["receipt_at"] = max(self._active.get("receipt_at", visit_at), visit_at)
+                    else:
+                        self._force_visit(visit_at)
         self._run_until(min(lower + pd.Timedelta(days=days), self.episode_end))
         fields = ("converted_sessions", "orders", "sends", "redemptions", "paid_minor", "discount_minor", "send_cost_minor")
         info = {field: int(self._totals[field] - before[field]) for field in fields}

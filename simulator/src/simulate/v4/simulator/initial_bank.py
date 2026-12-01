@@ -45,6 +45,7 @@ RECEIPT_SESSION_PAST_COMPATIBILITY = (
 REVIEWED_CURRENT_PAST_KERNELS = frozenset({
     RECEIPT_SESSION_PAST_COMPATIBILITY[3],
     '64f969d27889fc82e3a3825f29c236e4078607c36aac40fbcb8ca006d8007bd7',
+    '86d3ca75184c42491311f038036833f95edc955ff1b99d0fab6f0a5f0f61aad4',
 })
 def file_sha(path):
     digest=hashlib.sha256()
@@ -69,7 +70,8 @@ class _PastOnly(ast.NodeTransformer):
             return []
         # Receipt-session bounds exist only after a coupon receipt at/after t0;
         # the no-coupon past never sets them.
-        if test=="state.get('receipt_session_end') is not None":
+        if test in ("state.get('receipt_session_end') is not None",
+                    "state.get('coupon_pending') and treatment and (t0 <= when < coupon_expires_at)"):
             return []
         if test=='legacy_effect':
             return [self.visit(value) for value in node.orelse]

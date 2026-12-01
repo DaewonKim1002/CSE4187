@@ -25,7 +25,7 @@ from ..configuration import DEFAULT_CONFIG, load_config
 from .raw_store import RAW_COLUMNS, discount_minor, save_raw_dataset
 from .outcomes import experiment_window_days, redefine_outcomes, shift_return_probability
 from .receipt_visits import return_sessions
-from .coupon_receipt import receipt_at, receipt_hour_probabilities
+from .coupon_receipt import MUST_VISIT_TYPES, receipt_at, receipt_hour_probabilities
 from .lifecycle import build_observed_lifecycle
 from .item_choice import item_probabilities
 from .decision_trace import record_first_planned_action
@@ -833,6 +833,9 @@ class EcommerceSimulator:
             expire_cart(state["cart"], state["cart_last_added"], when, self.cart_expiry_period)
             cart_quantity_after = sum(state["cart"].values())
             state["sessions"] += 1
+            if state.get("coupon_pending") and treatment and t0 <= when < coupon_expires_at:
+                # Receipt = visit: the sent coupon is claimed on the first visit after sending.
+                state.update(coupon_pending=False, coupon_received_at=when, received_session_id=sid)
             if return_state_model is not None:
                 return_eta_at_start = state["return_dynamics"].begin_session(when)
                 return_eta_updates_at_start = state["return_dynamics"].updates
@@ -1027,6 +1030,7 @@ class EcommerceSimulator:
                     gross = sum(quantity * products_by_id[pid]["unit_price_minor"] for pid, quantity in basket.items())
                     response_record = state.get("coupon_response")
                     use_coupon = (treatment and not state["coupon_used"]
+                                  and state["coupon_received_at"] is not None
                                   and state["coupon_received_at"] <= when < coupon_expires_at)
                     target_line, target_product = max(enumerate(basket, 1),
                         key=lambda item: (products_by_id[item[1]]["unit_price_minor"], -item[0]))
@@ -1101,22 +1105,21 @@ class EcommerceSimulator:
             state["last_end"] = max(when, processed_at)
             return sid
 
-        def receive_session(uid, profile, state, local, at, upper, treatment, origin):
-            for row in reversed(local["sessions"]):
-                if (row["customer_id"] == uid and row["started_at"] <= at
-                        and (pd.isna(row["ended_at"]) or at <= row["ended_at"])):
-                    if pd.notna(row["ended_at"]):
-                        state["last_end"] = max(state["last_end"] or at, row["ended_at"])
-                    return row["session_id"]
-            flush_reviews(uid, state, local, at)
-            return run_session(uid, profile, state, local, at, upper, treatment, session_origin=origin)
-
         receipt_hours = None
-        def receipt_clock(uid):
+        def coupon_visit(uid, profile, state, local, upper):
+            """ST/P always visit to use a sent coupon; the visit claims it (receipt = visit)."""
             nonlocal receipt_hours
+            response = state.get("canonical_type_response") or {}
+            if response.get("canonical_type") not in MUST_VISIT_TYPES:
+                return
             if receipt_hours is None:
                 receipt_hours = receipt_hour_probabilities(visit_timing_model, model)
-            return receipt_at(seed, uid, t0, receipt_hours)
+            at = receipt_at(seed, uid, t0, receipt_hours)
+            if state["last_end"] is not None:
+                at = max(at, state["last_end"] + pd.Timedelta(seconds=1))
+            flush_reviews(uid, state, local, at)
+            run_session(uid, profile, state, local, at, upper, True, session_origin="coupon_visit")
+            state["receipt_session_end"] = state["last_end"]
 
         def user_segment(uid, profile, signed, lower, upper, probability, state, local, treatment=False,
                          baseline_probability=None, history_starts=None):
@@ -1179,7 +1182,7 @@ class EcommerceSimulator:
                 first_gap = float(sample(profile, "idle_gap_seconds", [1.0], positive=True))
                 when = max(lower, signed) + pd.Timedelta(seconds=min(first_gap, available * rng.random()))
                 if state.get("receipt_session_end") is not None:
-                    # Same draw, shifted to start after the receipt visit.
+                    # Same draw, shifted to start after the coupon visit.
                     when += max(lower, signed, state["receipt_session_end"] + pd.Timedelta(seconds=1)) - max(lower, signed)
                 if state["last_end"] is not None:
                     when = max(when, state["last_end"] + pd.Timedelta(seconds=1))
@@ -1404,9 +1407,9 @@ class EcommerceSimulator:
                 if arm == "zero_effect_receipt":
                     private["purchase_offset"] = private["return_offset"] = 0.
                 if treatment:
-                    state["coupon_received_at"] = receipt_clock(uid)
+                    state.update(coupon_pending=True, coupon_received_at=None, received_session_id=None)
                     state["coupon_response"] = automatic_coupon_response(purchase_response, uid, t0,
-                        state["last_purchase"], state["coupon_received_at"])
+                        state["last_purchase"], t0)
                 else:
                     state["coupon_response"] = sample_coupon_response(purchase_response, seed, uid, t0, state["last_purchase"],
                         odds_multiplier=(coupon_effects["redemption_odds_multiplier"] if parameters is None
@@ -1419,20 +1422,13 @@ class EcommerceSimulator:
                 rng = auxiliary_rng(uid, "coupon-calibrated-outcome")
                 try:
                     window, stop = t0, t0 + pd.Timedelta(days=days)
-                    received_session_id = forced_rng = forced_review_rng = None
+                    forced_rng = forced_review_rng = None
                     coupons = []
-                    if arm != "control":
-                        state["coupon_received_at"] = receipt_clock(uid)
-                        received_session_id = receive_session(uid, profile, state, local, state["coupon_received_at"],
-                            min(t0 + activity_window, stop), treatment,
-                            "coupon_receipt" if treatment else "visit_only")
-                        forced_rng = deepcopy(rng.bit_generator.state)
-                        forced_review_rng = deepcopy(state["review_rng"].bit_generator.state)
-                        state["receipt_session_end"] = state["last_end"]
-                        if treatment:
-                            coupons.append({"coupon_id": f"{uid}:C1", "customer_id": uid, "sent_at": t0,
-                                "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
-                                "send_cost_minor": send_cost, "received_session_id": received_session_id})
+                    if treatment:
+                        coupon_visit(uid, profile, state, local, min(t0 + activity_window, stop))
+                        if state.get("receipt_session_end") is not None:
+                            forced_rng = deepcopy(rng.bit_generator.state)
+                            forced_review_rng = deepcopy(state["review_rng"].bit_generator.state)
                     while window < stop:
                         upper = min(window + activity_window, stop)
                         baseline_logit = (entry["baseline_return_logit"] if window == t0 else
@@ -1444,6 +1440,11 @@ class EcommerceSimulator:
                             baseline_probability=baseline if treatment else None)
                         window = upper
                     flush_reviews(uid, state, local, stop)
+                    received_session_id = state.get("received_session_id") if treatment else None
+                    if treatment:
+                        coupons.append({"coupon_id": f"{uid}:C1", "customer_id": uid, "sent_at": t0,
+                            "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
+                            "send_cost_minor": send_cost, "received_session_id": received_session_id})
                     return {"local": local, "state": state, "as_of_at": t0, "outcome_end_at": stop,
                         "session_diagnostics": deepcopy(session_diagnostic_rows[diagnostic_length:]),
                         "first_window": entry["first_window"], "source_rng_state": deepcopy(rng.bit_generator.state),
@@ -1478,9 +1479,7 @@ class EcommerceSimulator:
                 rng = auxiliary_rng(uid, "coupon-calibrated-outcome")
             if purchase_response is not None:
                 if treatment:
-                    state["coupon_received_at"] = receipt_clock(uid)
-                    record = automatic_coupon_response(purchase_response, uid, t0, state["last_purchase"],
-                        state["coupon_received_at"])
+                    record = automatic_coupon_response(purchase_response, uid, t0, state["last_purchase"], t0)
                 elif coupon_effects is None:
                     record = sample_coupon_response(purchase_response, seed, uid, t0, state["last_purchase"])
                 else:
@@ -1499,13 +1498,8 @@ class EcommerceSimulator:
             window = t0
             if treatment:
                 state["coupon_sent_at"] = t0
-                state["coupon_received_at"] = receipt_clock(uid)
-                received_session_id = receive_session(uid, profile, state, local, state["coupon_received_at"],
-                    min(t0 + activity_window, end), True, "coupon_receipt")
-                state["receipt_session_end"] = state["last_end"]
-                frames["coupons"].append({"coupon_id": coupon_id, "customer_id": uid, "sent_at": t0,
-                    "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
-                    "send_cost_minor": send_cost, "received_session_id": received_session_id})
+                state.update(coupon_pending=True, coupon_received_at=None, received_session_id=None)
+                coupon_visit(uid, profile, state, local, min(t0 + activity_window, end))
             treatment_rows.append({"customer_id": uid, "as_of_at": t0, "assigned_at": t0,
                 "treatment": int(treatment), "assignment_probability": float(propensity), "experiment_id": experiment_policy,
                 "coupon_id": coupon_id, "actual_sent": bool(treatment), "sent": bool(treatment),
@@ -1526,6 +1520,11 @@ class EcommerceSimulator:
                 window = upper
                 first_outcome_window = False
             flush_reviews(uid, state, local, end)
+            if treatment:
+                # NULL when the customer never visited before expiry (coupon not claimed).
+                frames["coupons"].append({"coupon_id": coupon_id, "customer_id": uid, "sent_at": t0,
+                    "expires_at": coupon_expires_at, "discount_rate": discount, "policy_id": coupon_policy,
+                    "send_cost_minor": send_cost, "received_session_id": state.get("received_session_id")})
             frames["customers"].append({"customer_id": uid, "signed_up_at": signed})
             for key in local:
                 frames[key].extend(local[key])
@@ -1544,6 +1543,9 @@ class EcommerceSimulator:
                 timing_context = state["snapshot_timing_context"] if count_conditioned_timing else {}
                 coupon_return = paper_return_probability(baseline_return, private["return_offset"], private["strength"],
                                                          visit_timing_model, key, activity_days, **timing_context)
+                if response_type in MUST_VISIT_TYPES:
+                    # ST/P always make the day-0 coupon visit, so they return within the window.
+                    coupon_return = 1.
             elif coupon_effects is not None:
                 key = (uid if count_conditioned_timing else
                        profile["home_group"] if population is not None else profile["profile_id"])
@@ -1673,7 +1675,7 @@ class EcommerceSimulator:
         if native_four_week:
             version = 15
         metadata = {"schema_version": 7, "raw_schema_version": 6,
-            "coupon_receipt_contract": "session_v1",
+            "coupon_receipt_contract": "next_visit_v1",
             "dataset_id": f"cosmetics-source-v{version}-six-event-{unit_tag}-{mode}-{'104w' if weekly else str(months)+'m'}-seed{seed}",
             "seed": seed, "months": months, "clv_label_days": WEEKLY_TIME_SPEC["clv_label_days"],
             "currency": model["currency"], "amount_unit": model["minor_unit"],
@@ -1946,13 +1948,9 @@ class EcommerceSimulator:
         for name in ("coupon_receipt", "receipt_visits"):
             metadata["runtime_code_sha256"][name] = hashlib.sha256(Path(__file__).with_name(f"{name}.py").read_bytes()).hexdigest()
         if frames["coupons"]:
-            metadata["retention_session_scope"] = "sessions excluding coupons.received_session_id"
             metadata["coupon_redemption_policy"] = "first_eligible_order_v1"
-            metadata["coupon_receipt_timing"] = {
-                "policy": "fitted_start_hour_within_first_day_v1",
-                "hour_probabilities_utc": receipt_hours.tolist(),
-                "source": "session-weighted START hours from fitted regular timing pool; legacy shopping START hours fallback",
-                "rng_key": "seed, internal customer id, coupon_receipt_time"}
+            metadata["coupon_receipt_rule"] = ("ST/P always visit on day 0 (fitted START hour) to use the coupon; SD/LC claim it "
+                "on their first natural visit before expiry; NULL if never claimed")
             if metadata.get("coupon_purchase_response") is not None:
                 metadata["coupon_purchase_response"].update(
                     mechanism="automatically applied to first actual order at or after receipt and before expiry; single use",

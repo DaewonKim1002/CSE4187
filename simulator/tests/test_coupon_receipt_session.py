@@ -102,44 +102,6 @@ def test_no_coupon_online_bytes_and_rng_match_frozen_prechange(world):
     assert _hash(metadata) == 'c9c2ea50802b63807ebd367fdc2d21004d6e5933ca08178efa221407d57f0da9'
 
 
-def test_visit_only_and_zero_receipt_share_prefix_gross_path_and_rng(bank):
-    for entry in bank['entries']:
-        before = pairs._sha(entry['local'])
-        control, visit, zero = [bank['continuation'](entry, None, arm, 28) for arm in
-            ('control', 'visit_only', 'zero_effect_receipt')]
-        assert pairs._sha(entry['local']) == before
-        for result in (control, visit, zero):
-            for name, rows in entry['local'].items():
-                assert result['local'][name][:len(rows)] == rows
-        t = entry['as_of_at']
-        assert not any(row['started_at'] == t for row in control['local']['sessions'])
-        assert any(t <= row['started_at'] < t + pd.Timedelta(days=1) for row in visit['local']['sessions'])
-        assert not visit['coupons'] and len(zero['coupons']) == 1
-        coupon = zero['coupons'][0]
-        received = next(row for row in zero['local']['sessions']
-            if row['session_id'] == coupon['received_session_id'])
-        assert received['customer_id'] == coupon['customer_id'] == entry['customer_id']
-        assert coupon['sent_at'] == t
-        assert t <= received['started_at'] < t + pd.Timedelta(days=1)
-        assert received['started_at'] == zero['state']['coupon_received_at']
-        assert received['ended_at'] >= t
-        assert pairs._sha(pairs._gross_path(visit['local'])) == pairs._sha(pairs._gross_path(zero['local']))
-        for key in ('source_rng_state', 'review_rng_state', 'forced_session_rng_state', 'forced_review_rng_state'):
-            assert visit[key] == zero[key]
-
-
-def test_offline_receipt_attaches_to_synthetic_in_progress_session(bank):
-    entry = deepcopy(bank['entries'][0])
-    at = entry['as_of_at']
-    current = entry['local']['sessions'][-1]
-    current['ended_at'] = at + pd.Timedelta(days=1)
-    entry['state']['last_end'] = current['ended_at']
-    result = bank['continuation'](entry, None, 'receipt', 1)
-    assert result['received_session_id'] == current['session_id']
-    assert result['coupons'][0]['received_session_id'] == current['session_id']
-    assert not any(row['started_at'] == at for row in result['local']['sessions'])
-
-
 @pytest.mark.parametrize('duration', [0, 60, 3600])
 def test_zero_effect_first_window_uses_snapshot_independent_of_receipt_length(bank, monkeypatch, duration):
     entry = deepcopy(bank['entries'][0])
@@ -193,34 +155,19 @@ def test_receipt_clock_reuses_fitted_start_hours_and_is_keyed_without_other_rng(
     assert (np.abs(counts - 1000*probability) <= 5*np.sqrt(1000*probability*(1-probability)) + 1).all()
 
 
-def test_online_receipt_attaches_to_synthetic_in_progress_session(factory, monkeypatch):
-    env = factory(horizon_days=7, response_sampler=lambda env, at:
-        {'response_selected': True, 'response_ready_at': at})
-    env.reset(SEED)
-    at = env.now
-    monkeypatch.setattr('simulate.v4.simulator.main_campaign.receipt_at', lambda seed, uid, at, p: at)
-    monkeypatch.setattr('simulate.v4.simulator.coupon_receipt.receipt_at', lambda seed, uid, at, p: at)
-    env._window = {'lower': at, 'upper': env.episode_end, 'potential': [], 'index': 0}
-    env._start_session(at - pd.Timedelta(seconds=1), None)
-    sid = env._active['id']
-    env._active['planned'] = (at + pd.Timedelta(seconds=1), 'view', 0.)
-    env.advance(1, 1)
-    assert env.records['coupons'][0]['received_session_id'] == sid
-    assert not any(row['started_at'] == at for row in env.records['sessions'])
-    validate_raw_dataset({name: env.tables[name] for name in RAW_COLUMNS}, env.tables['_metadata'])
-
-
 @pytest.mark.parametrize('kind', ['P', 'SD', 'ST', 'LC'])
 def test_receipt_first_choice_has_type_sign_and_five_week_zero(bank, kind):
     entry = deepcopy(bank['entries'][0])
     entry['state']['canonical_type_response']['canonical_type'] = kind
-    visit = bank['continuation'](entry, None, 'visit_only', 1)
+    visit = bank['continuation'](entry, None, 'zero_effect_receipt', 1)
     receipt = bank['continuation'](entry, None, 'receipt', 1)
-    baseline = visit['state']['first_planned_action_trace']
-    treated = receipt['state']['first_planned_action_trace']
-    assert pd.Timestamp(treated['first_planning_at']) == receipt['state']['coupon_received_at']
-    p0, p1 = [row['first_action_probability_purchase'] for row in (baseline, treated)]
-    assert p1 > p0 if kind == 'P' else p1 < p0 if kind == 'SD' else p1 == p0
+    if kind in ('ST', 'P'):
+        # The day-0 coupon visit claims the coupon; its first choice carries the type sign.
+        baseline = visit['state']['first_planned_action_trace']
+        treated = receipt['state']['first_planned_action_trace']
+        assert pd.Timestamp(treated['first_planning_at']) == receipt['state']['coupon_received_at']
+        p0, p1 = [row['first_action_probability_purchase'] for row in (baseline, treated)]
+        assert p1 > p0 if kind == 'P' else p1 == p0
     private = receipt['state']['canonical_type_response']
     for age in (0, 7, 14, 21, 28, 35, 42):
         offsets = canonical_response.response_offsets(private, [age])
@@ -240,10 +187,12 @@ def test_legacy_receipt_ledger_directory_weekly_and_experiment_exports(prefix_ru
         suffixes=('_coupon', '_session'), validate='one_to_one')
     assert joined.customer_id_coupon.eq(joined.customer_id_session).all()
     assert joined.started_at.ge(joined.sent_at).all()
-    assert joined.started_at.lt(joined.sent_at + pd.Timedelta(days=1)).all()
-    assert joined.sent_at.le(joined.ended_at).all()
-    diagnostics = tables['session_diagnostics'].set_index('session_id')
-    assert diagnostics.loc[coupons.received_session_id, 'session_origin'].eq('coupon_receipt').all()
+    # Claimed on the first visit started within validity (no forced receipt session here).
+    assert joined.started_at.lt(joined.expires_at).all()
+    for row in joined.itertuples(index=False):
+        own = tables['sessions'].loc[tables['sessions'].customer_id.eq(row.customer_id_coupon)]
+        assert own.started_at.ge(row.sent_at).idxmin() is not None
+        assert row.started_at == own.loc[own.started_at.ge(row.sent_at), 'started_at'].min()
     assert 'session_origin' not in tables['sessions'] and 'session_origin' not in tables['events']
     output = tmp_path / 'receipt-ledger'
     result.save(output)
@@ -264,9 +213,9 @@ def test_legacy_receipt_ledger_directory_weekly_and_experiment_exports(prefix_ru
         & tables['sessions'].started_at.lt(at)].groupby('customer_id').size()
     assert features.session_count_30d.to_dict() == recent.reindex(features.index, fill_value=0).to_dict()
     for frame in (panel, experiment, features):
-        assert frame.attrs['coupon_receipt_contract'] == 'session_v1'
+        assert frame.attrs['coupon_receipt_contract'] == 'next_visit_v1'
     assert result.metadata['raw_schema_version'] == 6
-    assert result.metadata['coupon_receipt_contract'] == 'session_v1'
+    assert result.metadata['coupon_receipt_contract'] == 'next_visit_v1'
 
 
 def _online_from_entry(world, bank, entry):
@@ -304,10 +253,11 @@ def _online_from_entry(world, bank, entry):
     return env
 
 
-@pytest.mark.parametrize('arm', ['visit_only', 'zero_effect_receipt'])
+@pytest.mark.parametrize('arm', ['zero_effect_receipt'])
 def test_offline_online_same_forced_session_and_session_rng(world, bank, arm, monkeypatch):
     entry = deepcopy(bank['entries'][0])
-    entry['state']['canonical_type_response']['canonical_type'] = 'LC'
+    # ST makes the day-0 coupon visit (zero effect), so both paths emit the same visit.
+    entry['state']['canonical_type_response']['canonical_type'] = 'ST'
     result = bank['continuation'](entry, None, arm, 1)
     env = _online_from_entry(world, bank, entry)
     if arm == 'visit_only':

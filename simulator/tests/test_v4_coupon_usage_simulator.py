@@ -68,7 +68,8 @@ def test_auto_application_uses_first_eligible_order_once_even_with_zero_source_t
     result = _run(_config(checkout_fixture, tmp_path, redeemed=0, first_action="purchase", sessions=31))
     tables = result.tables
     purchases = tables["events"].loc[tables["events"].event_type.eq("purchase")]
-    expected = expected_coupon_orders(tables["coupons"].to_dict("records"), purchases.to_dict("records"), result.metadata)
+    starts = dict(zip(tables["sessions"].session_id, tables["sessions"].started_at))
+    expected = expected_coupon_orders(tables["coupons"].to_dict("records"), purchases.to_dict("records"), result.metadata, starts)
     orders = tables["orders"].set_index("purchase_event_id")
     assert any(coupon is not None for coupon in expected.values())
     for event_id, coupon in expected.items():

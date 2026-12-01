@@ -327,27 +327,21 @@ ecommerce-sim v4 export-experiment --data artifacts/small \
 `no_purchase_labels.parquet`의 실제 주문에서 계산한 값을 사용한다.
 기존 `run`·Starbucks·`campaign` 환경은 별도 연구 경로로 보존한다.
 
-### 쿠폰 수령 = 방문 (raw schema 6)
+### 쿠폰 발송·수령·방문 (next_visit_v1)
 
-이 시뮬레이터는 e-commerce를 가정하므로 쿠폰 수령과 방문이 함께 일어난다.
-쿠폰은 `sent_at`(as-of 시각 t0)에 발송되고, 고객은 첫날 안의 수령 시각에 받는다.
-수령 시각은 적합된 세션 시작 시각 분포에서 고객별 독립 난수(`seed`, 내부 고객 ID,
-`coupon_receipt_time`)로 뽑으며 `metadata.coupon_receipt_timing`에 정책과 시간대 확률을 기록한다.
-그 시각에 진행 중인 세션이 없으면 수령 세션을 새로 시작하고, 있으면 그 세션에 붙인다.
-`coupons.received_session_id`가 그 세션을 가리킨다(raw schema 6, 5 이하 데이터도 그대로 읽는다).
+쿠폰은 as-of 시각(`sent_at`)에 발송한다. Canonical ST·P는 첫날(day 0)에
+적합된 세션 시작 시간대에서 뽑은 `receipt_at`에 반드시 쿠폰 방문을 하고 수령한다.
+SD·LC는 만료 전에 시작한 첫 자연 방문에서 수령한다.
+`coupons.received_session_id`는 수령 세션이며, 끝내 수령하지 않으면 NULL이다.
+수령 후 만료 전 첫 주문에 자동 적용하며 한 번만 사용한다.
+수령 방문도 실제 방문이므로 이탈·재방문 라벨은 모든 세션을 센다.
 
-- 4주 활동 구간은 t0 기준으로 유지하고 첫 구간의 재방문 확률은 t0 직전 이력으로 계산한다.
-  수령 세션 때문에 최근 방문 경과 시간이 몇 분으로 바뀌어 재방문이 부풀려지지 않는다.
-  같은 구간의 자연 세션은 수령 세션이 끝난 뒤에만 시작한다.
-- 쿠폰은 수령 후 유효기간(28일) 안의 첫 주문에 자동 적용되고 한 번만 쓰인다
-  (`metadata.coupon_redemption_policy = first_eligible_order_v1`). 원장 검증이 같은 규칙을 재현한다.
-- 이탈·재방문 라벨(`labels.churn`, `experiment_log.factual_no_session` 등)은 수령 세션을 세지 않는다
-  (`retention_session_scope`). 수령 세션은 원장, 활동 피처, 매출에는 그대로 남는다.
-  쿠폰을 받은 것만으로 처치군이 "잔존"으로 바뀌지 않는다.
-- 쿠폰 효과 강도는 `paper.pdf` §3.4 방식(같은 가상 고객의 발송·미발송 14일 구매율 비교)으로 맞췄다.
-  페르소나 그룹별 목표를 모두 허용오차 안에 맞추지는 못했고, 전체 효과가 목표와 같아 사용자 결정으로 채택했다.
-  기록과 한계는 로컬 `artifacts/coupon_effect_v5_paper_20261201/`(`adoption.json`)에 있다.
-  목표 비율은 수령 정의 수정(사용된 쿠폰의 Action 1 행 포함) 이전 값이며 후속 갱신 대상이다.
+효과 강도는 논문 §3.4의 동일 고객 발송·미발송 14일 구매율 비교로 보정했다.
+사용자 채택 기록은 로컬 `artifacts/coupon_effect_v5_paper_nextvisit_20261201/adoption.json`에 있다.
+효과/목표는 P1 +6.16/+5.90pp, P3 +9.85/+10.04pp,
+P0+P2 +12.5/+9.6pp, 전체 +7.3/+7.0pp이며 LC 효과는 0이다.
+일부 그룹은 허용오차를 벗어난 상태로 채택했다. 재방문 효과는 14일 +1.7pp,
+4주(28일) +3.9pp이며 Tianchi 비교값은 +2.3pp다.
 
 ### Retention 입력
 

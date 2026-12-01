@@ -100,7 +100,7 @@ def paired_retention_rollouts(diagnostics: pd.DataFrame, metadata: dict,
                   "evaluation_only": True}
         if generation_days == 28:
             common.update(generation_time_spec=metadata["generation_time_spec"], activity_window_weeks=4)
-        if metadata.get("coupon_receipt_contract") == "session_v1":
+        if metadata.get("coupon_receipt_contract") == "next_visit_v1":
             common["retention_session_scope"] = RETENTION_SESSION_SCOPE
         p0, p1 = float(row[p0_name]), float(row[p1_name])
         effects = []

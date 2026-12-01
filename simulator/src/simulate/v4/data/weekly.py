@@ -208,10 +208,10 @@ def build_experiment_log(tables, metadata) -> pd.DataFrame:
     for column in ("dataset_id", "seed", "currency", "amount_unit"):
         frame[column] = metadata[column]
     frame["predictor_use"] = "assignment/action/execution/redemption/outcomes/posthoc fields are excluded from pre-assignment X"
-    if metadata.get("coupon_receipt_contract") == "session_v1":
-        frame.attrs.update(coupon_receipt_contract="session_v1",
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        frame.attrs.update(coupon_receipt_contract="next_visit_v1",
             retention_session_scope=RETENTION_SESSION_SCOPE,
-            session_count_scope="natural and coupon receipt sessions; coupon sends create receipt visits")
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     return frame.reindex(columns=[
         "dataset_id", "seed", "customer_id", "experiment_id", "snapshot_id", "as_of_at", "assigned_at",
         "assignment_known_at", "group", "treatment", "assignment_probability", "group_is_retrospective_tag",
@@ -329,10 +329,10 @@ def build_weekly_panel(tables, metadata) -> pd.DataFrame:
     for column in ("dataset_id", "seed", "currency", "amount_unit"):
         panel[column] = metadata[column]
     panel.attrs["coverage_assumption"] = "continuous simulated observation after signup within declared observation bounds"
-    if metadata.get("coupon_receipt_contract") == "session_v1":
-        panel.attrs.update(coupon_receipt_contract="session_v1",
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        panel.attrs.update(coupon_receipt_contract="next_visit_v1",
             retention_session_scope=RETENTION_SESSION_SCOPE,
-            session_count_scope="natural and coupon receipt sessions; coupon sends create receipt visits")
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
     from ..time_spec import is_weekly
     if is_weekly(metadata):
         for column in ("coverage_seconds", "session_seconds"):

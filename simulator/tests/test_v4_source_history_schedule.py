@@ -77,19 +77,11 @@ def test_engine_generates_bound_past_actions_and_only_forces_coupon_receipt_visi
     monkeypatch.setattr(timing,'first_session_share',lambda *args:1.)
     result=EcommerceSimulator(config).generate(n_customers=2,months=3,seed=17)
     t=pd.Timestamp(result.metadata['as_of_at'])
-    from simulate.v4.simulator.coupon_receipt import recorded_receipt_at
-    coupons={row['customer_id']:row for row in result.tables['coupons'].to_dict('records')}
     for uid,sessions in result.tables['sessions'].groupby('customer_id'):
-        expected=[t-pd.Timedelta(days=25),t-pd.Timedelta(days=2)]
-        # The receipt visit starts at the recorded receipt clock within the first day after sending.
-        receipt=[recorded_receipt_at(coupons[uid],result.metadata)] if uid in coupons else []
-        assert all(t<=at<t+pd.Timedelta(days=1) for at in receipt)
-        assert sessions.started_at.tolist()==expected+receipt
+        # No forced visit: without a later natural visit the sent coupon stays unclaimed.
+        assert sessions.started_at.tolist()==[t-pd.Timedelta(days=25),t-pd.Timedelta(days=2)]
+    assert result.tables['coupons'].received_session_id.isna().all()
     events=result.tables['events'];assert events.event_type.eq('view').all()
-    receipts={uid:recorded_receipt_at(row,result.metadata) for uid,row in coupons.items()}
-    assert len(events)==4+len(receipts)
-    future=events.loc[events.event_at.ge(t)]
-    assert future.apply(lambda row:row.event_at==receipts.get(row.customer_id),axis=1).all()
-    assert set(future.customer_id)==set(receipts)
+    assert len(events)==4 and events.event_at.lt(t).all()
     assert result.metadata['candidate_customers']==2
     assert result.metadata['source_history_conditioning']['donor_users']==1

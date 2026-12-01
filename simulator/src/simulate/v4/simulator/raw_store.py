@@ -39,6 +39,7 @@ _INTS = {"event_id", "quantity", "unit_price_minor", "offer_unit_price_minor", "
 _USAGE_FIELDS = ("related_purchase_event_id", "coupon_id", "order_line_no", "discount_minor")
 _AUX_FIELDS = ("rating", "rating_kind", "contact_id")
 _NULLABLE = {("products", "category_id"), ("sessions", "ended_at"), ("orders", "coupon_id"),
+             ("coupons", "received_session_id"),
              *(("events", name) for name in ("session_id", "product_id", "quantity", "unit_price_minor",
                                               "offer_product_id", "offer_unit_price_minor", *_USAGE_FIELDS, *_AUX_FIELDS))}
 _OPTIONAL = {"offer_product_id", "offer_unit_price_minor", *_USAGE_FIELDS, *_AUX_FIELDS}
@@ -258,7 +259,7 @@ CREATE UNIQUE INDEX cs_contact_identifier ON events(contact_id) WHERE event_type
     if version >= 6:
         schema = schema.replace("policy_id TEXT NOT NULL, send_cost_minor INTEGER NOT NULL CHECK(send_cost_minor >= 0));",
             """policy_id TEXT NOT NULL, send_cost_minor INTEGER NOT NULL CHECK(send_cost_minor >= 0),
- received_session_id TEXT NOT NULL REFERENCES sessions(session_id),
+ received_session_id TEXT REFERENCES sessions(session_id),
  FOREIGN KEY(received_session_id,customer_id) REFERENCES sessions(session_id,customer_id));""")
     return schema
 
@@ -267,8 +268,8 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
     if not isinstance(metadata, dict):
         raise ValueError("metadata must be a dictionary")
     version = _schema_version(metadata.get("raw_schema_version", 1))
-    if version >= 6 and metadata.get("coupon_receipt_contract") != "session_v1":
-        raise ValueError("raw schema version 6 requires coupon_receipt_contract=session_v1")
+    if version >= 6 and metadata.get("coupon_receipt_contract") != "next_visit_v1":
+        raise ValueError("raw schema version 6 requires coupon_receipt_contract=next_visit_v1")
     expiry_period = cart_expiry_period(metadata)
     from ..session_observations import completion_exclusions
     completion_exclusions(metadata, tables["sessions"].session_id)
@@ -309,17 +310,17 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
             raise ValueError("session must belong to a signed-up customer")
         if session["ended_at"] is not None and session["ended_at"] < session["started_at"]:
             raise ValueError("session end precedes start")
+    session_starts = {sid: row["started_at"] for sid, row in sessions.items()}
     for coupon in coupons.values():
         customer = customers.get(coupon["customer_id"])
         if (customer is None or coupon["sent_at"] < customer["signed_up_at"] or
                 coupon["expires_at"] <= coupon["sent_at"] or coupon["send_cost_minor"] < 0):
             raise ValueError("invalid coupon ownership, validity or cost")
-        if version >= 6:
+        if version >= 6 and coupon["received_session_id"] is not None:
             session = sessions.get(coupon["received_session_id"])
-            received = recorded_receipt_at(coupon, metadata)
             if (session is None or session["customer_id"] != coupon["customer_id"] or
-                    session["ended_at"] is None or not session["started_at"] <= received <= session["ended_at"]):
-                raise ValueError("coupon receipt requires a same-customer session containing its receipt time")
+                    not coupon["sent_at"] <= session["started_at"] < coupon["expires_at"]):
+                raise ValueError("coupon receipt requires a same-customer visit started within its validity")
     previous_at = None
     for event in _event_records(ordered_events):
         kind = event["event_type"]
@@ -438,7 +439,7 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
         if coupon_id is not None:
             coupon = coupons.get(coupon_id)
             if (coupon is None or coupon_id in used_coupons or coupon["customer_id"] != event["customer_id"] or
-                    not recorded_receipt_at(coupon, metadata) <= event["event_at"] < coupon["expires_at"]):
+                    not recorded_receipt_at(coupon, metadata, session_starts) <= event["event_at"] < coupon["expires_at"]):
                 raise ValueError("coupon must be owned, valid and used at most once")
             if version >= 3:
                 # User-requested allocation policy, not an estimated source preference.
@@ -462,7 +463,7 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
         raise ValueError("every purchase event requires exactly one order")
     if metadata.get("coupon_redemption_policy") == "first_eligible_order_v1":
         expected = expected_coupon_orders(list(coupons.values()),
-            [{**row, "event_id": event_id} for event_id, row in purchase_events.items()], metadata)
+            [{**row, "event_id": event_id} for event_id, row in purchase_events.items()], metadata, session_starts)
         if any(order["coupon_id"] != expected[event_id] for event_id, order in purchases.items()):
             raise ValueError("coupon must be automatically applied to the first eligible order after receipt, once")
     for review in product_reviews:

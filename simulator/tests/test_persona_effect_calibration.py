@@ -66,47 +66,6 @@ def test_candidate_keeps_q_bytes_and_runtime_accepts_exact_transport(paper_bank,
             candidate_asset(original, invalid, paper_bank["shopping"], paper_bank["gmm"])
 
 
-def test_zero_strength_matches_visit_only_and_records_legacy_control_contrast(paper_bank):
-    canonical = paper_bank["context"]["canonical_model"]
-    evaluator = PairedEvaluator(canonical, paper_bank["bank"], paper_bank["continuation"],
-                                paper_bank["shopping"], paper_bank["gmm"])
-    before = q_payload_bytes(canonical)
-    report = evaluator.evaluate(np.zeros((4, 2)))
-    assert q_payload_bytes(canonical) == before
-    baseline, visits = [], []
-    for entry in evaluator.bank:
-        untreated = evaluator.continuation(entry, None, "control", days=28)
-        control = evaluator.continuation(entry, None, "visit_only", days=28)
-        receipt = evaluator.continuation(entry, None, "receipt", days=28)
-        baseline.append(evaluator._outcomes(untreated))
-        visits.append(evaluator._outcomes(control))
-        assert evaluator.pairs._sha(evaluator.pairs._gross_path(control["local"])) == evaluator.pairs._sha(
-            evaluator.pairs._gross_path(receipt["local"]))
-        assert control["source_rng_state"] == receipt["source_rng_state"]
-        assert control["review_rng_state"] == receipt["review_rng_state"]
-    # The frozen calibration producer still measures receipt-control; R1-R3
-    # add visits even when the coupon behavioral strength is zero.
-    expected = evaluator.weights.T @ (np.asarray(visits)-np.asarray(baseline)) / evaluator.mass[:, None]
-    np.testing.assert_array_equal(report["delta"], expected)
-    assert (expected[:, 1] > 0).all()
-
-
-def test_st_lc_actual_paths_are_identical_with_nonzero_persona_strengths(paper_bank):
-    canonical = paper_bank["context"]["canonical_model"]
-    candidate = candidate_asset(canonical, np.full((4, 2), 2.), paper_bank["shopping"], paper_bank["gmm"])
-    canonical["coupon_effects"] = candidate["coupon_effects"]
-    pairs = PairedEvaluator(canonical, paper_bank["bank"], paper_bank["continuation"],
-                             paper_bank["shopping"], paper_bank["gmm"]).pairs
-    for kind in ("ST", "LC"):
-        entry = deepcopy(paper_bank["bank"][0])
-        entry["state"]["canonical_type_response"]["canonical_type"] = kind
-        control = paper_bank["continuation"](entry, None, "visit_only", days=28)
-        receipt = paper_bank["continuation"](entry, None, 1, days=28)
-        assert pairs._sha(pairs._gross_path(control["local"])) == pairs._sha(pairs._gross_path(receipt["local"]))
-        for name in ("source_rng_state", "review_rng_state"):
-            assert control[name] == receipt[name]
-
-
 def test_actual_continuation_refreshes_offsets_from_candidate_model(paper_bank):
     canonical = paper_bank["context"]["canonical_model"]
     strength = np.arange(8, dtype=float).reshape(4, 2) / 10
