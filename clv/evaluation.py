@@ -157,19 +157,22 @@ def evaluate_predictions(frame: pd.DataFrame, models, fraction: float = 0.2) -> 
 FINAL_SELECTION_RULE = ("lowest validation {metric}; models whose paired customer-bootstrap 95% interval of the "
                         "{metric} difference to it includes zero are tied, and the tied model with the highest "
                         "validation Spearman is chosen")
+# 이보다 Validation 고객이 적으면 동률 판정을 하지 않는다. 300명 표본에서는 오차가 10% 큰 BG/NBD도 동률로 잡혔다.
+MIN_TIE_CUSTOMERS = 1000
 
 
-def select_final_model(frame: pd.DataFrame, models, metric: str = "rmse", draws: int = 2000,
-                       seed: int = 42) -> tuple[str, dict]:
+def select_final_model(frame: pd.DataFrame, models, metric: str = "rmse", draws: int = 2000, seed: int = 42,
+                       min_customers: int = MIN_TIE_CUSTOMERS) -> tuple[str, dict]:
     """52주 최종 모델을 Validation 고객(``frame``)만으로 고른다.
 
-    지표(``metric``)가 가장 낮은 모델(best)과 각 모델의 지표 차이를 같은 고객 bootstrap으로 다시 계산해, 95% 구간이
-    0을 포함하면 best와 구분되지 않는 동률로 본다. 동률 모델 중 Spearman이 가장 높은 모델을 고른다(같으면
-    ``models`` 순서). 최종 전략은 CLV를 ``uplift × CLV`` 순위와 상위 비율 구분에 쓰므로, 오차로 구분되지 않으면 순위를
-    더 잘 맞히는 모델이 낫다. ``draws=0``이면 동률 판정 없이 지표가 가장 낮은 모델이다(이전 규칙).
+    금액 오차는 ``metric``(기본 RMSE)으로 본다. 지표가 가장 낮은 모델(best)과 각 모델의 지표 차이를 같은 고객을 다시
+    뽑는 bootstrap으로 계산해 95% 구간에 0이 들어가면 best와 같은 수준으로 본다. 그중 Spearman이 가장 높은 모델을
+    고르고, Spearman이 같거나 없으면 지표가 낮은 쪽, 그다음 ``models`` 순서다. 오차로 갈리지 않는 모델 사이에서는
+    Spearman이 재표본마다 같은 모델을 고르고, 순위로 정하는 상위 20% 구분과도 맞는다.
+    ``draws=0``이거나 고객이 ``min_customers``보다 적으면 동률 판정 없이 지표가 가장 낮은 모델이다(이전 규칙).
 
     Returns:
-        (고른 모델, 선택 기록: rule, metric, draws, seed, customers, table, chosen).
+        (고른 모델, 선택 기록: rule, metric, draws, seed, customers, min_customers, table, chosen).
     """
     models = list(models)
     if not models:
@@ -177,9 +180,10 @@ def select_final_model(frame: pd.DataFrame, models, metric: str = "rmse", draws:
     actual = frame[LABEL_COLUMN].to_numpy(dtype=float)
     metrics = {name: regression_metrics(actual, frame[f"pred_{name}"].to_numpy(dtype=float)) for name in models}
     best = min(models, key=lambda name: (metrics[name][metric], models.index(name)))
-    record = {"metric": metric, "draws": int(draws), "seed": int(seed), "customers": int(len(actual))}
-    if draws <= 0 or len(actual) < 2:
-        record.update(rule=f"lowest validation {metric}", chosen=best,
+    record = {"metric": metric, "draws": int(draws), "seed": int(seed), "customers": int(len(actual)),
+              "min_customers": int(min_customers)}
+    if draws <= 0 or len(actual) < max(2, min_customers):
+        record.update(rule=f"lowest validation {metric}", draws=0, chosen=best,
                       table=[{"model": name, f"validation_{metric}": metrics[name][metric],
                               "spearman": metrics[name]["spearman"], "selected": name == best} for name in models])
         return best, record
@@ -204,7 +208,7 @@ def select_final_model(frame: pd.DataFrame, models, metric: str = "rmse", draws:
                                                      if metrics[name]["mean_actual"] > 0 else None)})
     tied = [row for row in table if row["tied_with_best"]]
     rank = lambda row: row["spearman"] if row["spearman"] is not None else -math.inf
-    chosen = max(tied, key=lambda row: (rank(row), -models.index(row["model"])))["model"]
+    chosen = max(tied, key=lambda row: (rank(row), -row[f"validation_{metric}"], -models.index(row["model"])))["model"]
     for row in table:
         row["selected"] = row["model"] == chosen
     record.update(rule=FINAL_SELECTION_RULE.format(metric=metric), best=best, chosen=chosen, table=table)

@@ -45,6 +45,8 @@ UTC_TIME = "datetime64[ns, UTC]"
 # 학습 고객 역할: train(적합), validation(모델 선택), test(보고만), unused(이 모델이 본 적 없음)
 FITTED_ROLES = ("train", "validation")
 ROLES = (*FITTED_ROLES, "test", "unused")
+# 원장 manifest와 모델 카드에 남는 시뮬레이터 지문. 둘 다 같고 seed도 같으면 같은 고객 이력이 다시 만들어진다.
+SIMULATOR_FINGERPRINT = ("configuration_sha256", "simulator_code_sha256")
 
 
 @dataclass(frozen=True)
@@ -289,7 +291,7 @@ class CLVModel:
         """사람이 읽는 요약: 모델·버전·예측 대상·학습 데이터·입력 요구·Test 지표."""
         return {"model_name": self.name, "model_version": self.model_version, "bundle": str(self.model_dir),
                 "final_model": self.registry["final_model"],
-                "final_selection": self.registry.get("final_selection", self.registry.get("selection")),
+                "final_selection": self.registry.get("final_selection") or {"rule": self.registry.get("selection")},
                 "target": TARGET, "code": self.card["code"],
                 "training_data": self.card["training_data"], "policy_condition": self.card["policy_condition"],
                 "needs_ledger": self.needs_ledger, "predictors": self.card["predictors"],
@@ -416,8 +418,37 @@ class CLVModel:
         ids = pd.Index(np.asarray(customer_ids, dtype=object))
         return pd.Series(ids.map(roles), index=ids, dtype=object).fillna("unused")
 
+    def _training_seed(self):
+        seed = self.registry["provenance"].get("seed")
+        return seed if seed is not None else (self.card["training_data"].get("simulator") or {}).get("seed")
+
+    @staticmethod
+    def _input_seed(panel, orders):
+        if panel.attrs.get("seed") is not None:
+            return panel.attrs["seed"]
+        return ((orders.attrs.get("source_metadata") if orders is not None else None) or {}).get("seed")
+
+    def _simulator_comparison(self, orders) -> tuple[list[str], list[str]]:
+        """원장의 시뮬레이터 지문을 학습 데이터와 비교한다. (양쪽에 다 있어 비교한 키, 그중 값이 다른 키)."""
+        source = ((orders.attrs.get("source_metadata") if orders is not None else None) or {})
+        trained = self.card["training_data"].get("simulator") or {}
+        compared = [key for key in SIMULATOR_FINGERPRINT if source.get(key) and trained.get(key)]
+        return compared, [key for key in compared if source[key] != trained[key]]
+
+    def _regenerated_training_data(self, dataset_id, panel, orders) -> bool:
+        """dataset_id만 다르고 seed와 시뮬레이터 설정·코드가 학습 데이터와 같으면 True.
+
+        고객 수, 쿠폰 방식, 고객 ID 접두어를 바꾸면 dataset_id는 달라지지만 같은 고객 이력이 다시 나온다.
+        """
+        if self.same_dataset(dataset_id):
+            return False
+        seed = self._input_seed(panel, orders)
+        compared, differ = self._simulator_comparison(orders)
+        return (seed is not None and seed == self._training_seed() and not differ
+                and len(compared) == len(SIMULATOR_FINGERPRINT))
+
     def _version_warnings(self, dataset_id, panel, orders) -> list[str]:
-        """학습 때와 다른 CLV·xgboost 버전, 학습 데이터와 같은 seed로 다시 만든 데이터셋을 경고한다."""
+        """학습 때와 다른 CLV·xgboost 버전, 다른 시뮬레이터로 만든 입력, 학습 데이터와 seed가 같은 데이터셋을 경고한다."""
         warnings = []
         trained = self.card["code"].get("clv_version")
         if trained != __version__:
@@ -426,12 +457,13 @@ class CLVModel:
         uses_xgboost = self.name.startswith("xgboost") or (self.gross_4w_name or "").startswith("xgboost")
         if uses_xgboost and library != environment()["xgboost"]:
             warnings.append(f"bundle was trained with xgboost {library}, inference runs xgboost {environment()['xgboost']}")
+        _, differ = self._simulator_comparison(orders)
+        if differ:
+            # 해시는 시뮬레이터 파일 내용으로 만들어 수정 하나에도 바뀐다. 그래서 막지 않고 경고만 한다.
+            warnings.append(f"input data comes from another simulator build than the CLV training data "
+                            f"({', '.join(differ)} differ); retrain the bundle on this simulator")
         if not self.same_dataset(dataset_id):
-            source = orders.attrs.get("source_metadata") if orders is not None else None
-            seed = panel.attrs.get("seed") if panel.attrs.get("seed") is not None else (source or {}).get("seed")
-            training_seed = self.registry["provenance"].get("seed")
-            if training_seed is None:
-                training_seed = (self.card["training_data"].get("simulator") or {}).get("seed")
+            seed, training_seed = self._input_seed(panel, orders), self._training_seed()
             if seed is not None and seed == training_seed:
                 warnings.append(f"input dataset uses the same simulator seed ({seed}) as the CLV training data; "
                                 "it may regenerate the training customers under another configuration — "
@@ -492,6 +524,13 @@ class CLVModel:
                 raise ValueError(f"{source} raw_database_sha256 {digest} differs from the feature store {raw_sha}")
             matched.append(source)
         verified_by = matched if checked else []
+        regenerated = self._regenerated_training_data(dataset_id, panel, orders)
+        regenerated_message = (f"input dataset {dataset_id!r} is not the CLV training dataset but has the same seed, "
+                               "simulator code and configuration, so its customers can be the training customers "
+                               "regenerated with another customer count, coupon mode or ID prefix")
+        if regenerated and not allow_training_customers:
+            raise ValueError(regenerated_message + "; generate the evaluation data with another seed, or pass "
+                             "allow_training_customers=True only for development checks")
 
         frames, snapshots = [], []
         for as_of_at in sorted(population["as_of_at"].unique()):
@@ -523,6 +562,8 @@ class CLVModel:
             if not allow_training_customers:
                 raise ValueError(message + "; pass allow_training_customers=True only for development checks")
             warnings.append(message)
+        if regenerated:
+            warnings.append(regenerated_message)
         if not checked:
             warnings.append("file checksums were skipped (verify_checksum=False); input provenance is unverified")
         elif not verified_by:
@@ -560,7 +601,7 @@ class CLVModel:
             "snapshots": snapshots, "customers": int(len(frame)),
             "history_incomplete_customers": int((~audit["history_complete"].astype(bool)).sum()),
             "training_overlap": {"same_dataset": self.same_dataset(dataset_id), "roles": roles,
-                                 "allowed": bool(allow_training_customers)},
+                                 "regenerated_training_data": regenerated, "allowed": bool(allow_training_customers)},
             "gross_4w": {"model_name": self.gross_4w_name, "default_model": self.gross_4w_default,
                          "status": self.gross_4w_status, "model_version": self.gross_4w_version, "target": GROSS_TARGET},
             "warnings": warnings, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

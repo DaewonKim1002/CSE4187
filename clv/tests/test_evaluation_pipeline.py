@@ -61,9 +61,19 @@ def test_final_model_rule_breaks_validation_error_ties_by_rank():
     assert chosen == "close" and not rows["scaled"]["tied_with_best"]
     assert rows["scaled"]["spearman"] > rows["close"]["spearman"]
 
-    # draws=0은 이전 규칙(Validation RMSE 최저)이다.
+    # draws=0이거나 Validation 고객이 min_customers보다 적으면 이전 규칙(Validation RMSE 최저)이다.
     chosen, record = select_final_model(frame, ["flat", "ranked"], "rmse", draws=0)
     assert chosen == "flat" and record["rule"] == "lowest validation rmse"
+    chosen, record = select_final_model(frame, ["flat", "ranked"], "rmse", draws=500, min_customers=1001)
+    assert chosen == "flat" and record["draws"] == 0 and record["rule"] == "lowest validation rmse"
+
+    # 정답이 모두 0이면 Spearman이 없다. 그때는 순서가 앞선 모델이 아니라 RMSE가 낮은 모델을 고른다.
+    zeros = pd.DataFrame({"customer_id": [f"U{i:04d}" for i in range(200)], "actual_clv_12m": np.zeros(200),
+                          "pred_first": np.r_[np.zeros(190), np.full(10, 10.0)],
+                          "pred_second": np.r_[np.zeros(191), np.full(9, 10.0)]})
+    chosen, record = select_final_model(zeros, ["first", "second"], "rmse", draws=500, seed=0, min_customers=2)
+    rows = {row["model"]: row for row in record["table"]}
+    assert rows["first"]["tied_with_best"] and rows["first"]["spearman"] is None and chosen == "second"
     with pytest.raises(ValueError):
         select_final_model(frame, [], "rmse")
 
@@ -110,7 +120,9 @@ def test_training_registry_and_reports(trained):
     selection = registry["final_selection"]
     assert selection["chosen"] == registry["final_model"] and registry["selection"] == selection["rule"]
     assert [row["model"] for row in selection["table"]] == registry["trained_models"]
-    assert selection["customers"] == registry["split_counts"]["validation"] and selection["draws"] == 2000
+    # 작은 Fixture는 Validation 고객이 1,000명보다 적어 동률 판정 없이 RMSE 최저 모델을 고른다.
+    assert selection["customers"] == registry["split_counts"]["validation"] < selection["min_customers"] == 1000
+    assert selection["draws"] == 0 and selection["rule"] == "lowest validation rmse"
     assert registry["provenance"]["currency"] == "SOURCE_UNSPECIFIED"
     assert sum(registry["split_counts"].values()) == registry["dataset"]["labelled_customers"]
     for name in ("registry.json", "splits.csv", "models/baseline.json", "models/bgnbd_gg.json",

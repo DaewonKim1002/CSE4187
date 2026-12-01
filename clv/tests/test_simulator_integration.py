@@ -101,6 +101,22 @@ def test_strategy_batch_covers_the_simulator_feature_store(simulated, tmp_path):
     assert result.producer_metadata["inputs"]["raw_database_sha256_verified_by"] == ["weekly_manifest", "ledger_manifest"]
 
 
+def test_strategy_batch_refuses_training_customers_regenerated_under_another_dataset_id(simulated, tmp_path):
+    """같은 seed·시뮬레이터로 고객 수만 바꿔 다시 만들면 dataset_id는 달라도 학습 고객 이력이 그대로라 거절한다."""
+    pytest.importorskip("xgboost")
+    dataset, features = simulated
+    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    other_dataset, other_features = generate(tmp_path / "regenerated", n_customers=40, months=24)
+    assert (pd.read_parquet(other_features / "feature_store.parquet")["dataset_id"].iloc[0]
+            != pd.read_parquet(features / "feature_store.parquet")["dataset_id"].iloc[0])
+    with pytest.raises(ValueError, match="same seed, simulator code and configuration"):
+        predict_for_strategy(other_features, ledger=other_dataset, model_dir=tmp_path / "clv")
+    result = predict_for_strategy(other_features, ledger=other_dataset, model_dir=tmp_path / "clv",
+                                  allow_training_customers=True)
+    assert result.producer_metadata["training_overlap"]["regenerated_training_data"]
+    assert any("same seed, simulator code" in text for text in result.producer_metadata["warnings"])
+
+
 def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_path):
     """확장 피처로 학습한 번들은 Feature Store 장바구니가 없는 입력으로 조용히 예측하지 않는다. base는 17개만 쓴다."""
     pytest.importorskip("xgboost")

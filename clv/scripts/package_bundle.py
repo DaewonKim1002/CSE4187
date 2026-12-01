@@ -44,7 +44,7 @@ def _number(value, digits=0) -> str:
 
 def _final_rule(registry: dict) -> str:
     """README에 쓰는 52주 최종 모델 선택 규칙 한 줄."""
-    selection = registry.get("final_selection") or {}
+    selection = registry.get("final_selection") or {"rule": registry.get("selection")}
     metric = (selection.get("metric") or registry["config"].get("selection_metric", "rmse")).upper()
     if selection.get("rule") == "configured":
         return "설정으로 지정"

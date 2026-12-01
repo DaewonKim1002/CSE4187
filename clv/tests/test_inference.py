@@ -272,6 +272,32 @@ def test_same_seed_in_another_dataset_is_flagged(bundle, other_dataset):
     assert any("same simulator seed" in warning for warning in result.producer_metadata["warnings"])
 
 
+def test_simulator_fingerprint_flags_other_builds_and_regenerated_training_data(bundle):
+    """원장의 시뮬레이터 설정·코드 해시가 학습 데이터와 다르면 경고하고, seed까지 같으면 학습 데이터를 다시 만든 것으로 본다."""
+    model = load_model(bundle)
+    model.card["training_data"]["simulator"] = {"seed": 0, "configuration_sha256": "a", "simulator_code_sha256": "b"}
+
+    def ledger(**source):
+        frame = pd.DataFrame()
+        frame.attrs["source_metadata"] = source
+        return frame
+
+    def flagged(orders):
+        return [text for text in model._version_warnings("another", pd.DataFrame(), orders) if "simulator build" in text]
+
+    other_code = ledger(seed=0, configuration_sha256="a", simulator_code_sha256="c")
+    assert len(flagged(other_code)) == 1 and "simulator_code_sha256" in flagged(other_code)[0]
+    assert not flagged(ledger(seed=0, configuration_sha256="a", simulator_code_sha256="b"))
+    assert not flagged(ledger()) and not flagged(None)  # 해시가 없으면 비교하지 않는다
+    same_build = ledger(seed=0, configuration_sha256="a", simulator_code_sha256="b")
+    assert model._regenerated_training_data("another", pd.DataFrame(), same_build)
+    assert not model._regenerated_training_data("another", pd.DataFrame(), other_code)
+    assert not model._regenerated_training_data("another", pd.DataFrame(), ledger(seed=1, configuration_sha256="a",
+                                                                                    simulator_code_sha256="b"))
+    assert not model._regenerated_training_data("another", pd.DataFrame(), ledger(seed=0, configuration_sha256="a"))
+    assert not model._regenerated_training_data(model.registry["provenance"]["dataset_id"], pd.DataFrame(), same_build)
+
+
 def test_four_week_candidates_are_saved_and_the_default_follows_the_one_se_rule(bundle):
     """4주 후보 넷을 모두 저장하고, 기본 모델은 교차검증 1-표준오차 규칙(단순한 순서 우선)으로 고른다."""
     gross = json.loads((bundle / "registry.json").read_text())["gross_4w"]
