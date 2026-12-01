@@ -4,6 +4,11 @@
 
 주간 v2 입력은 `visit_recency_weeks`, `session_count_4w` 등 주 단위 이름과 값을 쓴다. 학습 입력은 `schema.features_for_version(...)`으로 고른다. 저장된 주간 v1 모델은 명시적인 버전 검사 후 원래 입력값을 복원하며 `feature_compatibility_adapter`에 기록한다. 달력 기반 기존 모델은 주간 입력에 적용할 수 없다.
 
+## 학습 완료 모델
+
+시드 42의 2만 명·104주 생성본으로 학습한 KIT36 T/X/H와 쇼핑 피처 v2 X-Learner는
+[모델 번들](models/population-104w-n20000-seed42-5bbc3f3/README.md)에서 사용할 수 있다.
+
 ## 실행
 
 저장소 루트에서 실행한다. 최신 주간 계약은 과거/미래 각각52주, 특징 창4/8/13주,
