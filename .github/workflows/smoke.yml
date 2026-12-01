@@ -13,9 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 200 is the smallest population where every module trains its core models
-  # (at 100 the uplift test split has no buyers and CLV's BG/NBD cannot fit).
-  N_CUSTOMERS: 200
+  # 200 was the smallest population where every module trained its core models, but it
+  # left no margin: CLV's BG/NBD needs 10 calibration buyers among ~60 control training
+  # customers (12 on main, 7 after the receipt-session simulator change). 300 keeps margin.
+  N_CUSTOMERS: 300
   SEED: 42
   RUN: ${{ github.workspace }}/smoke-run
   RETENTION_OUT: retention/artifacts/ci-smoke  # retention only writes inside retention/
