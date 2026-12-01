@@ -368,6 +368,13 @@ def test_portable_source_paths_reach_fitter_without_shell_parsing(name, option, 
     assert command[3:] == [option, path]
 
 
+@pytest.mark.parametrize('name', ['fit_latent_shopping', 'fit_joint_latent_shopping'])
+@pytest.mark.parametrize('weeks,expected', [(8, ['--cart-expiry-weeks', '8']), (None, ['--no-cart-expiry'])])
+def test_latent_source_recipe_keeps_configured_inventory_window(name, weeks, expected):
+    simulator = SimpleNamespace(settings={'cart_expiry_weeks': weeks})
+    assert make_dataset._fit_command(simulator, name)[3:] == expected
+
+
 def test_checkout_bootstrap_supplies_the_required_training_report(tmp_path, monkeypatch):
     base, output = tmp_path / "policy.json", tmp_path / "checkout.json"
     base.touch()

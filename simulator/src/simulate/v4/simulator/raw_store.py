@@ -16,6 +16,7 @@ from typing import Any
 import pandas as pd
 
 from .cart_expiry import cart_expiry_period, expire_cart
+from .coupon_receipt import expected_coupon_orders, recorded_receipt_at
 
 
 RAW_COLUMNS = {
@@ -29,7 +30,7 @@ RAW_COLUMNS = {
     "orders": ("order_id", "purchase_event_id", "checkout_source", "coupon_id", "gross_minor",
                "discount_minor", "paid_minor"),
     "order_items": ("order_id", "line_no", "product_id", "quantity", "unit_price_minor"),
-    "coupons": ("coupon_id", "customer_id", "sent_at", "expires_at", "discount_rate", "policy_id", "send_cost_minor"),
+    "coupons": ("coupon_id", "customer_id", "sent_at", "expires_at", "discount_rate", "policy_id", "send_cost_minor", "received_session_id"),
 }
 _TIMES = {"signed_up_at", "started_at", "ended_at", "event_at", "sent_at", "expires_at"}
 _INTS = {"event_id", "quantity", "unit_price_minor", "offer_unit_price_minor", "purchase_event_id",
@@ -38,6 +39,7 @@ _INTS = {"event_id", "quantity", "unit_price_minor", "offer_unit_price_minor", "
 _USAGE_FIELDS = ("related_purchase_event_id", "coupon_id", "order_line_no", "discount_minor")
 _AUX_FIELDS = ("rating", "rating_kind", "contact_id")
 _NULLABLE = {("products", "category_id"), ("sessions", "ended_at"), ("orders", "coupon_id"),
+             ("coupons", "received_session_id"),
              *(("events", name) for name in ("session_id", "product_id", "quantity", "unit_price_minor",
                                               "offer_product_id", "offer_unit_price_minor", *_USAGE_FIELDS, *_AUX_FIELDS))}
 _OPTIONAL = {"offer_product_id", "offer_unit_price_minor", *_USAGE_FIELDS, *_AUX_FIELDS}
@@ -119,7 +121,7 @@ def discount_minor(gross_minor: int, discount_rate: float) -> int:
     return int((Decimal(gross) * _rate(discount_rate)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
-def _canonical(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+def _canonical(tables: dict[str, pd.DataFrame], version: int) -> dict[str, pd.DataFrame]:
     if set(tables) != set(RAW_COLUMNS):
         raise ValueError(f"raw dataset requires exactly these tables: {list(RAW_COLUMNS)}")
     result = {}
@@ -128,7 +130,9 @@ def _canonical(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
         if not isinstance(frame, pd.DataFrame):
             raise ValueError(f"{name} must be a DataFrame")
         extra = set(frame) - set(columns)
-        missing = set(columns) - set(frame) - (_OPTIONAL if name == "events" else set())
+        optional = (_OPTIONAL if name == "events" else
+                    {"received_session_id"} if name == "coupons" and version < 6 else set())
+        missing = set(columns) - set(frame) - optional
         if extra or (missing and not frame.empty):
             raise ValueError(f"{name} columns: missing={sorted(missing)}, unexpected={sorted(extra)}")
         frame = frame.reindex(columns=columns).copy()
@@ -136,7 +140,8 @@ def _canonical(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
             values = []
             for value in frame[column]:
                 if _missing(value):
-                    if (name, column) not in _NULLABLE:
+                    if (name, column) not in _NULLABLE and not (
+                            name == "coupons" and column == "received_session_id" and version < 6):
                         raise ValueError(f"{name}.{column} cannot be null")
                     values.append(None)
                 elif column in _TIMES:
@@ -178,12 +183,14 @@ def _checksum(path: Path) -> str:
 
 
 def _schema_version(value) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value not in (1, 2, 3, 4, 5):
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value not in (1, 2, 3, 4, 5, 6):
         raise ValueError("unsupported raw schema version")
     return int(value)
 
 
 def _columns(name: str, version: int) -> tuple[str, ...]:
+    if name == "coupons" and version < 6:
+        return RAW_COLUMNS[name][:-1]
     if name != "events" or version >= 4:
         return RAW_COLUMNS[name]
     return RAW_COLUMNS[name][:-len(_AUX_FIELDS)] if version == 3 else RAW_COLUMNS[name][:-len(_USAGE_FIELDS)-len(_AUX_FIELDS)]
@@ -249,6 +256,11 @@ CREATE UNIQUE INDEX cs_contact_identifier ON events(contact_id) WHERE event_type
         AND offer_product_id IS NULL AND offer_unit_price_minor IS NULL)""", 1)
             schema = schema.replace("CREATE UNIQUE INDEX review_purchase ON events(related_purchase_event_id)",
                                     "CREATE UNIQUE INDEX review_purchase_product ON events(related_purchase_event_id,product_id)")
+    if version >= 6:
+        schema = schema.replace("policy_id TEXT NOT NULL, send_cost_minor INTEGER NOT NULL CHECK(send_cost_minor >= 0));",
+            """policy_id TEXT NOT NULL, send_cost_minor INTEGER NOT NULL CHECK(send_cost_minor >= 0),
+ received_session_id TEXT REFERENCES sessions(session_id),
+ FOREIGN KEY(received_session_id,customer_id) REFERENCES sessions(session_id,customer_id));""")
     return schema
 
 
@@ -256,6 +268,8 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
     if not isinstance(metadata, dict):
         raise ValueError("metadata must be a dictionary")
     version = _schema_version(metadata.get("raw_schema_version", 1))
+    if version >= 6 and metadata.get("coupon_receipt_contract") != "next_visit_v1":
+        raise ValueError("raw schema version 6 requires coupon_receipt_contract=next_visit_v1")
     expiry_period = cart_expiry_period(metadata)
     from ..session_observations import completion_exclusions
     completion_exclusions(metadata, tables["sessions"].session_id)
@@ -296,11 +310,17 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
             raise ValueError("session must belong to a signed-up customer")
         if session["ended_at"] is not None and session["ended_at"] < session["started_at"]:
             raise ValueError("session end precedes start")
+    session_starts = {sid: row["started_at"] for sid, row in sessions.items()}
     for coupon in coupons.values():
         customer = customers.get(coupon["customer_id"])
         if (customer is None or coupon["sent_at"] < customer["signed_up_at"] or
                 coupon["expires_at"] <= coupon["sent_at"] or coupon["send_cost_minor"] < 0):
             raise ValueError("invalid coupon ownership, validity or cost")
+        if version >= 6 and coupon["received_session_id"] is not None:
+            session = sessions.get(coupon["received_session_id"])
+            if (session is None or session["customer_id"] != coupon["customer_id"] or
+                    not coupon["sent_at"] <= session["started_at"] < coupon["expires_at"]):
+                raise ValueError("coupon receipt requires a same-customer visit started within its validity")
     previous_at = None
     for event in _event_records(ordered_events):
         kind = event["event_type"]
@@ -419,7 +439,7 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
         if coupon_id is not None:
             coupon = coupons.get(coupon_id)
             if (coupon is None or coupon_id in used_coupons or coupon["customer_id"] != event["customer_id"] or
-                    not coupon["sent_at"] <= event["event_at"] < coupon["expires_at"]):
+                    not recorded_receipt_at(coupon, metadata, session_starts) <= event["event_at"] < coupon["expires_at"]):
                 raise ValueError("coupon must be owned, valid and used at most once")
             if version >= 3:
                 # User-requested allocation policy, not an estimated source preference.
@@ -441,6 +461,11 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
         purchases[order["purchase_event_id"]] = order
     if set(purchases) != set(purchase_events):
         raise ValueError("every purchase event requires exactly one order")
+    if metadata.get("coupon_redemption_policy") == "first_eligible_order_v1":
+        expected = expected_coupon_orders(list(coupons.values()),
+            [{**row, "event_id": event_id} for event_id, row in purchase_events.items()], metadata, session_starts)
+        if any(order["coupon_id"] != expected[event_id] for event_id, order in purchases.items()):
+            raise ValueError("coupon must be automatically applied to the first eligible order after receipt, once")
     for review in product_reviews:
         order = purchases[review["related_purchase_event_id"]]
         if not any(item["line_no"] == review["order_line_no"] and item["product_id"] == review["product_id"]
@@ -484,7 +509,9 @@ def _validate(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
 
 def validate_raw_dataset(tables: dict[str, pd.DataFrame], metadata: dict) -> None:
     """Reject invalid business records without modifying the input frames."""
-    _validate(_canonical(tables), metadata)
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata must be a dictionary")
+    _validate(_canonical(tables, _schema_version(metadata.get("raw_schema_version", 1))), metadata)
 
 
 def cart_at(tables: dict[str, pd.DataFrame], customer_id: str, as_of_at: Any,
@@ -539,10 +566,10 @@ def save_raw_dataset(path: str | Path, tables: dict[str, pd.DataFrame], metadata
     manifest_path = path.with_suffix(".manifest.json")
     if os.path.lexists(path) or os.path.lexists(manifest_path):
         raise FileExistsError(f"raw dataset already exists: {path}")
-    canonical = _canonical(tables)
     if not isinstance(metadata, dict):
         raise ValueError("metadata must be a dictionary")
     version = _schema_version(metadata.get("raw_schema_version", 1))
+    canonical = _canonical(tables, version)
     metadata = {**metadata, "raw_schema_version": version}
     _validate(canonical, metadata)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -621,6 +648,6 @@ def load_raw_dataset(path: str | Path) -> tuple[dict[str, pd.DataFrame], dict]:
             tables[name] = pd.read_sql_query(f'SELECT * FROM "{name}"', connection, dtype=integer_types)
     finally:
         connection.close()
-    tables = _canonical(tables)
+    tables = _canonical(tables, version)
     _validate(tables, metadata)
     return tables, metadata

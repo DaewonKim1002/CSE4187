@@ -55,7 +55,9 @@ def factory(tmp_path, monkeypatch):
         model_path=write('shopping.json',model)
         return_path=write('return.json',returns)
         settings={'model_path':model_path,'return_model_path':return_path,
-                  'visit_timing_model_path':write('timing.json',{'source_domain':model['source_contract']['domain']}),'max_events_per_session':8}
+                  'visit_timing_model_path':write('timing.json',{'source_domain':model['source_contract']['domain'],
+                      'regular_anchor_hour_utc':15, 'regular_pool':{'offsets_seconds':[[86400.]],'frequencies':[1]}}),
+                  'max_events_per_session':8}
         if eta is not None:settings['return_state_model_path']=write('eta.json',eta)
         if gmm is not None:
             artifact={'schema_version':1,'type':'source_persona_joint_reward_gmm','purpose':'synthesis_only',
@@ -314,10 +316,10 @@ def test_pending_choice_cannot_be_changed_by_future_coupon_and_copy_isolated(fac
     assert len(decisions)==chosen  # not emitted yet; no retroactive resampling
     assert not env._receipts and not env.records['coupons']
     state,reward,done,info=clone.advance(1,7)
-    assert done and reward==900 and info['orders']==info['converted_sessions']==info['redemptions']==1
-    assert info['discount_minor']==100 and info['paid_minor']==900
-    assert clone.records['orders'][0]['coupon_id']==f'{clone.uid}:C1'
-    assert clone._receipts[0]['used'] and not clone._receipts[1]['used']
+    # Coupons are claimed on the next visit after sending; the visit already in progress cannot use them.
+    assert done and info['orders']==info['converted_sessions']==1 and info['redemptions']==0
+    assert info['discount_minor']==0 and clone.records['orders'][0]['coupon_id'] is None
+    assert not clone._receipts[0]['used'] and not clone._receipts[1]['used']
     assert env._active['row']['ended_at'] is None
     oracle(clone)
     validate_raw_dataset({k:v for k,v in clone.tables.items() if k in RAW_COLUMNS},clone.records['_metadata'])
@@ -331,6 +333,27 @@ def test_max_events_is_fatal_and_not_an_initial_candidate_retry(factory,monkeypa
     assert env.records['session_diagnostics'][-1]['truncated_session']
     assert len(env.records['sessions'])==1
     with pytest.raises(RuntimeError,match='session cap'):env.advance(0)
+
+
+
+def test_large_finite_purchase_logit_shift_can_remove_practical_end_support(factory,monkeypatch):
+    def edit(model):
+        model['latent_shopping']['component_policies'] = [[[.2]*5]*2]*2
+        model['latent_shopping']['action_mask'] = [[True]*5]*2
+    template = factory(edit=edit, horizon_days=7)
+    config = copy.deepcopy(template.config)
+    config['source_simulation']['choice_model'] = 'fixed_irl_critic'
+    monkeypatch.setattr(main.shopping, 'policy', lambda model, context, component, probabilities=None:
+        dict(zip(main.shopping.ACTIONS, probabilities[0])))
+    env = main.MainCampaignEnv(config, warmup_days=30, min_history_days=0, horizon_days=7,
+        runtime_reward_offsets=lambda env, at: {'purchase_choice_logit_shift': 33.})
+    with pytest.raises(RuntimeError, match='session cap'):
+        env.reset(11)
+    shifted = env._shifted_policies[33.][0]
+    assert np.isfinite(shifted).all() and shifted.sum() == pytest.approx(1)
+    assert 0 < shifted[main.shopping.ACTIONS.index('end')] < 1e-12
+    assert shifted[main.shopping.ACTIONS.index('purchase')] > 1-1e-12
+    assert env.records['session_diagnostics'][-1]['termination_reason'] == 'max_events'
 
 
 def test_source_profile_gaussian_draw_persists_and_is_not_discrete_offset_double_counted(factory):
@@ -511,6 +534,8 @@ def test_private_churning_exit_and_coupon_reentry_keep_same_history_and_theta(fa
     env.advance(1,7)
     assert env._window is bank and bank['draw']==draw and bank['potential']==potential
     assert env._lifecycle_phase=='NEW' and env.state['observed_session_number']==2
+    # The coupon-raised return visit claims the coupon (receipt = visit).
+    assert env.records['coupons'][0]['received_session_id'] == env.records['sessions'][-1]['session_id']
     assert env.state['cart']['A']==initial_cart+1
     env.advance(0,30)
     assert env._lifecycle_phase=='EXIT'

@@ -374,7 +374,7 @@ def return_logit_offset(model, component_id):
 
 
 def fit_joint(rows, base, return_model, return_model_sha256, *,
-              cutoff_at=None, available_actions=None, domain=None, lifecycle_memory=None):
+              cutoff_at=None, available_actions=None, domain=None, lifecycle_memory=None, cart_expiry_weeks=None):
     contract = base.get("source_contract", {})
     declared = contract.get("training_cutoff_at", contract.get("outer_cutoff_at"))
     if cutoff_at is not None and declared is not None and pd.Timestamp(cutoff_at) != pd.Timestamp(declared):
@@ -395,8 +395,9 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
     if pd.Timestamp(return_model["validation"]["temporal_cutoff"]) != cutoff:
         raise ValueError("joint recipe requires the same temporal cutoff as its frozen return model")
     data = shopping.build_source(rows, base["observation_end"], int(base.get("seed", 42)),
-                                 available_actions=available_actions, lifecycle_memory=lifecycle_memory)
-    outer, _, split_audit = shopping.old.split_sessions(data, cutoff, cutoff - pd.DateOffset(months=1), "known-total")
+                                 available_actions=available_actions, lifecycle_memory=lifecycle_memory,
+                                 cart_expiry_weeks=cart_expiry_weeks)
+    outer, _, split_audit = shopping.old.split_sessions(data, cutoff, cutoff - pd.Timedelta(weeks=4), "known-total")
     activity, activity_audit = build_activity_panel(rows, return_model, int(base.get("seed", 42)))
     weekly = activity_audit.get('horizon_weeks') == 4
     active_name = 'active4w' if weekly else 'active30d'
@@ -425,6 +426,7 @@ def fit_joint(rows, base, return_model, return_model_sha256, *,
     result = {"schema_version": 1, "type": TYPE, "actions": list(shopping.ACTIONS),
         "discount": shopping.DISCOUNT, "regularization": PENALTY, "state_count": len(mask),
         "feature_names": shopping.FEATURE_NAMES, "context_keys": shopping.CONTEXT_KEYS,
+        "cart_inventory_contract": data["cart_inventory_contract"],
         "encoder": encoder, "action_mask": mask.tolist(), "transition_csr": [shopping.pack_matrix(p) for p in matrices],
         "mixture_weights": mixture["weights"].tolist(), "component_count": COMPONENTS,
         "common_reward": mixture["base"].tolist(), "component_offsets": mixture["offsets"].tolist(),
@@ -479,6 +481,9 @@ def main():
     parser.add_argument("--domain", choices=("cosmetics", "electronics"))
     parser.add_argument("--available-actions", nargs="+", choices=shopping.ACTIONS[:-1])
     parser.add_argument("--lifecycle-memory", choices=("first_two_observed_sessions",))
+    expiry = parser.add_mutually_exclusive_group()
+    expiry.add_argument("--cart-expiry-weeks", type=int, default=4)
+    expiry.add_argument("--no-cart-expiry", action="store_const", const=None, dest="cart_expiry_weeks")
     parser.add_argument("--output", type=Path, default=Path("data/models/shopping_joint_latent_irl_candidate.json"))
     parser.add_argument("--report", type=Path, default=Path("docs/audit/simulator/joint_latent_shopping_training.json"))
     args = parser.parse_args()
@@ -493,7 +498,7 @@ def main():
     rows, source = load_prior_source(base, args.source_cache)
     block = fit_joint(rows, base, return_model, shopping.digest(args.return_model),
                       cutoff_at=args.cutoff_at, domain=args.domain, available_actions=args.available_actions,
-                      lifecycle_memory=args.lifecycle_memory)
+                      lifecycle_memory=args.lifecycle_memory, cart_expiry_weeks=args.cart_expiry_weeks)
     block["provenance"] = {"base_path": str(args.base), "base_sha256": shopping.digest(args.base),
         "return_base_path": str(args.return_model), "return_base_sha256": shopping.digest(args.return_model),
         "source_cache": source, "source_cache_sha256": shopping.digest(args.source_cache) if args.source_cache.is_file() else None,

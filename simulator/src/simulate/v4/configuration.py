@@ -4,8 +4,8 @@ from pathlib import Path
 import yaml
 
 
-DEFAULT_CONFIG = Path(__file__).with_name("config") / "simulator.yaml"
-POPULATION_CONFIG = DEFAULT_CONFIG.with_name("population.yaml")
+POPULATION_CONFIG = Path(__file__).with_name("config") / "population.yaml"
+DEFAULT_CONFIG = POPULATION_CONFIG
 
 
 def load_config(path=DEFAULT_CONFIG, assets_root=None):

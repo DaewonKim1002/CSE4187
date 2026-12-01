@@ -80,7 +80,10 @@ def test_conditional_return_reference_reproduces_recorded_persona_fit_and_holdou
     assert "repeat_buyer" in model["runtime_personas"]
     transport = model["persona_transport"]
     counts = np.asarray(transport["soft_customer_counts"])
-    np.testing.assert_allclose(counts.sum(axis=0), [8050, 352, 1998, 71], atol=1e-10)
+    frozen_transport = json.loads((CONFIG / "population_persona_transport.json").read_text())
+    np.testing.assert_allclose(counts, frozen_transport["soft_customer_counts"], atol=1e-10)
+    assert counts.sum() == pytest.approx(sum(group["customers"] for group in shopping["population"]["home_groups"].values()))
+    assert counts.sum() == pytest.approx(frozen_transport["provenance"]["training_users"])
     assert "P_LT" in model["report"]["published_percentages"]
     assert np.linalg.norm(model["weights"]) > .01
 

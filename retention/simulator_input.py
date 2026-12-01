@@ -122,8 +122,9 @@ def _verified_database(path):
     metadata["raw_database_sha256"] = digest.hexdigest()
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version != 5 or metadata.get("raw_schema_version") != version or manifest.get("raw_schema_version") != version:
-            raise ValueError("Projected input requires canonical raw schema 5")
+        # Schema 6 only adds coupons.received_session_id (receipt = visit).
+        if version not in (5, 6) or metadata.get("raw_schema_version") != version or manifest.get("raw_schema_version") != version:
+            raise ValueError("Projected input requires canonical raw schema 5 or 6")
         names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if names != {"customers", "products", "sessions", "events", "orders", "order_items", "coupons"}:
             raise ValueError("Raw database requires the seven canonical business tables")
@@ -136,7 +137,7 @@ def _projectable(path):
     path = Path(path)
     if path.is_dir():
         path = path / "raw.sqlite"
-    return json.loads(path.with_suffix(".manifest.json").read_text(encoding="utf-8"))["raw_schema_version"] == 5
+    return json.loads(path.with_suffix(".manifest.json").read_text(encoding="utf-8"))["raw_schema_version"] in (5, 6)
 
 
 def read_training_raw(path, point):
@@ -149,11 +150,12 @@ def read_training_raw(path, point):
     with _verified_database(path) as (connection, metadata):
         _, (recent_days, _, _) = _feature_contract(metadata)
         lower = (point-pd.Timedelta(days=recent_days)).isoformat(timespec="nanoseconds")
+        receipt_column = ", received_session_id" if metadata["raw_schema_version"] >= 6 else ""
         tables = {
             "customers": pd.read_sql_query("SELECT customer_id, signed_up_at FROM customers", connection),
-            "sessions": pd.read_sql_query("SELECT customer_id, started_at FROM sessions WHERE started_at >= ? AND started_at < ?", connection, params=(recent, end)),
+            "sessions": pd.read_sql_query("SELECT customer_id, session_id, started_at FROM sessions WHERE started_at >= ? AND started_at < ?", connection, params=(recent, end)),
             "events": pd.read_sql_query("SELECT customer_id, session_id, event_at, event_type FROM events WHERE event_at < ? AND (event_type = 'purchase' OR event_at >= ?)", connection, params=(cutoff, lower)),
-            "coupons": pd.read_sql_query("SELECT customer_id, sent_at, policy_id FROM coupons WHERE sent_at >= ? AND sent_at < ?", connection, params=(cutoff, end)),
+            "coupons": pd.read_sql_query(f"SELECT customer_id, sent_at, policy_id{receipt_column} FROM coupons WHERE sent_at >= ? AND sent_at < ?", connection, params=(cutoff, end)),
         }
     for table, clock in (("customers", "signed_up_at"), ("sessions", "started_at"), ("events", "event_at"), ("coupons", "sent_at")):
         tables[table][clock] = pd.to_datetime(tables[table][clock], utc=True)
@@ -394,7 +396,8 @@ def training_inputs(config):
     end = cutoff + pd.Timedelta(days=DAYS)
     if end > aware_utc(metadata["observation_end_at"]):
         raise ValueError("Experiment outcome exceeds the raw observation end")
-    sessions = tables["sessions"]
+    from simulate.v4.simulator.receipt_visits import return_sessions
+    sessions = return_sessions(tables)
     returned = set(sessions.loc[sessions.started_at.ge(cutoff) & sessions.started_at.lt(end), "customer_id"])
     if not np.array_equal((~meta.customer_id.isin(returned)).to_numpy(), y.to_numpy()):
         raise ValueError("Materialized Retention labels differ from observed raw sessions")

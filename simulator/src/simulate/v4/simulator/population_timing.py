@@ -1,5 +1,6 @@
 """Generate visit windows and review delays from population histograms."""
 from collections import Counter, defaultdict
+from copy import deepcopy
 from math import lcm
 
 import numpy as np
@@ -67,7 +68,7 @@ def aggregate_visit_timing(model, profiles=None):
     strata = model["regular_stratum_banks"]
     horizon = model['horizon_days'] * _DAY
     calibration = {**{key: model[key] for key in _VISIT_FIELDS if key in model},
-                   "population_schema_version": 2,
+                   "population_schema_version": model["schema_version"] if model["schema_version"] >= 3 else 2,
                    "training": {"max_window_end_at": model["training"]["max_window_end_at"]},
                    "entry": _mix_visit_banks([], entry, 1, horizon),
                    "regular": _mix_visit_banks([], regular, 1, horizon),
@@ -88,6 +89,16 @@ def aggregate_visit_timing(model, profiles=None):
                     for flag in ("0", "1")
                 },
             }
+    if model["schema_version"] in (3, 4):
+        calibration["count_conditioning"] = deepcopy(model["count_conditioning"])
+        calibration["regular_count"] = {
+            key: _visit_histograms(zip(bank["offsets_seconds"], bank["frequencies"]), horizon)
+            for key, bank in sorted(model["regular_count_banks"].items())}
+    if model["schema_version"] == 4:
+        calibration["count_memory"] = deepcopy(model["count_memory"])
+        calibration["regular_classes"] = {
+            key: _visit_histograms(zip(bank["offsets_seconds"], bank["frequencies"]), horizon)
+            for key, bank in sorted(model["regular_class_banks"].items())}
     return calibration
 
 
@@ -165,8 +176,11 @@ def _bank_draws(groups, rng, version, horizon_seconds=HORIZON_SECONDS):
 def materialize_visit_timing(calibration, source):
     """Draw synthetic schedules once and reuse the native sampler and CDF."""
     version = calibration.get("population_schema_version")
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3, 4):
         raise ValueError("unsupported population visit-timing calibration")
+    native_version = calibration.get("schema_version")
+    if (version >= 3 or native_version in (3, 4)) and version != native_version:
+        raise ValueError("population count timing requires matching native and aggregate schema versions")
     rng = np.random.default_rng(calibration["seed"])
     horizon = calibration['horizon_days'] * _DAY
     model = {**{key: calibration[key] for key in _VISIT_FIELDS if key in calibration},
@@ -183,6 +197,22 @@ def materialize_visit_timing(calibration, source):
             model["entry_profile_banks"][group] = _bank_draws(cohort["entry"], rng, version, horizon)
             model["regular_profile_banks"][group] = {flag: _bank_draws(bank, rng, version, horizon)
                                                      for flag, bank in sorted(cohort["prior_activity"].items())}
+    if version in (3, 4):
+        try:
+            model["count_conditioning"] = deepcopy(calibration["count_conditioning"])
+            model["regular_count_banks"] = {
+                key: _bank_draws(bank, rng, version, horizon)
+                for key, bank in sorted(calibration["regular_count"].items())}
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("population count timing requires declared count metadata and observed banks") from exc
+    if version == 4:
+        try:
+            model["count_memory"] = deepcopy(calibration["count_memory"])
+            model["regular_class_banks"] = {
+                key: _bank_draws(bank, rng, version, horizon)
+                for key, bank in sorted(calibration["regular_classes"].items())}
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("population memory timing requires the fitted head and empirical class banks") from exc
     validate_visit_timing(model)
     return model
 

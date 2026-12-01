@@ -60,6 +60,34 @@ def test_source_history_is_delayed_and_unknown_sku_dynamics_not_fabricated():
     assert data['features'][second_start+2,-9]==1
 
 
+def test_source_expiry_matches_core_feasibility_and_refreshes_whole_sku():
+    from simulate.v4.irl import fit_latent_shopping as shopping
+    actions = [(0, 1, 'cart', 'A'), (3, 2, 'cart', 'A'), (4, 3, 'view', 'A'),
+               (7, 4, 'remove', 'A'), (7, 4, 'cart', 'B')]
+    rows = pd.DataFrame([dict(user_id='100', session=sid, action=action, product_id=sku,
+        at=pd.Timestamp('2019-10-01', tz='UTC')+pd.Timedelta(weeks=week, minutes=int(i==4)),
+        source_event_id=str(i), price_minor=100) for i,(week,sid,action,sku) in enumerate(actions)])
+    legacy = build_source(rows, '2020-01-01T00:00:00Z')
+    ttl = build_source(rows, '2020-01-01T00:00:00Z', cart_expiry_weeks=4)
+    refreshed = ttl['records'].index[(ttl['records'].session==3)&ttl['records'].step.eq(0)][0]
+    expired = ttl['records'].index[ttl['records'].action.eq(2)][0]
+    assert np.expm1(ttl['features'][refreshed, 0]) == pytest.approx(2)
+    assert ttl['features'][expired, 0] == 0 and np.expm1(legacy['features'][expired, 0]) == pytest.approx(2)
+    assert not ttl['dynamics_usable'][expired]
+    assert ttl['sessions'].loc[ttl['sessions'].session.eq(4), 'invalid_total_cart'].item()
+    assert not legacy['sessions'].invalid_total_cart.any()
+    assert ttl['audit']['expired_cart_skus'] == 1 and ttl['audit']['expired_cart_unit_proxies'] == 2
+    assert len(ttl['records']) == len(legacy['records'])  # expiry is not an observed remove or new session
+    assert shopping.validate_cart_inventory_contract(ttl['cart_inventory_contract']) == 4
+    assert shopping.validate_cart_inventory_contract(legacy['cart_inventory_contract']) is None
+    changed = rows.copy(); changed.loc[4, 'product_id'] = 'future'
+    future = build_source(changed, '2020-01-01T00:00:00Z', cart_expiry_weeks=4)
+    np.testing.assert_array_equal(ttl['features'][:expired+1], future['features'][:expired+1])
+    for value in [0, True, 4.0, -1]:
+        with pytest.raises(ValueError):
+            build_source(rows, '2020-01-01T00:00:00Z', cart_expiry_weeks=value)
+
+
 def test_fine_progress_run_length_and_history_are_actual_encoder_inputs():
     start=dict(previous_action='start',session_decision_count=0,previous_action_run_length=0)
     one=dict(previous_action='view',session_decision_count=1,previous_action_run_length=1)

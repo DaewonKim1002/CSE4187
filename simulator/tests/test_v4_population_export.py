@@ -23,6 +23,9 @@ def _check_population_export(tmp_path,monkeypatch,with_cold_start_audit,with_obs
     config = Path(exporting.__file__).parents[1] / "config"
     shopping = json.loads((config / "population_shopping.json").read_text())
     returning = json.loads((config / "population_return.json").read_text())
+    # Each case declares its own native/prepared source instead of inheriting production fit metadata.
+    shopping.pop("source_contract", None)
+    shopping.pop("summary_scope", None)
     optional_actor = {}
     if with_compiled_metadata:
         block = shopping["latent_shopping"]
@@ -31,6 +34,9 @@ def _check_population_export(tmp_path,monkeypatch,with_cold_start_audit,with_obs
             "persona_labels": [f"P{index}" for index in range(block["component_count"])],
             "linear_reward": {"type": "aggregate_export_fixture", "parameters_per_action": 80},
             "source_cutoff_at": "2020-01-29T00:00:00Z", "source_domain": "cosmetics",
+            "cart_inventory_contract": {"schema_version": 2, "cart_expiry_weeks": 4,
+                "expiry_rule": "entire SKU at most recent add + cart_expiry_weeks",
+                "clock": "original pre-action decision clock", "unit_rule": "one observed action row is a unit proxy"},
         }
         block.update(optional_actor)
     if with_observation_support:
@@ -64,6 +70,7 @@ def _check_population_export(tmp_path,monkeypatch,with_cold_start_audit,with_obs
     if spending_binding:
         spending_path = models / "checkout_spending.json"
         spending = copy.deepcopy(shopping["population"]["checkout_spending"])
+        spending["fit"].update(cutoff_at=shopping["validation"]["cutoff_at_utc"], seed=shopping["seed"])
         spending["source"] = {"model_sha256": "wrong" if spending_binding == "wrong" else hashlib.sha256(
             (models / "shopping_joint_latent_source_traits.json").read_bytes()).hexdigest()}
         if spending_binding == "wrong_cutoff":
@@ -105,10 +112,17 @@ def _check_population_export(tmp_path,monkeypatch,with_cold_start_audit,with_obs
         dynamic["profile_posteriors"] = {"private-source-user": [1.]}
         state_path = models / "return_state.json"
         state_path.write_text(json.dumps(dynamic))
-    (models / "tianchi_coupon_response.json").write_text(json.dumps({
+    coupon = {
         "schema_version": 1, "type": "fixture", "discount_rate": 0.1,
         "window_days": 30, "inactivity_days": 28, "groups": {},
-    }))
+    }
+    if with_compiled_metadata:
+        coupon.update(source={"sha256": "c" * 64, "bytes": 1234, "fitter_sha256": "d" * 64,
+                              "path": "/private/source.csv", "customer_ids": ["unshared-source-user"]},
+            observation_end_date="2016-06-30", eligible_receipt_end_inclusive="2016-05-31",
+            quality={"eligible_receipts": 5948, "excluded_incomplete_30d_followup_receipts": 256,
+                     "duplicates_dropped": 0, "customer_ids": ["unshared-source-user"]})
+    (models / "tianchi_coupon_response.json").write_text(json.dumps(coupon))
     (models / "visit_timing_v4.json").write_text(json.dumps({"source": source}))
     (models / "review_events_six_v4.json").write_text("{}")
     monkeypatch.setattr(exporting, "aggregate_population", lambda model: model["population"])
@@ -131,6 +145,15 @@ def _check_population_export(tmp_path,monkeypatch,with_cold_start_audit,with_obs
     exported = json.loads((output / "population_return.json").read_text())
     assert exported == {name: value for name, value in returning.items() if name != "source"}
     bound = json.loads((output / "population_shopping.json").read_text())
+    exported_coupon = json.loads((output / "population_coupon.json").read_text())
+    if with_compiled_metadata:
+        provenance = exported_coupon["fit_provenance"]
+        assert provenance["raw_source_sha256"] == "c" * 64 and provenance["fitter_sha256"] == "d" * 64
+        assert provenance["source_analytic_window_days"] == 30 and provenance["history_window_days"] == 28
+        assert provenance["quality"] == {"eligible_receipts": 5948, "excluded_incomplete_30d_followup_receipts": 256, "duplicates_dropped": 0}
+        assert "unshared-source-user" not in json.dumps(exported_coupon) and "/private/" not in json.dumps(exported_coupon)
+    else:
+        assert "fit_provenance" not in exported_coupon
     if spending_binding:
         assert bound["population"]["checkout_spending"] == {key: value for key, value in spending.items() if key != "source"}
     if with_compiled_metadata:

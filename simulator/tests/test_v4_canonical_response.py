@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from simulate.v4.simulator.coupon_receipt import MUST_VISIT_TYPES, receipt_at, receipt_hour_probabilities
 from simulate.v4.simulator import canonical_response as response
 from simulate.v4.simulator.canonical_campaign import CanonicalMainCampaign,CanonicalTianchiDailyCampaign,make_campaign_env
 from test_v4_main_campaign import factory as main_factory
@@ -84,6 +85,11 @@ def test_main_factory_zero_strength_native_paths_copy_and_rng(main_factory,tmp_p
     original=env.response['latent48'].copy();adapter.set_strength(env,0.)
     control,treated=copy.deepcopy(env),copy.copy(env)
     assert control.response is not treated.response and not np.shares_memory(control.response['latent48'],treated.response['latent48'])
+    # Zero utility still starts the R1 visit; R7 pairs it with visit_only.
+    # Without a coupon, only ST/P would have made the day-0 coupon visit.
+    if (control.state.get('canonical_type_response') or {}).get('canonical_type') in MUST_VISIT_TYPES:
+        control._force_visit(receipt_at(control.seed, control.uid, control.now,
+            receipt_hour_probabilities(control.timing_model, control.model)))
     control.advance(0,14);treated.advance(1,14)
     pd.testing.assert_frame_equal(control.tables['sessions'],treated.tables['sessions'])
     pd.testing.assert_frame_equal(control.tables['events'],treated.tables['events'])

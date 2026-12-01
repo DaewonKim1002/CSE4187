@@ -32,7 +32,8 @@ def source_config(tmp_path_factory):
     folder = tmp_path_factory.mktemp("source-simulator")
     model_path = folder / "profiles.json"
     model_path.write_text(json.dumps(model, allow_nan=False))
-    config = load_config()
+    # This non-latent fixture needs its legacy config, independent of the production population default.
+    config = load_config(Path(__file__).parents[1] / "src/simulate/v4/config/simulator.yaml")
     config["churn"]["target_rate"] = .2
     config["source_simulation"]["model_path"] = str(model_path)
     config["source_simulation"]["gaussian_reward_model_path"] = None
@@ -77,7 +78,8 @@ def test_coupon_modes_preserve_past_and_emit_only_assigned_customers(source_conf
             cols=[c for c in auto.tables[name] if c not in ('event_id','related_purchase_event_id')]
             a=auto.tables[name].loc[auto.tables[name][clock].lt(t0),cols].reset_index(drop=True)
             b=current.tables[name].loc[current.tables[name][clock].lt(t0),cols].reset_index(drop=True)
-            pd.testing.assert_frame_equal(a,b)
+            # Future coupon_usage values affect pandas' nullable-column inference only.
+            pd.testing.assert_frame_equal(a,b,check_dtype=False)
         log=build_experiment_log(current.tables,current.metadata)
         assert len(log)==6 and log.eligible_at_assignment.all()
         report=audit_sidecars(current.tables,current.metadata,current.tables['labels'],current.tables['treatments'])
@@ -211,7 +213,9 @@ def test_future_labels_are_recomputed_from_observed_sessions_and_paid_orders(gen
     assert tables["coupons"].expires_at.eq(t0 + pd.Timedelta(days=28)).all()
     assert tables["coupons"].policy_id.eq("one_coupon_10pct_highest_unit_28d").all()
     assert tables["treatments"].experiment_id.eq("coupon_once_highest_unit_28d").all()
-    future = tables["sessions"].loc[tables["sessions"].started_at.ge(t0) & tables["sessions"].started_at.lt(upper)]
+    # Every visit counts, including the one that claims a coupon (receipt = visit).
+    sessions = tables["sessions"]
+    future = sessions.loc[sessions.started_at.ge(t0) & sessions.started_at.lt(upper)]
     active = set(future.customer_id)
     assert labels.set_index("customer_id").churn.to_dict() == {
         uid: int(uid not in active) for uid in tables["customers"].customer_id}

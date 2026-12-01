@@ -196,6 +196,8 @@ def fit_joint_reward_gmm(rows, model, return_model, *, with_donor_posteriors=Fal
     transition = shopping.DISCOUNT * sparse.vstack(matrices, format="csr")
     memory = latent["encoder"].get("lifecycle_memory")
     kwargs = {"available_actions": available}
+    if "cart_inventory_contract" in latent:
+        kwargs["cart_expiry_weeks"] = shopping.validate_cart_inventory_contract(latent["cart_inventory_contract"])
     if memory is not None:
         kwargs["lifecycle_memory"] = memory
     source = shopping.build_source(rows, model["observation_end"], model["seed"], **kwargs)

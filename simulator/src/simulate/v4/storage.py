@@ -119,6 +119,11 @@ def materialize_features(dataset, output, as_of_at=None):
         "rows": {name: len(frame) for name, frame in frames.items()}, "omitted": omitted,
         "predictor_exclusions": "labels, treatments, future outcomes, latent traits, lifecycle diagnostics and response types",
     }
+    if metadata.get("coupon_receipt_contract") == "next_visit_v1":
+        manifest.update(coupon_receipt_contract="next_visit_v1",
+            session_count_scope="natural and coupon visits; ST/P visit on day 0 to use a sent coupon, others claim it on their next natural visit")
+    if "retention_session_scope" in metadata:
+        manifest["retention_session_scope"] = metadata["retention_session_scope"]
     if is_weekly(metadata):
         manifest.update(weekly_metadata(), clv_target_alias="future_revenue_12m is exact52weeks/364days; controls only")
     output.parent.mkdir(parents=True, exist_ok=True)

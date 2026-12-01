@@ -152,7 +152,8 @@ def _past(tables, t0):
     coupons = tables["coupons"].loc[lambda frame: frame.sent_at.lt(t0)]
     if coupons.empty:
         # Empty SQLite TEXT columns have no values for pandas to infer from.
-        coupons = coupons.astype({k: "string" for k in ("coupon_id", "customer_id", "policy_id")})
+        coupons = coupons.astype({k: "string" for k in ("coupon_id", "customer_id", "policy_id", "received_session_id")
+                                  if k in coupons})
     return {
         "customers": tables["customers"].set_index("customer_id"),
         "products": tables["products"].set_index("product_id").sort_index(),
