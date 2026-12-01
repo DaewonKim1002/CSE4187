@@ -294,6 +294,11 @@ def redefine_outcomes(tables, metadata, outcome_days=28, shopping_model=None, vi
                     baseline = diagnostics[baseline_column]
                     fraction = np.asarray(short_contact_fractions) if outcome_days < contact_days else 1.
                     marginal = (baseline * np.asarray(shares) + (probability - baseline) * fraction).clip(0., 1.)
+                if (prefix == "coupon" and metadata.get("coupon_receipt_contract") == "next_visit_v1"
+                        and "response_type" in diagnostics):
+                    # ST/P always make the day-0 coupon visit (next_visit_v1), so they return within any window.
+                    from .coupon_receipt import MUST_VISIT_TYPES
+                    marginal = np.where(diagnostics.response_type.isin(MUST_VISIT_TYPES), 1., np.asarray(marginal, float))
                 diagnostics[f"{prefix}_return_probability_{int(outcome_days)}d"] = marginal
         result["diagnostics"] = diagnostics
         required = {f"no_coupon_return_probability_{int(outcome_days)}d", f"coupon_return_probability_{int(outcome_days)}d"}

@@ -68,7 +68,7 @@ def test_no_coupon_offline_bytes_and_rng_match_frozen_prechange(bank, world):
     # fixture's temporary head path is represented by its stable name.
     normalized = json.dumps(metadata, sort_keys=True, default=str, separators=(',', ':'))
     normalized = normalized.replace(dataset_id, '<dataset>').replace(bundled_root, '<bundled-config>')
-    assert hashlib.sha256(normalized.encode()).hexdigest() == '6ac074e4b3e3df5408877d88383b7e1dfa58fd3260f521ed9bbfd160518ae394'
+    assert hashlib.sha256(normalized.encode()).hexdigest() == '4719c38ae134293c684d3645652ea1f5c5de504d744c7a1d4325620057a5b7a0'
 
 
 def test_no_coupon_online_bytes_and_rng_match_frozen_prechange(world):

@@ -107,3 +107,24 @@ def test_checkout_fulfillment_rejects_a_different_cart_expiry():
         MainCampaignEnv(config, warmup_days=28, min_history_days=0, horizon_days=7)
     with pytest.raises(ValueError, match='(fulfillment|inventory contract).*cart expiry'):
         EcommerceSimulator(config).generate(n_customers=8, weeks=104)
+
+
+def test_next_visit_st_p_coupon_return_probability_survives_outcome_redefinition():
+    """Issue #29: ST/P always make the day-0 coupon visit, so their coupon 4-week return stays exactly 1."""
+    from simulate.v4.simulator.coupon_receipt import MUST_VISIT_TYPES
+    # generate() already ran redefine_outcomes() before returning; the saved diagnostics are checked.
+    result = EcommerceSimulator(load_config(POPULATION_CONFIG)).generate(n_customers=128, months=3, seed=42)
+    assert result.metadata["coupon_receipt_contract"] == "next_visit_v1"
+    diagnostics = result.tables["diagnostics"].set_index("customer_id")
+    treated = result.tables["treatments"].set_index("customer_id").treatment.eq(1)
+    column = next(name for name in diagnostics if name.startswith("coupon_return_probability_"))
+    must = diagnostics.response_type.isin(MUST_VISIT_TYPES)
+    assert must.any() and (must & treated.reindex(diagnostics.index)).any()
+    assert diagnostics.loc[must, column].eq(1.).all()
+    assert diagnostics.loc[~must, column].lt(1.).any()
+    # The preserved probability agrees with the realized labels: every treated ST/P visited and is retained.
+    labels = result.tables["labels"].set_index("customer_id")
+    visited = must & treated.reindex(diagnostics.index)
+    assert labels.loc[visited[visited].index, "retained"].eq(1).all()
+    coupons = result.tables["coupons"].set_index("customer_id")
+    assert coupons.loc[visited[visited].index, "received_session_id"].notna().all()
