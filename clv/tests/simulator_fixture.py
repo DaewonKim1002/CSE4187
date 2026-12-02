@@ -23,10 +23,24 @@ def import_simulator():
     return POPULATION_CONFIG, EcommerceSimulator, materialize_features
 
 
-def generate(folder: Path, n_customers: int = 60, months: int = 24, seed: int = 17) -> tuple[Path, Path]:
-    """``dataset/``(raw.sqlite와 부속 파일)와 ``features/``(KIT39 + weekly_panel)를 쓰고 두 경로를 반환한다."""
-    config, EcommerceSimulator, materialize_features = import_simulator()
-    result = EcommerceSimulator(config).generate(n_customers=n_customers, months=months, seed=seed)
+def other_checkout_config(folder: Path) -> dict:
+    """동봉 설정을 ``folder``로 복사해 읽는다. 내용은 같고 자산의 절대 경로만 달라, 다른 경로에 받은 시뮬레이터를 흉내 낸다."""
+    import shutil
+
+    config, _, _ = import_simulator()
+    from simulate.v4.configuration import load_config
+    shutil.copytree(config.parent, folder)
+    return load_config(config, assets_root=folder)
+
+
+def generate(folder: Path, n_customers: int = 60, months: int = 24, seed: int = 17, config=None) -> tuple[Path, Path]:
+    """``dataset/``(raw.sqlite와 부속 파일)와 ``features/``(KIT39 + weekly_panel)를 쓰고 두 경로를 반환한다.
+
+    ``config``를 주면 동봉 설정 대신 그 설정(``other_checkout_config``)으로 만든다.
+    """
+    bundled, EcommerceSimulator, materialize_features = import_simulator()
+    result = EcommerceSimulator(config if config is not None else bundled).generate(
+        n_customers=n_customers, months=months, seed=seed)
     dataset = folder / "dataset"
     result.save(dataset)
     materialize_features(dataset, folder / "features")

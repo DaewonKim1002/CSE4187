@@ -7,7 +7,7 @@
 # 사용: clv/scripts/retrain_on_simulator.sh <시뮬레이터 checkout의 simulator 디렉터리> <출력 루트>
 #   예: clv/scripts/retrain_on_simulator.sh ../CSE4187-sim/simulator results/retrain
 #   PYTHON 환경 변수로 인터프리터를 바꿀 수 있다(기본 python). PACKAGE=0이면 패키징을 건너뛴다.
-#   완료된 단계는 건너뛴다(이어 달리기). 데이터 생성에 시드당 30분 안팎이 걸리므로 tmux 안에서 실행한다.
+#   끝난 단계는 건너뛴다(이어 달리기). 데이터 생성이 오래 걸리므로(5bbc3f3에서 두 seed 동시 실행에 4시간 40분쯤) tmux 안에서 실행한다.
 set -euo pipefail
 [ $# -eq 2 ] || { sed -n '2,10p' "$0"; exit 2; }
 py=$(command -v "${PYTHON:-python}") || { echo "python not found: ${PYTHON:-python}" >&2; exit 2; }
@@ -26,7 +26,7 @@ log() { echo "[$(date -Is)] $*"; }
 # $1이 있고 나머지 파일보다 새로우면 참(번들이나 평가 데이터를 다시 만들면 그 평가·비교 결과도 다시 만든다).
 fresh() { local file=$1; shift; [ -f "$file" ] || return 1; for dep; do [ "$file" -nt "$dep" ] || return 1; done; }
 
-# 다른 학습 결과가 같은 이름으로 패키징돼 있으면 40분을 쓰기 전에 멈춘다.
+# 같은 이름으로 패키징된 번들이 이번 학습 결과와 다르면 몇 시간짜리 생성을 시작하기 전에 멈춘다.
 if [ "${PACKAGE:-1}" != 0 ] && [ -d "$artifact" ] \
    && ! cmp -s "$out/bundle-extended/model_card.json" "$artifact/model_card.json"; then
   log "$artifact already holds another bundle; remove it yourself or run with PACKAGE=0"; exit 1

@@ -143,6 +143,32 @@ def test_training_registry_and_reports(trained):
     assert splits["customer_id"].is_unique
 
 
+def test_training_records_the_bootstrap_selection(raw_dir, tmp_path, monkeypatch):
+    """Validation 고객이 충분하면 train()이 bootstrap 동률 판정 표를 registry와 README 문구에 남긴다."""
+    pytest.importorskip("xgboost")
+    from functools import partial
+
+    import clv.pipeline
+    from clv.scripts.package_bundle import _final_rule, _readme
+
+    # 작은 Fixture에서도 동률 판정을 하게 최소 인원만 낮춘다. 기본값은 함수를 정의할 때 정해져 상수를 바꿔서는 안 된다.
+    monkeypatch.setattr(clv.pipeline, "select_final_model", partial(select_final_model, min_customers=2))
+    output = tmp_path / "clv"
+    registry = train(raw_dir / "features", raw_dir / "dataset", output,
+                     CLVConfig.from_dict({**FAST, "final_tie_bootstrap": 200, "seed": 7}))
+    selection = registry["final_selection"]
+    assert selection["draws"] == 200 and selection["seed"] == 7 and selection["min_customers"] == 2
+    assert selection["customers"] == registry["split_counts"]["validation"]
+    assert selection["chosen"] == registry["final_model"] and registry["selection"] == selection["rule"]
+    assert [row["model"] for row in selection["table"]] == registry["trained_models"]
+    assert all("tied_with_best" in row for row in selection["table"])
+    assert [row["model"] for row in selection["table"] if row["selected"]] == [registry["final_model"]]
+    assert "bootstrap 200회" in _final_rule(registry)
+    card = json.loads((output / "model_card.json").read_text())
+    text = _readme("example", card, registry, None, None, None, None)
+    assert "## 52주 최종 모델 선택(Validation 고객)" in text and f"(`{selection['best']}`)과의 차이" in text
+
+
 def test_evaluate_reproduces_training_test_metrics(trained, raw_dir):
     output, registry = trained
     report = evaluate(raw_dir / "features", raw_dir / "dataset", output)

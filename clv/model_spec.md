@@ -26,7 +26,7 @@ CLV 예측 기간은 팀 합의로 **52주(364일)**로 통일했다. 공식 요
 | 예측 구간 | `[t0, t0 + 52주)` | `[t0, t0 + 4주)` = 28일 |
 | 학습 모집단 | Control | Control 중 4주 관측이 완전하고 4주 안에 구매한 고객 |
 | 금액 기준 | 할인 후 실결제액 | 할인 전 총구매액 |
-| 의미 | 쿠폰을 보내지 않았을 때의 장기 고객가치 | 쿠폰을 보내지 않았을 때, 구매한다면 기대되는 단기 구매 규모 |
+| 의미 | 쿠폰을 보내지 않았을 때의 장기 고객가치 | 쿠폰을 보내지 않았을 때 구매하는 경우의 단기 구매 규모 |
 | 대상 정의 ID | `clv_paid_amount_52w_v1` | `gross_amount_4w_if_purchase_v1` |
 | 모델 | Baseline, BG/NBD + Gamma-Gamma, XGBoost, 두 파트 XGBoost를 모두 저장하고 Validation 고객으로 기본 모델을 고른다([readme 모델 절](readme.md#모델)) | 후보 넷을 모두 저장하고 교차검증 1-표준오차 규칙으로 기본 모델을 고른다(아래) |
 
@@ -114,7 +114,7 @@ predicted_gross_4w_if_purchase(x) = E[ 4주 할인 전 총구매액 | 4주 안�
 | 정책 | 정의 | 쓰는 곳 |
 | --- | --- | --- |
 | `control_no_coupon` | `treatment == 0`이고 52주 정답 구간의 관측 주에 발송된 쿠폰이 0건인 고객. Treatment와 배정 값이 없는 고객은 `unused` | 새 학습의 기본값, 현재 전달 번들(`artifacts/population-104w-n20000-seed42-none-5bbc3f3`) |
-| `observed_experiment_mix` | 배정과 무관하게 모든 고객. 정답에 학습 실험의 쿠폰 효과가 섞인다 | 이전 전달 번들(`artifacts/population-24m-n20000-seed42`) |
+| `observed_experiment_mix` | 배정과 무관하게 모든 고객. 정답에 학습 실험의 쿠폰 효과가 섞인다 | 첫 전달 번들(`artifacts/population-24m-n20000-seed42`) |
 
 - 정책은 고객 분할 **전에** 한 번 적용하고(`population.policy_mask`), 52주 모델 4종과 4주 모델이 같은 결과를 쓴다.
 - 정책은 학습·선택·평가 대상만 정한다. 최종 추론은 Treatment와 Control을 포함한 전체 고객을 예측한다.
@@ -147,8 +147,8 @@ predicted_gross_4w_if_purchase(x) = E[ 4주 할인 전 총구매액 | 4주 안�
 식별·시간 키는 기존 Feature Store 계약을 그대로 쓴다. 키는 `dataset_id`, `customer_id`, `as_of_at`, `reference_week`,
 `snapshot_id`이고, `t0 = as_of_at`이며 서울 월요일 00:00이어야 한다.
 
-최종 시뮬레이터(`main` 5bbc3f3) 출력에서 확인한 원천 열과 내부 이름은 다음과 같다. 원천 이름을 바꿀 때는
-`schema.py`의 매핑과 `adapter.py`만 고친다.
+아래는 최종 시뮬레이터(`main` 5bbc3f3) 출력에서 확인한 원천 열과 내부 이름이다. 원천 열 이름이 바뀌면 `schema.py`의
+매핑과 `adapter.py`만 고치면 된다.
 
 | 내부 이름 | 원천 열(`weekly_panel.parquet`) | 용도 |
 | --- | --- | --- |
@@ -157,13 +157,15 @@ predicted_gross_4w_if_purchase(x) = E[ 4주 할인 전 총구매액 | 4주 안�
 | `purchases` | `purchases` | 4주 구매 횟수 |
 | `coupons` | `coupons_sent` | Control에 쿠폰이 발송되지 않았는지 확인 |
 | `treatment` | `treatment`(0 = Control). `group`이 있으면 `"control"`과 일치해야 함 | 학습 모집단 정책 |
-| `assigned_at`, `as_of_at` | 같은 이름 | 진단(4주 구간 안 배정 여부), 기본 기준시점 |
+| `assigned_at`, `as_of_at` | 같은 이름 | 진단(4주 구간 안 배정 여부), 기본 기준 시각 |
 | 원장 `gross_amount` | `orders.gross_minor` | 4주 정답 원장 대조 |
 
-시뮬레이터는 `main` 5bbc3f3을 최종으로 정했다. 시뮬레이터를 다시 바꾸게 되면 재학습 전에 다음을 확인한다. 새 열은 임의로 가정하지 않았다.
+시뮬레이터는 `main` 5bbc3f3으로 확정했다. 그래도 다시 바뀌면 재학습하기 전에 아래를 확인한다. 여기 없는 열은 있다고
+가정하지 않았다.
 
-1. 배정 규약: 고객당 한 번 배정, `treatment` 0/1, `group` 표기, `assignment_probability` 0.5 고정. 다중 처치군이나 고객별
-   배정 확률이 생기면 Control 정의와 표본 가중을 다시 정한다.
+1. 배정 규약: 고객당 한 번 배정, `treatment` 0/1, `group` 표기. `assignment_probability`는 쿠폰 방식에 따라 다르다(`auto`
+   0.5, `none` 0, `assign`은 발송 인원 ÷ 전체, 고객을 직접 지정하면 1 또는 0). 다중 처치군이 생기면 Control 정의와 표본
+   가중을 다시 정한다.
 2. Control에 정답 구간 중 쿠폰이 발송될 수 있는지(현재 0건). 시뮬레이터의 '수령'은 방문해서 쿠폰을 받은 것이라 CLV는 발송 여부(`coupons_sent`)로 본다.
 3. 할인 전 총구매액에 반품·취소를 반영하는지와, 반영한다면 차감 시점.
 4. 쿠폰 유효기간 28일과 Uplift 구간(4주)이 유지되는지. 바뀌면 `schema.GROSS_WEEKS`를 함께 바꾼다.
@@ -186,8 +188,8 @@ KRW 환산·환율 적용·원화 예산과의 정합성은 CLV 범위에서 제
   남기고, 형식 3부터 4주 후보 넷과 그 선택 표를 남긴다. clv 0.5.0부터는 52주 최종 모델 선택 표(`final_selection`)도
   `registry.json`에 남긴다.
 - 시뮬레이터가 바뀌면 `clv/scripts/retrain_on_simulator.sh`가 데이터 생성부터 패키징까지 다시 한다(readme 참조).
-- 번들만 다시 학습하는 명령은 다음과 같다. 이미 번들이 있는 디렉터리에는 `--overwrite` 없이 쓰지 않는다.
-  `--require-gross-4w`는 4주 모델을 학습하지 못하면 아무것도 저장하지 않게 한다.
+- 번들만 다시 학습할 때는 아래 명령을 쓴다. 이미 번들이 있는 디렉터리에는 `--overwrite`를 줘야 쓴다.
+  `--require-gross-4w`를 주면 4주 모델을 학습하지 못했을 때 아무것도 저장하지 않는다.
 
   ```bash
   # --cutoff를 생략하면 실험 기준 시각(as_of_at)이다. 104주 데이터는 2024-12-30이다.

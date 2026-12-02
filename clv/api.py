@@ -4,7 +4,7 @@
 
 * ``predicted_clv_12m``: ``t0``부터 **52주(364일)** 동안의 할인 후 실결제액 합. 열 이름은 호환성 때문에 유지하는
   이름이며 달력 12개월이 아니다. 새 학습(``control_no_coupon``)에서는 쿠폰을 보내지 않았을 때의 값이다.
-* ``predicted_gross_4w_if_purchase``: ``t0``부터 **4주** 안에 한 번 이상 구매한다면 기대되는 할인 전 총구매액
+* ``predicted_gross_4w_if_purchase``: ``t0``부터 **4주** 안에 한 번 이상 구매하는 경우의 할인 전 총구매액 기댓값
   (반복 주문 포함). 4주 모델이 없는 번들(이전 전달 번들)에서는 결측이며 ``gross_4w_status``로 상태를 알린다.
 
 결과 파일만 읽을 때::
@@ -38,7 +38,8 @@ from .bundle import (
 from .config import POPULATION_POLICIES, CLVConfig, load_config
 from .gross4w import GROSS_CANDIDATES
 from .inference import (
-    GROSS_STRATEGY_COLUMNS, STRATEGY_COLUMNS, CLVModel, StrategyPredictions, load_strategy_predictions,
+    GROSS_STRATEGY_COLUMNS, STRATEGY_COLUMNS, STRATEGY_KEY_COLUMNS, CLVModel, StrategyPredictions,
+    load_strategy_predictions,
 )
 from .pipeline import evaluate, run, train, write_predictions
 from .schema import GROSS_PREDICTION_COLUMN, HIGH_VALUE_COLUMN, OUTPUT_COLUMNS, PREDICTION_COLUMN, SEOUL
@@ -50,7 +51,7 @@ __all__ = [
     "load_model", "CLVModel", "predict_clv", "model_info", "HANDOFF_BUNDLE",
     # 전략 모듈 입력
     "predict_for_strategy", "StrategyPredictions", "load_strategy_predictions", "STRATEGY_COLUMNS",
-    "GROSS_STRATEGY_COLUMNS",
+    "STRATEGY_KEY_COLUMNS", "GROSS_STRATEGY_COLUMNS",
     # 결과 파일
     "load_clv_predictions", "write_predictions",
     # 계약 상수

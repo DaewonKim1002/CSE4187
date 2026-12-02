@@ -10,7 +10,7 @@
 - 고객마다 두 값을 낸다.
   - `predicted_clv_12m`: 기준 시각부터 **52주** 동안의 결제액(할인 후). 열 이름의 `12m`은 기존 계약과 맞추려고
     남겨 둔 것이고, 기간은 달력 12개월이 아니라 52주다(팀 합의, [model_spec.md 0장](model_spec.md#0-문서의-성격)).
-  - `predicted_gross_4w_if_purchase`: 4주 안에 구매한다면 기대되는 할인 전 총구매액. 별도 batch로 준다.
+  - `predicted_gross_4w_if_purchase`: 4주 안에 구매하는 경우의 할인 전 총구매액 기댓값. 별도 batch로 준다.
 - 쿠폰을 보내지 않은 고객(Control)만으로 학습했다(`policy_condition = control_no_coupon`). 예측값은 "쿠폰을 보내지
   않았을 때"의 값이다.
 - 예측에는 같은 데이터셋의 `features/`(Feature Store와 주간 패널)와 `dataset/`(raw.sqlite)가 모두 필요하다.
@@ -44,19 +44,21 @@
 
 ```python
 from clv.api import HANDOFF_BUNDLE, predict_for_strategy
-from final_strategy.inputs import PredictionBatch, load_feature_store
-from final_strategy.validation import PredictionMetadata
+from final_strategy import PredictionBatch, load_feature_store
 
-DATA = "results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed43-none"   # 학습에 안 쓴 데이터(7장)
+DATA = "results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed43-none"   # 학습에 쓰지 않은 데이터(7장)
 
 clv = predict_for_strategy(f"{DATA}/features", ledger=f"{DATA}/dataset", model_dir=HANDOFF_BUNDLE,
                            require_control_only=True, require_gross_4w=True)
-batch = PredictionBatch(clv.frame, PredictionMetadata(**clv.metadata))
 features = load_feature_store(f"{DATA}/features")
+predictions = {   # churn·uplift batch를 더해 final_strategy.build_decisions(features, predictions, config)에 넘긴다
+    "clv": PredictionBatch(clv.frame, clv.metadata, clv.producer_metadata),
+    "gross_4w": PredictionBatch(clv.gross_4w, clv.gross_4w_metadata, clv.producer_metadata),
+}
 ```
 
-- `clv.frame`은 Feature Store의 모든 `(dataset_id, customer_id, as_of_at)` 행을 같은 순서로 한 번씩 덮는다. 고객을
-  빼거나 0으로 채우지 않는다.
+- `clv.frame`에는 Feature Store의 `(dataset_id, customer_id, as_of_at)` 행이 빠짐없이, 같은 순서로 한 번씩 들어 있다.
+  고객을 빼거나 값을 0으로 채우지 않는다.
 - `clv.gross_4w`는 같은 행·같은 키의 4주 batch이고, 그 메타데이터는 `clv.gross_4w_metadata`다.
 - `require_control_only=True`는 Control-only 번들이 아니면 멈춘다. `require_gross_4w=True`는 4주 모델이 없으면 멈춘다.
 - `final_strategy/weekly_prediction_adapter.py`는 `require_control_only=True`로 이 함수를 부른다.
@@ -64,10 +66,13 @@ features = load_feature_store(f"{DATA}/features")
 ### 명령행
 
 ```bash
+DATA=results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed43-none
 python -m clv strategy --features $DATA/features --ledger $DATA/dataset \
-  --model-dir clv/artifacts/population-104w-n20000-seed42-none-5bbc3f3 --require-control-only --require-gross-4w \
+  --model-dir clv/artifacts/population-104w-n20000-seed42-none-5bbc3f3 --require-control-only \
   --output results/clv_strategy_predictions.parquet
 ```
+
+CLI에는 `--require-gross-4w`가 없다. 4주 batch가 만들어졌는지는 출력의 `gross_4w_status`로 확인한다.
 
 `results/clv_strategy_predictions.parquet`(frame), `_metadata.json`(메타데이터·체크섬), `_audit.csv`,
 `_gross_4w.parquet`(4주 batch)가 생긴다. 다시 읽을 때는 `clv.api.load_strategy_predictions(path)`를 쓴다(체크섬 대조).
@@ -98,22 +103,27 @@ some = model.predict(f"{DATA}/features", f"{DATA}/dataset", customers=["U0000001
 | `unused` | 이 모델이 본 적 없는 고객(다른 데이터셋이면 전원) | 허용 |
 
 - 평가 데이터는 **seed를 바꿔** 만든다(예: seed 43). 고객 ID는 데이터셋마다 다시 매겨지지만 `dataset_id`로 구분된다.
-- seed 42 데이터만 써야 하면 Test 고객만 골라 넘긴다. 이 표는 manifest 행 수와 달라 `load_feature_store`를 다시
-  통과하지 못하므로, 전략 모듈도 같은 고객으로 걸러 써야 한다.
+- seed 42 데이터밖에 쓸 수 없으면 Test 고객만 골라 넘긴다. 이렇게 줄인 표는 manifest와 행 수가 달라
+  `load_feature_store`로 다시 읽을 수 없으니, 전략 모듈에서도 Feature Store를 같은 고객으로 걸러서 쓴다.
 
   ```python
   import pandas as pd
   from clv.api import HANDOFF_BUNDLE, load_model, predict_for_strategy
   D42 = "results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed42-none"
   store = pd.read_parquet(f"{D42}/features/feature_store.parquet")
-  roles = load_model(HANDOFF_BUNDLE).training_roles(store["dataset_id"].iloc[0], store["customer_id"])
+  roles = load_model(HANDOFF_BUNDLE).training_roles(store["dataset_id"].iloc[0], store["customer_id"],
+                                                    raw_database_sha256=store["raw_database_sha256"].iloc[0])
   clv = predict_for_strategy(store.loc[roles.eq("test").to_numpy()], weekly=f"{D42}/features",
                              ledger=f"{D42}/dataset", model_dir=HANDOFF_BUNDLE)   # DataFrame이면 weekly 필수
   ```
-- seed·시뮬레이터 코드·설정이 학습 데이터와 모두 같고 `dataset_id`만 다르면(고객 수, 쿠폰 방식, 고객 ID 접두어만
-  바꿔 다시 만든 경우) 같은 고객 이력이 다시 생성된 것이다. 역할 표로는 `unused`로 보이므로 이 경우도 오류를 낸다.
+- 학습 데이터셋인지는 `dataset_id`와 `raw_database_sha256` 중 하나라도 학습 데이터와 같은지로 판단한다. `dataset_id`에는
+  시뮬레이터 checkout 경로가 반영돼, 같은 데이터를 다른 경로에서 다시 만들면 ID만 달라진다.
+- 둘 다 달라도 seed와 시뮬레이터 코드가 학습 데이터와 같으면 학습 고객의 이력이 그대로 다시 만들어진 것이다(고객 수,
+  쿠폰 방식, 고객 ID 접두어만 바꾼 경우). 역할 표로는 전원 `unused`로 보이므로 이때도 오류를 낸다.
 - `allow_training_customers=True`(CLI `--allow-training-customers`)는 개발 중 배선 확인용이다. 결과는 만들지만
   `producer_metadata["warnings"]`에 겹친 내용을 남긴다.
+- `model.predict`, `predict_clv`, `python -m clv predict`는 학습 고객인지 확인하지 않고 `clv_training_role`도 붙이지
+  않는다. 대시보드·분석용이다. 전략 평가에 넣을 예측은 `predict_for_strategy`로 만든다.
 - Churn·Uplift 모델의 학습 고객과 겹치는지는 각 모델이 따로 확인한다.
 
 ## 4. API
@@ -122,14 +132,15 @@ some = model.predict(f"{DATA}/features", f"{DATA}/dataset", customers=["U0000001
 
 | 함수 | 용도 | 반환 |
 | --- | --- | --- |
-| `predict_for_strategy(features, weekly=None, ledger=None, model_dir="results/clv", model=None, gross_4w_model=None, output=None, allow_training_customers=False, require_gross_4w=False, require_control_only=False)` | 전략 모듈 입력 batch(4주 batch 포함) | `StrategyPredictions` |
+| `predict_for_strategy(features, weekly=None, ledger=None, model_dir="results/clv", model=None, output=None, allow_training_customers=False, require_gross_4w=False, require_control_only=False, gross_4w_model=None, **options)` | 전략 모듈 입력 batch(4주 batch 포함) | `StrategyPredictions` |
 | `load_strategy_predictions(path)` | 저장한 batch를 체크섬 대조 후 읽기 | `StrategyPredictions` |
 | `load_model(model_dir="results/clv", model=None, gross_4w_model=None)` | 번들을 체크섬 대조 후 불러오기 | `CLVModel` |
 | `model_info(model_dir, model=None, gross_4w_model=None)` | 모델·버전·학습 데이터·지표·선택 규칙 요약 | dict |
-| `predict_clv(weekly, ledger=None, model_dir=..., reference_week=None, model=None, gross_4w_model=None, output=None, customers=None, require_gross_4w=False)` | 고객별 52주·4주 예측(CSV 저장 선택) | DataFrame |
+| `predict_clv(weekly, ledger=None, model_dir="results/clv", reference_week=None, model=None, output=None, customers=None, require_gross_4w=False, gross_4w_model=None, **options)` | 고객별 52주·4주 예측(CSV 저장 선택) | DataFrame |
 | `load_clv_predictions(path)` | 예측 CSV를 자료형 맞춰 읽기 | DataFrame |
 | `train_clv`, `evaluate_clv`, `run_clv` | 학습·평가·일괄 실행. 번들이 이미 있는 곳에는 `overwrite=True` 없이 쓰지 않는다 | dict |
 
+- `model_dir` 뒤의 인자는 이름으로 넘긴다. `**options`는 `verify_checksum`, `currency`, `amount_unit`, `strict`다.
 - `features`: `feature_store.parquet`, 그 디렉터리, 또는 키 8열(`STRATEGY_KEY_COLUMNS`)이 있는 DataFrame.
 - `weekly`: 생략하면 `features` 디렉터리의 `weekly_panel.parquet`. `features`가 DataFrame이면 꼭 넘긴다.
 - `ledger`: `dataset` 디렉터리나 `raw.sqlite`. 전달 번들은 주문 피처 때문에 반드시 필요하다.
@@ -143,7 +154,7 @@ some = model.predict(f"{DATA}/features", f"{DATA}/dataset", customers=["U0000001
 
 - 속성: `name`, `model_version`, `metadata`, `policy_condition`, `needs_ledger`, `training_reference_week`, `card`,
   `registry`, `gross_4w_name`, `gross_4w_default`, `gross_4w_models`, `gross_4w_status`, `gross_4w_metadata`
-- 메서드: `predict(...)`, `predict_for_strategy(...)`, `info()`, `training_roles(dataset_id, customer_ids)`
+- 메서드: `predict(...)`, `predict_for_strategy(...)`, `info()`, `training_roles(dataset_id, customer_ids, raw_database_sha256=None)`
 
 ### 멈추는 경우
 
@@ -169,10 +180,10 @@ some = model.predict(f"{DATA}/features", f"{DATA}/dataset", customers=["U0000001
 
 결과는 만들고 `producer_metadata["warnings"]`에 남긴다.
 
-- 입력 원장의 시뮬레이터 설정·코드 해시(`configuration_sha256`, `simulator_code_sha256`)가 학습 데이터와 다름.
-  다른 시뮬레이터로 만든 데이터라는 뜻이므로, 그 시뮬레이터로 다시 학습한 번들을 쓴다. 해시는 시뮬레이터 파일
-  내용으로 만들어 작은 수정에도 바뀌기 때문에 막지는 않는다.
-- 입력 데이터셋의 seed가 학습 데이터와 같음(코드나 설정이 달라 오류까지는 아닌 경우).
+- 입력 원장의 시뮬레이터 코드 해시(`simulator_code_sha256`)가 학습 데이터와 다름. 다른 시뮬레이터로 만든 데이터라는
+  뜻이므로, 그 시뮬레이터로 다시 학습한 번들을 쓴다. 엔진 파일 내용으로 만든 해시라 작은 수정에도 바뀌어서 막지는 않는다.
+  설정 해시(`configuration_sha256`)는 비교하지 않는다. checkout 절대 경로가 들어가 같은 커밋이라도 경로마다 값이 다르다.
+- 입력 데이터셋의 seed가 학습 데이터와 같음(시뮬레이터 코드가 다르거나 확인할 수 없어 오류까지는 아닌 경우).
 - 학습 때와 다른 CLV 버전이나 xgboost 버전으로 추론함.
 - `verify_checksum=False`(CLI `--skip-checksum`)로 파일 해시를 건너뜀.
 
@@ -180,7 +191,9 @@ some = model.predict(f"{DATA}/features", f"{DATA}/dataset", customers=["U0000001
 
 ### 전략 batch `frame`
 
-열 순서까지 고정이고 다른 열은 없다.
+열 순서까지 고정이고 다른 열은 없다. 순서는 `clv.api.STRATEGY_COLUMNS`와 같다: `dataset_id`, `customer_id`,
+`as_of_at`, `reference_week`, `snapshot_id`, `currency`, `amount_unit`, `raw_database_sha256`, `input_cutoff_at`,
+`prediction_end_at`, `predicted_clv_12m`. 아래 표는 자료형별로 묶은 것이다.
 
 | 열 | 자료형 | 내용 |
 | --- | --- | --- |
@@ -272,13 +285,16 @@ artifacts/population-104w-n20000-seed42-none-5bbc3f3/
 다시 만들고 체크섬으로 확인한다. 루트 `.gitignore`에 `results/`가 없으니 `git add .`를 하지 않거나 각자
 `.git/info/exclude`에 `/results/`를 넣는다.
 
-한 번에 생성·검증·학습·평가·패키징까지 하려면 재학습 스크립트를 쓴다. 생성이 시드당 4시간 40분쯤 걸리므로(두 seed를 동시에 돌린 시간) tmux에서
-돌린다. 끊겨도 다시 실행하면 끝난 단계는 건너뛴다.
+데이터 생성부터 검증·학습·평가까지 한 번에 하려면 재학습 스크립트를 쓴다. 두 seed를 동시에 만들어 4시간 40분쯤
+걸렸으니 tmux에서 돌린다. 중간에 끊겨도 다시 실행하면 끝난 단계는 건너뛴다.
 
 ```bash
 git worktree add ../CSE4187-sim-5bbc3f3 5bbc3f3        # 시뮬레이터를 이 커밋으로 고정
-PYTHON=python clv/scripts/retrain_on_simulator.sh ../CSE4187-sim-5bbc3f3/simulator results/retrain-main
+PACKAGE=0 PYTHON=python clv/scripts/retrain_on_simulator.sh ../CSE4187-sim-5bbc3f3/simulator results/retrain-main
 ```
+
+5bbc3f3 번들은 이미 저장소에 있으므로 `PACKAGE=0`으로 패키징을 건너뛴다. 빼면 같은 이름의 번들을 덮어쓰지 않으려고
+시작하자마자 멈춘다. 새 시뮬레이터 커밋으로 번들을 만들 때만 뺀다.
 
 데이터만 만들 때(시뮬레이터 5bbc3f3 checkout의 `simulator/`에서):
 
@@ -297,10 +313,11 @@ done
 | 42 | 학습(전달 번들) | `e66b7631a836121100d3d69b215e7e8e36cb5ddaec7858612d70f8e682d503c8` |
 | 43 | 평가(학습 미사용) | `076efe22e896e122ebb8a3b8cd1df7d5b73c1af7a6458461c52f6718f7d7876e` |
 
-- 생성 결과의 `dataset/raw.manifest.json`의 `database_sha256`이 위 값과 같아야 한다. 시뮬레이터는 커밋·설정·seed가
-  같으면 같은 raw.sqlite를 만든다.
+- 만든 데이터의 `dataset/raw.manifest.json`에 적힌 `database_sha256`이 위 값과 같은지 확인한다. 커밋, seed, 생성
+  옵션이 같으면 시뮬레이터는 같은 raw.sqlite를 만든다.
+- `dataset_id`와 `configuration_sha256`은 맞춰 보지 않는다. checkout 경로가 섞여 들어가 같은 데이터라도 경로마다 다르다.
 - 같은 커밋인데 다른 기계에서 체크섬만 다르면 번들은 그대로 쓴다. 이때도 Feature Store와 원장의 체크섬은 서로 맞아야 한다.
-- 시뮬레이터 커밋이 다르면 4장의 경고가 뜬다. 그 시뮬레이터로 스크립트를 다시 돌려 새 번들을 만든다
+- 시뮬레이터 엔진 코드가 다르면 4장의 경고가 뜬다. 그 시뮬레이터로 스크립트를 다시 돌려 새 번들을 만든다
   (`artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>`, 기존 번들은 덮어쓰지 않는다).
 - 공통 조건: 실험 기준 시각 `as_of_at = 2024-12-29T15:00:00Z`(서울 2024-12-30 월요일 00:00), 관측 기간
   2023-12-31T15:00Z ~ 2025-12-28T15:00Z(기준 시각 앞뒤 52주), 20,000명 전원 쿠폰 미발송, 실험 적격은 91일 이상 이력과
@@ -309,6 +326,7 @@ done
 번들만 다시 학습할 때(약 1분):
 
 ```bash
+D42=results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed42-none
 python -m clv train --weekly $D42/features --ledger $D42/dataset --require-gross-4w --output results/clv
 ```
 
@@ -335,14 +353,14 @@ python -m clv train --weekly $D42/features --ledger $D42/dataset --require-gross
 | 모델 | MAE | RMSE | R² | Spearman | 상위 20% 일치율 | 상위 20% 포착 가치 | 예측 평균 / 실제 평균 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Baseline | 15,195 | 61,448 | -6.8 | 0.353 | 0.46 | 0.57 | 3.03 |
-| BG/NBD + GG | 6,729 | 21,727 | 0.02 | 0.349 | 0.45 | 0.55 | 0.95 |
+| BG/NBD + GG | 6,729 | 21,727 | 0.02 | 0.349 | 0.45 | 0.54 | 0.95 |
 | XGBoost | 6,686 | 20,639 | 0.12 | 0.405 | 0.50 | 0.66 | 0.97 |
 | **두 파트 XGBoost(기본)** | 6,600 | 20,660 | 0.12 | 0.415 | 0.50 | 0.68 | 0.96 |
 
 - 상위 20% 일치율은 예측 상위 20%와 실제 상위 20%가 겹치는 비율, 포착 가치는 예측 상위 20%가 실제 결제액 합에서
   차지하는 비율이다.
 - 기본 모델은 Validation 고객 4,000명으로 골랐다(아래 표). 두 파트 XGBoost가 RMSE도 가장 낮았고, XGBoost는 RMSE 차이가
-  bootstrap 구간에서 0을 포함해 같은 수준이었지만 Spearman이 낮았다. 이 규칙은 seed 43 결과를 보기 전에 정했다.
+  bootstrap 구간에서 0을 포함해 같은 수준이었지만 Spearman이 낮았다. 이 규칙은 5bbc3f3 데이터를 만들기 전에 정했다.
 
   | 모델 | Validation RMSE | 기본과의 차이(95% 구간) | Spearman | 예측 평균 / 실제 평균 |
   | --- | ---: | --- | ---: | ---: |
@@ -380,7 +398,8 @@ seed 43에서 4주 안에 구매한 고객 1,681명이다. 실제 평균 12,163.
 
 ## 9. 한계
 
-- 한 batch는 한 데이터셋, 한 기준 시각이다. 기준 시각은 서울 월요일 00:00이어야 한다.
+- 한 batch는 한 데이터셋이다. 기준 시각은 여럿이어도 되고(모두 서울 월요일 00:00) 시각별로 따로 예측한다. 다만
+  `final_strategy` 주간 어댑터는 기준 시각이 하나인 batch만 받는다.
 - 전달 번들은 장바구니 스냅숏을 쓰므로 Feature Store `as_of_at`에서만 예측한다. 다른 시각이 필요하면 기본 17개
   피처로 다시 학습한다.
 - Control-only 번들은 쿠폰을 받지 않은 이력으로 학습했다. 쿠폰 발송 뒤의 시각을 `reference_week`로 직접 넘기면 발송군

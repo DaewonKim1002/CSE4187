@@ -4,8 +4,8 @@
 
 - **52주 CLV**(`predicted_clv_12m`): `t0`부터 52주 동안의 할인 후 결제액. Baseline, BG/NBD + Gamma-Gamma, XGBoost,
   두 파트 XGBoost를 학습하고 그중 하나를 기본으로 쓴다.
-- **4주 조건부 총구매액**(`predicted_gross_4w_if_purchase`): 4주 안에 구매한다면 기대되는 할인 전 총구매액. 후보 넷을
-  학습하고 그중 하나를 기본으로 쓴다.
+- **4주 조건부 총구매액**(`predicted_gross_4w_if_purchase`): 4주 안에 구매하는 경우의 할인 전 총구매액 기댓값. 후보
+  넷을 학습하고 그중 하나를 기본으로 쓴다.
 
 > **CLV 예측을 가져다 쓰는 사람은 [api.md](api.md)부터 본다.** 전달 번들, `predict_for_strategy`, 평가 고객 규칙,
 > 출력 형식, 데이터 재현, 성능이 있다. 예측 대상과 Uplift 담당과의 합의는 [model_spec.md](model_spec.md)에 있다.
@@ -54,7 +54,11 @@ python -m clv evaluate --weekly $D/features --ledger $D/dataset --model-dir resu
 python -m clv predict  --weekly $D/features --ledger $D/dataset --model-dir results/clv --output results/clv_predictions.csv
 python -m clv strategy --features $D/features --ledger $D/dataset --model-dir results/clv --output results/clv_strategy.parquet
 python -m clv info     --model-dir results/clv
+python -m clv run      --weekly $D/features --ledger $D/dataset --output results/clv --predictions results/clv_predictions.csv
 ```
+
+- `run`은 학습·평가·예측을 한 번에 한다.
+- `predict --customers ids.txt`(한 줄에 ID 하나, 또는 `customer_id` 열이 있는 CSV)로 일부 고객만 예측한다.
 
 - `train --cutoff`로 기준 시각, `--config`로 JSON/YAML 설정(`clv:` 절 허용)을 정한다.
 - 미리 만든 설정: `configs/base_features.json`(기본 17개 피처), `configs/observed_experiment_mix.json`(배정군을 섞어
@@ -132,8 +136,8 @@ python -m clv info     --model-dir results/clv
 ## 모델
 
 - **Baseline**: `(net_spend_13w / 13) × 52`. 이력이 일부만 있는 고객은 관측 주 수로 나눈다.
-- **BG/NBD + Gamma-Gamma**: 주문 원장으로 Train 고객만 적합한다. 거래 단위는 서울 날짜별 주문 묶음, 시간 단위는 주,
-  보정 기간은 다른 모델과 같은 13주(`calibration="feature_window"`)다.
+- **BG/NBD + Gamma-Gamma**: Train 고객의 주문 원장으로 적합한다. 거래 단위는 서울 날짜 기준 하루치 주문 묶음, 시간
+  단위는 주다. 보정 기간은 다른 모델의 입력 구간과 같은 13주다(`calibration="feature_window"`).
   - 두 최적화가 수렴하지 않거나 모수가 양수가 아니거나 `q ≤ 1`이거나 수치 오류 고객이 1%를 넘으면 `rejected`로 남기고
     선택에서 뺀다. `a + b > 1000`, |corr(빈도, 금액)| > 0.3, 반복 구매 고객 30명 미만은 경고만 한다
     (`registry.json`의 `model_details.bgnbd_gg`).
@@ -143,18 +147,21 @@ python -m clv info     --model-dir results/clv
   - Lifetimes 0.11.3과 모수·기대 구매 수가 2% 안에서 맞는지 테스트한다(설치된 경우).
 - **XGBoost**: `objective`(squarederror, tweedie), `max_depth`, `min_child_weight`를 Validation RMSE로 고르고 조기 종료로
   트리 수를 정한 뒤 Train으로 다시 학습한다. seed와 `n_jobs=1`을 고정해 같은 입력이면 같은 예측이 나온다. 음수 예측은 0으로 자른다.
-- **두 파트 XGBoost**(`xgboost_two_part`): 52주 안 구매 확률 × 구매한다면 기대되는 결제액. 1파트는 학습 고객 전체로
+- **두 파트 XGBoost**(`xgboost_two_part`): 52주 안에 구매할 확률 × 구매하는 경우의 결제액 기댓값. 1파트는 학습 고객 전체로
   구매 여부를 분류하고(Validation 로그 손실로 선택), 2파트는 구매한 학습 고객만으로 금액을 회귀한다.
 - **52주 최종 모델**(`final_model="auto"`): Validation 고객만으로 고른다. Test는 보고에만 쓴다.
   1. Validation RMSE가 가장 낮은 모델을 기준으로 삼는다.
   2. 다른 모델과의 RMSE 차이를 같은 고객을 다시 뽑는 bootstrap(2,000회, `final_tie_bootstrap`)으로 계산한다. 95% 구간에
      0이 들어가면 기준 모델과 같은 수준으로 본다.
   3. 같은 수준인 모델 중 Validation Spearman이 가장 높은 모델을 고른다(같으면 RMSE가 낮은 쪽).
-  - 금액 오차는 RMSE로 본다. 최종 전략이 CLV 금액을 Uplift와 곱해 쓰기 때문이다. Spearman은 RMSE로 갈리지 않을 때만
-    쓴다. 이런 경우 재표본마다 같은 모델을 고르고, 순위로 정하는 상위 20% 구분과도 맞는다.
-  - Validation 고객이 1,000명보다 적으면 2·3단계를 건너뛰고 RMSE가 가장 낮은 모델을 고른다. 300명 표본에서는 오차가 10%
-    큰 BG/NBD도 같은 수준으로 잡혔다. 4주 모델의 1-표준오차 규칙(단순한 모델 우선)과 다른 것은 목적이 다르기 때문이다.
-    여기서는 표본이 바뀌어도 같은 모델을 고르는 것이 목적이다.
+  - 금액 오차는 RMSE로 본다. 최종 전략의 우선순위 점수(`priority_score = uplift × predicted_clv_12m`)가 CLV 금액을
+    그대로 곱해 쓰기 때문이다. Spearman은 RMSE로 우열이 갈리지 않는 모델 사이에서만 본다. 그래야 표본이 달라져도 같은
+    모델이 뽑히고, 순위로 정하는 상위 20% 구분과도 맞는다.
+  - Validation 고객이 1,000명보다 적으면 2·3단계를 건너뛰고 RMSE가 가장 낮은 모델을 고른다. 표본이 작으면 구간이
+    넓어져, 300명 표본에서는 오차가 10% 큰 BG/NBD까지 같은 수준으로 잡혔다.
+  - 4주 모델의 1-표준오차 규칙은 같은 수준이면 단순한 후보를 고르는데, 여기서는 Spearman이 높은 모델을 고른다. 4주
+    쪽은 잡음 수준의 차이라면 단순한 후보를 쓰려는 것이고, 여기는 표본이 바뀌어도 같은 모델이 뽑히게 하려는 것이라
+    기준이 다르다.
   - 선택 표(모델별 Validation RMSE, 기준과의 차이와 95% 구간, Spearman, 예측 평균/실제 평균)는 `registry.json`의
     `final_selection`에 있다. `final_tie_bootstrap: 0`이면 RMSE 최저만 본다. 이 설정 전에 만든 번들은 모두 그렇게 골랐다.
 - **4주 후보 넷**: Control 중 4주 안에 구매한 고객으로 학습한다. 52주 모델과 따로 학습하고 52주 값을 잘라 쓰지 않는다.
@@ -191,9 +198,13 @@ PYTHON=python clv/scripts/retrain_on_simulator.sh <시뮬레이터 checkout>/sim
 ```
 
 seed 42·43 데이터 생성과 검증, 확장·기본 번들 학습, seed 43 평가와 비교, `artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>`
-패키징까지 한 번에 한다. tmux에서 돌리고, 끊기면 다시 실행해 이어 간다. 같은 이름의 번들이 있으면 덮어쓰지 않는다.
-`PACKAGE=0`이면 패키징을 건너뛴다. 새 번들을 전달 번들로 쓰려면 `bundle.py`의 `HANDOFF_BUNDLE`을 바꾸고 문서 수치를
-갱신한다. 시뮬레이터는 `main` 5bbc3f3를 최종으로 정했다.
+패키징까지 한 번에 한다. tmux에서 돌리고, 끊기면 다시 실행해 이어 간다. 같은 이름의 번들이 있으면 덮어쓰지 않고
+시작할 때 멈춘다. 이미 패키징된 커밋으로 다시 돌릴 때는 `PACKAGE=0`을 붙여 패키징을 건너뛴다. 시뮬레이터는 `main`
+5bbc3f3으로 확정했다.
+
+새 번들을 전달 번들로 바꾸려면 `bundle.py`의 `HANDOFF_BUNDLE`, 그 이름과 기본 모델을 확인하는 테스트
+(`test_control_gross.py`, `test_simulator_integration.py`), 새 번들과 이전 번들 README의 상태 줄, 세 문서의 번들 이름과
+수치를 함께 고친다.
 
 ## 테스트
 

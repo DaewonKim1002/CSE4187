@@ -273,7 +273,8 @@ def test_same_seed_in_another_dataset_is_flagged(bundle, other_dataset):
 
 
 def test_simulator_fingerprint_flags_other_builds_and_regenerated_training_data(bundle):
-    """원장의 시뮬레이터 설정·코드 해시가 학습 데이터와 다르면 경고하고, seed까지 같으면 학습 데이터를 다시 만든 것으로 본다."""
+    """원장의 시뮬레이터 코드 해시가 학습 데이터와 다르면 경고하고, 코드 해시와 seed가 같으면 학습 데이터를 다시 만든
+    것으로 본다. 설정 해시는 checkout 경로에 따라 달라지므로 비교하지 않는다."""
     model = load_model(bundle)
     model.card["training_data"]["simulator"] = {"seed": 0, "configuration_sha256": "a", "simulator_code_sha256": "b"}
 
@@ -289,6 +290,8 @@ def test_simulator_fingerprint_flags_other_builds_and_regenerated_training_data(
     assert len(flagged(other_code)) == 1 and "simulator_code_sha256" in flagged(other_code)[0]
     assert not flagged(ledger(seed=0, configuration_sha256="a", simulator_code_sha256="b"))
     assert not flagged(ledger()) and not flagged(None)  # 해시가 없으면 비교하지 않는다
+    other_path = ledger(seed=0, configuration_sha256="z", simulator_code_sha256="b")
+    assert not flagged(other_path) and model._regenerated_training_data("another", pd.DataFrame(), other_path)
     same_build = ledger(seed=0, configuration_sha256="a", simulator_code_sha256="b")
     assert model._regenerated_training_data("another", pd.DataFrame(), same_build)
     assert not model._regenerated_training_data("another", pd.DataFrame(), other_code)
@@ -296,6 +299,8 @@ def test_simulator_fingerprint_flags_other_builds_and_regenerated_training_data(
                                                                                     simulator_code_sha256="b"))
     assert not model._regenerated_training_data("another", pd.DataFrame(), ledger(seed=0, configuration_sha256="a"))
     assert not model._regenerated_training_data(model.registry["provenance"]["dataset_id"], pd.DataFrame(), same_build)
+    trained_raw = model.card["training_data"]["raw_database_sha256"]
+    assert not model._regenerated_training_data("another", pd.DataFrame(), same_build, trained_raw)  # 학습 데이터셋 자체
 
 
 def test_four_week_candidates_are_saved_and_the_default_follows_the_one_se_rule(bundle):
@@ -341,3 +346,23 @@ def test_strategy_batch_can_use_any_four_week_candidate(bundle, other_dataset):
     summary = main(["info", "--model-dir", str(bundle), "--gross-4w-model", "xgboost_gamma_gross_4w"])
     assert summary["gross_4w"]["model_name"] == "xgboost_gamma_gross_4w"
     assert summary["gross_4w"]["default_model"] == default
+
+
+def test_training_dataset_is_recognised_by_raw_checksum_under_another_dataset_id(bundle, raw_dir):
+    """dataset_id가 달라도 원천 raw SQLite 체크섬이 학습 데이터와 같으면 학습 데이터셋이다(다른 경로에서 다시 만든 경우)."""
+    ids = _customers_with_history(raw_dir, bundle)
+    weekly = pd.read_parquet(raw_dir / "features" / "weekly_panel.parquet").assign(dataset_id="same-data-other-path")
+    population = _population(raw_dir, ids, dataset_id="same-data-other-path")
+    with pytest.raises(ValueError, match="never saw"):
+        predict_for_strategy(population, weekly, None, bundle)
+    result = predict_for_strategy(population, weekly, None, bundle, allow_training_customers=True)
+    splits = pd.read_csv(bundle / "splits.csv", dtype={"customer_id": str}).set_index("customer_id")["split"]
+    assert result.audit["clv_training_role"].tolist() == pd.Series(ids).map(splits).fillna("unused").tolist()
+    assert result.producer_metadata["training_overlap"]["same_dataset"] is True
+    model, raw = load_model(bundle), _raw_sha(raw_dir)
+    assert model.training_roles("same-data-other-path", ids).eq("unused").all()  # 체크섬을 주지 않으면 이전과 같다
+    assert model.training_roles("same-data-other-path", ids, raw_database_sha256=raw).ne("unused").any()
+    assert model.training_roles("same-data-other-path", ids, raw_database_sha256="0" * 64).eq("unused").all()
+    # 학습 데이터의 체크섬을 모르는 번들은 dataset_id로만 판정한다.
+    model.card["training_data"]["raw_database_sha256"] = None
+    assert not model.same_dataset("same-data-other-path", None) and not model.same_dataset("same-data-other-path", raw)

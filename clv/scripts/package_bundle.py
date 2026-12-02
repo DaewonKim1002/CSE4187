@@ -42,6 +42,10 @@ def _number(value, digits=0) -> str:
     return "–" if value is None else f"{value:,.{digits}f}"
 
 
+def _flag(value, yes: str, no: str, unknown: str) -> str:
+    return unknown if value is None else (yes if value else no)
+
+
 def _final_rule(registry: dict) -> str:
     """README에 쓰는 52주 최종 모델 선택 규칙 한 줄."""
     selection = registry.get("final_selection") or {"rule": registry.get("selection")}
@@ -61,8 +65,8 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
     skipped = registry.get("skipped_feature_groups") or []
     lines = [
         f"# {'전달' if HANDOFF_BUNDLE.name == name else '후보'} 번들 `{name}`", "",
-        "`clv/scripts/package_bundle.py`가 만든 문서다. 수치는 `model_card.json`, `registry.json`, "
-        "`reports/verification/`에서 그대로 옮겼다. 해석과 전달 여부는 사람이 판단해 덧붙인다.", "",
+        "이 문서는 `clv/scripts/package_bundle.py`가 만들었다. 수치는 `model_card.json`, `registry.json`, "
+        "`reports/verification/`에서 그대로 옮긴 것이고, 해석과 전달 여부는 사람이 따로 적는다.", "",
         (f"**상태: 전달 번들.** `clv.api.HANDOFF_BUNDLE`이 이 디렉터리다." if HANDOFF_BUNDLE.name == name else
          f"**상태: 후보.** 전달 번들(`clv.api.HANDOFF_BUNDLE` = `artifacts/{HANDOFF_BUNDLE.name}`)은 바꾸지 않았다. "
          "지금 쓰려면 `model_dir`로 이 디렉터리를 직접 넘긴다."), "",
@@ -76,15 +80,17 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
     if sources:
         lines += [f"시뮬레이터 커밋 `{(sources['simulator_commit'] or '?')[:7]}`의 실행이다.", "",
                   "| 용도 | 실행 | 검증 | `raw_database_sha256` | `dataset_id` |", "|---|---|---|---|---|"]
-        lines += [f"| {label} | `{run['run']}` | {run['valid']} | `{run['raw_database_sha256']}` | `{run['dataset_id']}` |"
+        lines += [f"| {label} | `{run['run']}` | {_flag(run['valid'], '통과', '실패', '확인 안 함')} | "
+                  f"`{run['raw_database_sha256']}` | `{run['dataset_id']}` |"
                   for label, run in sources["runs"].items()]
     else:
         lines += [f"학습 데이터 `{data['dataset_id']}`, `raw_database_sha256` `{data['raw_database_sha256']}`."]
     lines += [
         "", "## 학습", "",
         f"- 학습 코드 clv {code['clv_version']}, 커밋 `{(code['git_commit'] or '?')[:7]}`"
-        f"(clv 미커밋 변경 {code['clv_dirty']}), 번들 형식 {card['bundle_schema_version']}",
-        f"- 기준시점 t0 = {data['reference_week']}, 학습 정책 `{policy}`",
+        f"(clv 미커밋 변경 {_flag(code['clv_dirty'], '있음', '없음', '확인 불가')}), "
+        f"번들 형식 {card['bundle_schema_version']}",
+        f"- 기준 시각 t0 = {data['reference_week']}, 학습 정책 `{policy}`",
         f"- 예측 변수 {len(registry['predictors'])}개(`feature_set: {registry['config'].get('feature_set', 'base')}`), "
         f"빠진 묶음: {', '.join(skipped) if skipped else '없음'}",
         f"- 고객 분할 Train {split['train']:,}명, Validation {split['validation']:,}명, Test {split['test']:,}명",
@@ -115,10 +121,14 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
     final = registry.get("final_selection") or {}
     if final.get("draws") and final.get("table"):
         metric, column = final["metric"].upper(), f"validation_{final['metric']}"
+        # 모델 이름 뒤에 조사를 붙이지 않게 문장을 짠다(을/를이 이름마다 달라진다).
+        choice = (f"{metric}가 가장 낮은 모델이 같은 수준인 모델 가운데 Spearman도 가장 높아 그대로 골랐다"
+                  if final["chosen"] == final["best"] else
+                  f"그중 Spearman이 가장 높은 모델(`{final['chosen']}`)을 골랐다")
         lines += ["", "## 52주 최종 모델 선택(Validation 고객)", "",
-                  f"Validation {final['customers']:,}명. {metric}가 가장 낮은 `{final['best']}`와의 차이를 고객 단위 bootstrap "
-                  f"{final['draws']:,}회로 계산해 95% 구간에 0이 들어가면 같은 수준으로 보고, 그중 Spearman이 가장 높은 "
-                  f"`{final['chosen']}`를 골랐다(`registry.json`의 `final_selection`).", "",
+                  f"Validation {final['customers']:,}명. {metric}가 가장 낮은 모델(`{final['best']}`)과의 차이를 고객 단위 "
+                  f"bootstrap {final['draws']:,}회로 계산해 95% 구간에 0이 들어가면 같은 수준으로 본다. "
+                  f"{choice}(`registry.json`의 `final_selection`).", "",
                   f"| 모델 | Validation {metric} | 차이 | 95% 구간 | 같은 수준 | Spearman | 예측 평균 / 실제 평균 | 선택 |",
                   "|---|---|---|---|---|---|---|---|"]
         lines += [f"| `{row['model']}` | {_number(row[column])} | {_number(row['minus_best'])} | "
@@ -129,9 +139,9 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
     selection = gross.get("selection") or {}
     if selection.get("table"):
         lines += ["", "## 4주 조건부 총구매액 기본 모델", "",
-                  f"기본 모델 `{selection['chosen']}`. Train + Validation 구매 고객 {selection['customers']:,}명으로 "
-                  f"고객 단위 {selection['folds']}겹 교차검증을 {selection['repeats']}번 반복한 1-표준오차 규칙이다"
-                  "(`registry.json`의 `gross_4w.selection`). 다른 후보는 `gross_4w_model=`로 고른다.", "",
+                  f"기본 모델은 `{selection['chosen']}`다. Train + Validation 구매 고객 {selection['customers']:,}명으로 "
+                  f"고객 단위 {selection['folds']}겹 교차검증을 {selection['repeats']}번 반복하고 1-표준오차 규칙으로 "
+                  "골랐다(`registry.json`의 `gross_4w.selection`). 다른 후보를 쓰려면 `gross_4w_model=`에 이름을 준다.", "",
                   "| 후보(단순한 순서) | 교차검증 RMSE | 최선과의 MSE 차이 | 차이의 표준오차 | 1-SE 안 | 선택 |",
                   "|---|---|---|---|---|---|"]
         lines += [f"| `{row['model']}` | {_number(row['cv_rmse'])} | {_number(row['mse_minus_best'])} | "
@@ -144,7 +154,7 @@ def _readme(name: str, card: dict, registry: dict, sources: dict | None, holdout
                       f"{_number(metrics.get('spearman'), 3)}."]
     lines += ["", "## 파일", "",
               f"- 체크섬 대상 {len(card['files_sha256'])}개(`model_card.json`의 `files_sha256`), `model_card.json`, "
-              "`reports/evaluation.json`(학습 데이터 Test 분할 평가)",
+              "`reports/evaluation.json`(학습 데이터 Validation·Test 평가)",
               "- `reports/verification/`: 학습에 쓰지 않은 데이터 평가·비교와 데이터 출처",
               "- 패키징할 때 체크섬 대조와 52주·4주 모든 모델 로드를 확인했다.", ""]
     return "\n".join(lines)

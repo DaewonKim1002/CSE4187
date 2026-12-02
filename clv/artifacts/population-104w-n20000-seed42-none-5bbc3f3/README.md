@@ -1,6 +1,6 @@
 # 전달 번들 `population-104w-n20000-seed42-none-5bbc3f3`
 
-`clv/scripts/package_bundle.py`가 만든 문서다. 수치는 `model_card.json`, `registry.json`, `reports/verification/`에서 그대로 옮겼다. 해석과 전달 여부는 사람이 판단해 덧붙인다.
+이 문서는 `clv/scripts/package_bundle.py`가 만들었다. 수치는 `model_card.json`, `registry.json`, `reports/verification/`에서 그대로 옮긴 것이고, 해석과 전달 여부는 사람이 따로 적는다.
 
 **상태: 전달 번들.** `clv.api.HANDOFF_BUNDLE`이 이 디렉터리다. 최종 시뮬레이터(`main` 5bbc3f3)로 학습했다.
 
@@ -16,13 +16,13 @@ result = predict_for_strategy(FEATURES, ledger=DATASET, model_dir="clv/artifacts
 
 | 용도 | 실행 | 검증 | `raw_database_sha256` | `dataset_id` |
 |---|---|---|---|---|
-| 학습 | `population-104w-n20000-seed42-none` | True | `e66b7631a836121100d3d69b215e7e8e36cb5ddaec7858612d70f8e682d503c8` | `cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-041df107d87b563b-completion-8de9e6bc8e8f25c12b46949b2687a7d5fdda92be6c183a407adfa899baac059d` |
-| 평가 | `population-104w-n20000-seed43-none` | True | `076efe22e896e122ebb8a3b8cd1df7d5b73c1af7a6458461c52f6718f7d7876e` | `cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed43-n20000-22d34d78775969f4-completion-acddea6aee542b857061c3f27496145e5c911477e72135f94f9b986003389284` |
+| 학습 | `population-104w-n20000-seed42-none` | 통과 | `e66b7631a836121100d3d69b215e7e8e36cb5ddaec7858612d70f8e682d503c8` | `cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-041df107d87b563b-completion-8de9e6bc8e8f25c12b46949b2687a7d5fdda92be6c183a407adfa899baac059d` |
+| 평가 | `population-104w-n20000-seed43-none` | 통과 | `076efe22e896e122ebb8a3b8cd1df7d5b73c1af7a6458461c52f6718f7d7876e` | `cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed43-n20000-22d34d78775969f4-completion-acddea6aee542b857061c3f27496145e5c911477e72135f94f9b986003389284` |
 
 ## 학습
 
-- 학습 코드 clv 0.5.0, 커밋 `c3ef1b7`(clv 미커밋 변경 False), 번들 형식 3
-- 기준시점 t0 = 2024-12-30T00:00:00+09:00, 학습 정책 `control_no_coupon`
+- 학습 코드 clv 0.5.0, 커밋 `c3ef1b7`(clv 미커밋 변경 없음), 번들 형식 3
+- 기준 시각 t0 = 2024-12-30T00:00:00+09:00, 학습 정책 `control_no_coupon`
 - 예측 변수 38개(`feature_set: extended`), 빠진 묶음: 없음
 - 고객 분할 Train 12,000명, Validation 4,000명, Test 4,000명
 - 52주 최종 모델 `xgboost_two_part`(Validation RMSE가 가장 낮은 모델과 고객 단위 bootstrap 2,000회로 구분되지 않는 모델 중 Validation Spearman 최고, `registry.json`의 `final_selection`)
@@ -56,7 +56,7 @@ result = predict_for_strategy(FEATURES, ledger=DATASET, model_dir="clv/artifacts
 
 ## 52주 최종 모델 선택(Validation 고객)
 
-Validation 4,000명. RMSE가 가장 낮은 `xgboost_two_part`와의 차이를 고객 단위 bootstrap 2,000회로 계산해 95% 구간에 0이 들어가면 같은 수준으로 보고, 그중 Spearman이 가장 높은 `xgboost_two_part`를 골랐다(`registry.json`의 `final_selection`).
+Validation 4,000명. RMSE가 가장 낮은 모델(`xgboost_two_part`)과의 차이를 고객 단위 bootstrap 2,000회로 계산해 95% 구간에 0이 들어가면 같은 수준으로 본다. RMSE가 가장 낮은 모델이 같은 수준인 모델 가운데 Spearman도 가장 높아 그대로 골랐다(`registry.json`의 `final_selection`).
 
 | 모델 | Validation RMSE | 차이 | 95% 구간 | 같은 수준 | Spearman | 예측 평균 / 실제 평균 | 선택 |
 |---|---|---|---|---|---|---|---|
@@ -67,7 +67,7 @@ Validation 4,000명. RMSE가 가장 낮은 `xgboost_two_part`와의 차이를 �
 
 ## 4주 조건부 총구매액 기본 모델
 
-기본 모델 `xgboost_gross_4w`. Train + Validation 구매 고객 1,357명으로 고객 단위 5겹 교차검증을 3번 반복한 1-표준오차 규칙이다(`registry.json`의 `gross_4w.selection`). 다른 후보는 `gross_4w_model=`로 고른다.
+기본 모델은 `xgboost_gross_4w`다. Train + Validation 구매 고객 1,357명으로 고객 단위 5겹 교차검증을 3번 반복하고 1-표준오차 규칙으로 골랐다(`registry.json`의 `gross_4w.selection`). 다른 후보를 쓰려면 `gross_4w_model=`에 이름을 준다.
 
 | 후보(단순한 순서) | 교차검증 RMSE | 최선과의 MSE 차이 | 차이의 표준오차 | 1-SE 안 | 선택 |
 |---|---|---|---|---|---|
@@ -80,6 +80,6 @@ Validation 4,000명. RMSE가 가장 낮은 `xgboost_two_part`와의 차이를 �
 
 ## 파일
 
-- 체크섬 대상 15개(`model_card.json`의 `files_sha256`), `model_card.json`, `reports/evaluation.json`(학습 데이터 Test 분할 평가)
+- 체크섬 대상 15개(`model_card.json`의 `files_sha256`), `model_card.json`, `reports/evaluation.json`(학습 데이터 Validation·Test 평가)
 - `reports/verification/`: 학습에 쓰지 않은 데이터 평가·비교와 데이터 출처
 - 패키징할 때 체크섬 대조와 52주·4주 모든 모델 로드를 확인했다.

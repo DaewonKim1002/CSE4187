@@ -322,6 +322,21 @@ def test_legacy_bundle_reports_its_selection_rule():
     assert _final_rule({"config": {}, "selection": "lowest validation rmse"}) == "Validation RMSE 최저"
 
 
+COMMITTED_BUNDLES = sorted(path for path in HANDOFF_BUNDLE.parent.iterdir() if (path / "model_card.json").is_file())
+
+
+@pytest.mark.parametrize("bundle_dir", COMMITTED_BUNDLES, ids=lambda path: path.name)
+def test_every_committed_bundle_loads_all_models_with_checksums(bundle_dir):
+    """저장소의 모든 번들이 체크섬 대조를 통과하고 52주 모델과 4주 후보를 하나씩 모두 불러온다."""
+    pytest.importorskip("xgboost")
+    model = load_model(bundle_dir)
+    assert model.name == model.registry["final_model"]
+    for name in model.registry["trained_models"]:
+        assert load_model(bundle_dir, model=name).name == name
+    for name in model.gross_4w_models:
+        assert load_model(bundle_dir, gross_4w_model=name).gross_4w_name == name
+
+
 def test_existing_bundle_directory_is_not_overwritten(bundle, experiment):
     output, _ = bundle
     before = file_sha256(output / "model_card.json")
