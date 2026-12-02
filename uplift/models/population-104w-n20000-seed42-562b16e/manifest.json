@@ -1,0 +1,111 @@
+{
+  "format": "pickle",
+  "training_code_commit": "562b16e1e73e2c21f10f0b73157155ac45f49f52",
+  "dataset": {
+    "id": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-c5fa611c4616a1e2-completion-d7f3a3a56e8d7d746fa7f95e0d7d70fd3f8a54d9b2ca7f5bac835683bab6bf65",
+    "raw_database_sha256": "73da481a5a760db9590a9c46a0e580b6567a8a51fe46192542c1028b7b79f450",
+    "simulation_seed": 42,
+    "simulation_weeks": 104,
+    "customers": 20000,
+    "assignment_probability": 0.5,
+    "feature_version": "kit39-weekly-4-8-13w-v2",
+    "factual_tables_match_release": "https://github.com/HansDavidKim/CSE4187/releases/tag/sim-data-5bbc3f3",
+    "factual_tables_note": "events, sessions, orders, order_items, coupons, customers, lifecycle, labels and treatments have identical contents to the sim-data-5bbc3f3 release; only the private diagnostics column coupon_return_probability_28d (fix #29) and file bytes differ, so the raw SHA-256 differs"
+  },
+  "generation_wall_clock_seconds": {
+    "generate": 5940.7,
+    "validate_and_features": 933,
+    "train_all_models": 106
+  },
+  "outcome_horizon_weeks": 4,
+  "split": {
+    "seed": 0,
+    "train_customers": 14000,
+    "holdout_customers": 6000,
+    "stratified_by": "coupon assignment"
+  },
+  "python_version": "3.12.3",
+  "inference_package_versions": {
+    "joblib": "1.6.0",
+    "numpy": "2.5.5",
+    "pandas": "2.3.3",
+    "pyarrow": "26.0.1",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "threadpoolctl": "3.8.0"
+  },
+  "models": [
+    {
+      "model": "T-learner",
+      "feature_set": "kit36",
+      "n_features": 36,
+      "file": "kit36/tlearner.pkl",
+      "sha256": "da1a10ca79f62c937069ae2dcc70a1c92058aeb62ee200daa7ac8035f218a8b6",
+      "holdout_metrics": {
+        "ate": 0.06366666666666668,
+        "qini": 0.0036078226475572727,
+        "qini_decile": 0.0033561488673139084,
+        "roc_auc": 0.7877482684052599,
+        "mean_uplift": 0.06456191681103472,
+        "qini_decile_ci95": [
+          -0.0018549809877809068,
+          0.009085142299638308
+        ]
+      }
+    },
+    {
+      "model": "X-learner",
+      "feature_set": "kit36",
+      "n_features": 36,
+      "file": "kit36/xlearner.pkl",
+      "sha256": "a8bf27d3e820ce6f74db5d00c4687752094dcedbd0d3df3474b43f866eb4b080",
+      "holdout_metrics": {
+        "ate": 0.06366666666666668,
+        "qini": 0.007990919253220614,
+        "qini_decile": 0.007895086692853371,
+        "roc_auc": 0.7872009549894416,
+        "mean_uplift": 0.06168301956499712,
+        "qini_decile_ci95": [
+          0.003117959712688948,
+          0.013149753180206634
+        ]
+      }
+    },
+    {
+      "model": "H-learner",
+      "feature_set": "kit36",
+      "n_features": 36,
+      "file": "kit36/hlearner.pkl",
+      "sha256": "df9b083f0099bb9bbddb130fee2a1cda74901bf7b0c5b6d0b318b766172a45d1",
+      "holdout_metrics": {
+        "ate": 0.06366666666666668,
+        "qini": 0.00973840879534493,
+        "qini_decile": 0.010054248274001282,
+        "roc_auc": 0.7851650595115341,
+        "mean_uplift": 0.06377540394335433,
+        "qini_decile_ci95": [
+          0.005049713798162776,
+          0.015038162391175737
+        ]
+      }
+    },
+    {
+      "model": "X-learner",
+      "feature_set": "shopping-funnel-v2",
+      "n_features": 41,
+      "file": "shopping-funnel-v2/xlearner.pkl",
+      "sha256": "4c8cfe57a7bb9f6a2c2097ef65c04b45d3b00d986cccfdc552cc4993182d0a5e",
+      "holdout_metrics": {
+        "ate": 0.06366666666666668,
+        "qini": 0.007789471561031552,
+        "qini_decile": 0.007881135606034451,
+        "roc_auc": 0.7891260074224808,
+        "mean_uplift": 0.060893141476181675,
+        "qini_decile_ci95": [
+          0.002826415585238957,
+          0.012980318102900594
+        ]
+      }
+    }
+  ]
+}
