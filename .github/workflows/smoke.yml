@@ -26,7 +26,8 @@ env:
 
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    # Python 3.12.3 has no prebuilt runner package for ubuntu-latest (26.04); 24.04 is the newest image that has it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
