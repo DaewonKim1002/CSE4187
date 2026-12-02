@@ -9,6 +9,7 @@ from clv.bundle import file_sha256
 
 from .coupon_cost_validation import evaluate_coupon_costs, freeze_coupon_costs
 from .experiment_report import export_experiment_report
+from .allocation_objective import NET_VALUE
 from .experiment_runner import run_experiment, verify_experiment_receipt
 from .pipeline import _jsonable
 from .policy_candidates import CandidateSet, generate_candidates
@@ -102,6 +103,8 @@ def _settings(document, stage):
     settings = dict(schema_version=document["schema_version"], run_id=document["run_id"],
                     stages={name: stages[name] for name in names if name in stages},
                     cohorts={role: cohorts[role] for role in roles if role in cohorts})
+    if stage == "search" and "objective" in document:
+        settings["objective"] = document["objective"]
     if stage != "cost":
         settings["models"] = document.get("models", {})
     return settings
@@ -196,7 +199,9 @@ def _versions(references, metadata, *, canonical=False):
 
 def _predict(inputs):
     handoff = predict_weekly_inputs(**inputs["prediction"])
-    _versions(inputs["model_references"], handoff.prediction_metadata, canonical=True)
+    references = {key: value for key, value in inputs["model_references"].items()
+                  if key != "gross_4w" or inputs["prediction"].get("require_gross_4w")}
+    _versions(references, handoff.prediction_metadata, canonical=True)
     return handoff
 
 
@@ -236,6 +241,8 @@ def _search(spec, output, source, cost_source):
         phase_ab = {"status": "withheld", "reason": "cost_evidence_unavailable"}
     else:
         options = data["phase_a"] | {"inputs": handoff.integrated}
+        if data["prediction"].get("require_gross_4w"):
+            options["weekly_handoff"] = handoff
         if estimate is not None:
             options.update(cost_inputs=estimate.cost_inputs, cost_metadata=estimate.cost_metadata)
         if "comparison" in data:
@@ -255,7 +262,7 @@ def _search(spec, output, source, cost_source):
             "candidate_source_manifest_sha256": file_sha256(source / _MANIFEST)}
 
 
-def _require_evaluated_policy(policy, fixed, candidate_id):
+def _require_evaluated_policy(policy, fixed, candidate_id, objective=None):
     registrations = [(arm, alias) for arm in fixed.get("arms", ()) for alias in arm.get("aliases", ())
                      if alias.get("policy_id") == candidate_id]
     missing = f"no evaluated official plan for candidate {candidate_id!r}"
@@ -279,6 +286,14 @@ def _require_evaluated_policy(policy, fixed, candidate_id):
              and all(record.get("policy_id") == representative and record.get("policy_version") == versions[0]
                      and record.get("configuration_fingerprint") == fingerprint for record in (summary, projection)),
              f"evaluated policy identity differs for candidate {candidate_id!r}")
+    if objective == NET_VALUE:
+        _require(summary.get("objective_evidence", {}).get("id") == objective
+                 and projection.get("objective_evidence") == summary["objective_evidence"]
+                 and summary.get("execution_fingerprint") is not None
+                 and projection.get("itt_execution_fingerprint") == summary["execution_fingerprint"],
+                 f"evaluated allocation objective differs for candidate {candidate_id!r}")
+    else:
+        _require("objective_evidence" not in summary, "unexpected evaluated allocation objective")
 
 
 def _select(spec, output, source, candidate_id):
@@ -290,7 +305,7 @@ def _select(spec, output, source, candidate_id):
     candidates = _load_candidates(source, manifest)
     policy = next((item for item in candidates.policies if item.policy_id == candidate_id), None)
     fixed = _tracked_json(source, manifest, "fixed-log.json")
-    _require_evaluated_policy(policy, fixed, candidate_id)
+    _require_evaluated_policy(policy, fixed, candidate_id, document.get("objective"))
     chosen = save_policy_candidate(policy, output / "selected-policy.json")
     selected = {"path": str(chosen), "configuration_fingerprint": policy.configuration_fingerprint()}
     _publish(output / "run-spec.json", document | {"selected_policy": selected})
@@ -327,7 +342,13 @@ def _experiment(spec, output, cost_source, prepare_planning):
         options["cost_estimate"] = _cost_for_target(spec, cost_source, verified, features=features)
         batches = _predict_weekly_batches(features, baseline / "features", raw_dataset=baseline / "dataset",
                                           **data["models"])
-        _versions(data["model_references"], {role: batch.metadata for role, batch in batches.items()})
+        metadata = {role: batch.metadata for role, batch in batches.items()}
+        references = dict(data["model_references"])
+        if data["models"].get("require_gross_4w"):
+            metadata["gross_4w"] = batches["clv"].gross_4w_metadata
+        else:
+            references.pop("gross_4w", None)
+        _versions(references, metadata)
         return batches, options
 
     receipt = run_experiment(**(data["runner"] | {"output": bundle}), prepare_inputs=prepare)

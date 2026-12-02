@@ -59,6 +59,30 @@ A run declaration holds local artifact references and the options for stages you
 }
 ```
 
+## Four-week allocation and Simulator cohorts
+
+New official runs use `schema_version: 2` with an explicit `objective`. Set
+`objective` to `expected_net_value_4w_v1` and declare `models.gross_4w.version`
+from the 4-week model in the declared `models.clv` directory. Schema 1 documents
+without an objective retain the 52-week CLV objective. An explicit legacy
+objective is `uplift_x_clv_52w_v1`.
+
+In `stages.final_runner`, set `customer_id_prefix` for cohort-specific public
+customer IDs. The same Simulator seed and prefix are used for baseline and replay.
+Use different seeds and prefixes across cost learning, cost validation, policy
+development and final evaluation. Continue to verify source and cohort separation.
+
+The four-week objective is purchase uplift × conditional gross purchase amount
+less expected coupon cost. The 52-week CLV still supplies the value segment.
+The calculation assumes equal conditional gross under each action. The report
+separates planned economics from factual results and keeps realized ROI withheld.
+The C arm optimizes uplift. D1 and D2 apply the same four-week objective with
+Greedy and MILP respectively. The C–D2 comparison evaluates the full strategy.
+
+Schema 6 uses the producer's next-visit coupon receipt contract. Reporting keeps
+its existing no-session values with interpretation pending confirmation of the
+producer's conflicting no-session description.
+
 ## Load and resolve
 
 ```python
@@ -69,7 +93,7 @@ cost = resolve_stage_inputs(spec, "cost")
 save_run_spec(spec, "configs/run-resolved.json")
 ```
 
-The required common fields are `schema_version`, `run_id` and `output_directory`. The optional blocks are `models`, `cohorts`, `selected_policy` and `stages`. The loader validates the JSON declaration and normalizes paths relative to the JSON file's directory. Saved declarations use absolute paths so they can be reopened from a different working directory. Saving requires a new filename. `to_dict()` returns an independent copy.
+The common fields are `schema_version`, `run_id` and `output_directory`. Schema 2 also requires `objective`. The optional blocks are `models`, `cohorts`, `selected_policy` and `stages`. The loader validates the JSON declaration and normalizes paths relative to the JSON file's directory. Saved declarations use absolute paths so they can be reopened from a different working directory. Saving requires a new filename. `to_dict()` returns an independent copy.
 
 A draft may omit unavailable model paths and stages. Resolving a stage checks its required references and validates or loads only its inputs. A missing Uplift file leaves the cost stage available. It blocks a prediction stage without substituting another model. Optional model `version`, `training_roster`, `selection_roster` and `namespace` travel as references for the caller. The loader checks model paths without deserializing models. The caller checks expected versions against producer outputs and uses a confirmed common namespace before supplying combined training IDs to the Runner.
 

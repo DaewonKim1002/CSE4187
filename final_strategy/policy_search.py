@@ -5,6 +5,7 @@ policies by marketing effectiveness or authorize a coupon send.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -162,7 +163,7 @@ def _decision_fingerprint(decisions):
     ].to_dict("records"))
 
 
-def _project_policy_run(policy, retention, optimized, algorithm, dataset_id, point, elapsed_seconds):
+def _project_policy_run(policy, retention, optimized, algorithm, dataset_id, point, elapsed_seconds, *, net_value=None):
     """Attach the original policy and decision fingerprints to a completed allocation."""
     allocation = optimized.results[algorithm]
     planning_fields = [*JOIN_KEYS, "budget_candidate", "planned_sent_at", "requires_eligibility_recheck",
@@ -179,6 +180,11 @@ def _project_policy_run(policy, retention, optimized, algorithm, dataset_id, poi
     plan_hash = None
     if allocation.summary["has_valid_solution"]:
         plan_hash = _decision_fingerprint(decisions)
+    if net_value is not None:
+        non_positive = decisions.budget_candidate & decisions.expected_net_value.map(
+            lambda value: pd.notna(value) and value <= 0)
+        decisions.loc[non_positive, "budget_candidate"] = False
+        decisions.loc[non_positive, "exclusion_reason"] = "non_positive_net_value"
     excluded = decisions.loc[~decisions.budget_candidate, "exclusion_reason"]
     summary = dict(
         allocation.summary, policy_id=policy.policy_id, policy_version=policy.version,
@@ -189,7 +195,40 @@ def _project_policy_run(policy, retention, optimized, algorithm, dataset_id, poi
         elapsed_seconds=elapsed_seconds, retention_metadata=retention.metadata,
         allocation_metadata=optimized.metadata, objective_semantics="priority_score_proxy",
     )
+    if net_value is not None:
+        summary.update(objective_semantics="four_week_expected_net_value",
+                       objective_evidence=deepcopy(net_value.evidence))
+        summary["execution_fingerprint"] = _execution_fingerprint(summary)
     return PolicyRun(decisions, summary)
+
+
+def _held_policy_run(policy, retention, algorithm, budget, dataset_id, point, solver_config, elapsed, reason):
+    rows = retention.evaluation[[*engine.ROW_COLUMNS, "budget_candidate", "exclusion_reason"]].copy()
+    rows["selected"] = pd.array([pd.NA if candidate else 0 for candidate in rows.budget_candidate], dtype="Int64")
+    rows["expected_cost"], rows["planned_sent_at"] = pd.NA, pd.NaT
+    rows["algorithm"], rows["selection_reason"] = algorithm, reason
+    metadata = {"solver_config": asdict(solver_config or SolverConfig())}
+    status = reason
+    if algorithm == "hybrid":
+        status = "unavailable"
+        metadata["hybrid"] = {"quality": {"status": status, "reason": reason}}
+    summary = dict(policy_id=policy.policy_id, policy_version=policy.version, configuration=asdict(policy),
+                   configuration_fingerprint=policy.configuration_fingerprint(), decision_fingerprint=None,
+                   dataset_id=dataset_id, as_of_at=point.isoformat(), population_count=len(rows),
+                   candidate_count=int(rows.budget_candidate.sum()), excluded_count=int((~rows.budget_candidate).sum()),
+                   algorithm=algorithm, algorithm_version=engine.VERSIONS.get(algorithm, "budget-hybrid-v1"), status=status,
+                   solver_status=None, solver_message=reason, optimality="not_proven", optimality_gap=None,
+                   objective_upper_bound=None, objective_value=None, has_valid_solution=False,
+                   accepted_for_planning=False, selected_customer_count=None, total_expected_cost=None,
+                   budget=engine._decimal(budget.amount, "budget"), remaining_budget=None, budget_compliant=None,
+                   allocation_metadata=metadata, retention_metadata=retention.metadata, elapsed_seconds=elapsed,
+                   objective_semantics="four_week_expected_net_value")
+    return PolicyRun(rows, summary)
+
+
+def _execution_fingerprint(summary):
+    return _fingerprint({field: summary[field] for field in (
+        "objective_evidence", "configuration_fingerprint", "decision_fingerprint", "algorithm", "budget")})
 
 
 def run_policy_search(
@@ -197,7 +236,7 @@ def run_policy_search(
     redemptions: pd.DataFrame, cost_inputs: pd.DataFrame, cost_metadata: CostMetadata, budget: Budget,
     *, dataset_id: str, as_of_at, history_context: HistoryContext, history_policy: HistoryPolicy,
     algorithm: str = "greedy", solver_config: SolverConfig | None = None, hybrid_config=None,
-    segmentation_eligibility: pd.DataFrame | None = None,
+    segmentation_eligibility: pd.DataFrame | None = None, objective="uplift_x_clv_52w_v1", weekly_handoff=None,
 ) -> PolicySearchResult:
     """Evaluate declared candidates with one algorithm and shared inputs.
 
@@ -205,6 +244,9 @@ def run_policy_search(
     candidates within this cohort. Each candidate needs an exact cost row.
     Validation failures raise. Solver failures are retained as unavailable plans.
     """
+    from .allocation_objective import DelayedAllocation, NET_VALUE, prepare_net_value, validate_objective
+
+    validate_objective(objective)
     policies = tuple(candidates)
     if not policies or any(not isinstance(policy, PolicyCandidate) for policy in policies):
         raise InputValidationError("policy_search: requires at least one PolicyCandidate")
@@ -225,9 +267,16 @@ def run_policy_search(
             history_context=history_context, history_policy=history_policy, policies=policy.policies,
             common_cost_inputs=True,
         )
+        try:
+            net_value = prepare_net_value(weekly_handoff, retention) if objective == NET_VALUE else None
+        except DelayedAllocation as exc:
+            runs[policy.policy_id] = _held_policy_run(policy, retention, algorithm, budget, dataset_id, point,
+                                                     solver_config, perf_counter() - start, str(exc))
+            continue
         optimized = optimize_budget(
             retention.budget_inputs, retention.costs, budget, cost_metadata, dataset_id=dataset_id,
             as_of_at=point, algorithm=algorithm, config=solver_config, hybrid_config=hybrid_config,
+            **({"net_value": net_value} if net_value is not None else {}),
         )
-        runs[policy.policy_id] = _project_policy_run(policy, retention, optimized, algorithm, dataset_id, point, perf_counter() - start)
+        runs[policy.policy_id] = _project_policy_run(policy, retention, optimized, algorithm, dataset_id, point, perf_counter() - start, net_value=net_value)
     return PolicySearchResult(runs, tuple(_compare(a, b) for a, b in combinations(runs.values(), 2)))

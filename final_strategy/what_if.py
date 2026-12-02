@@ -72,7 +72,7 @@ def _reconcile(allocation):
         return
     selected = rows.loc[rows.selected.eq(1)]
     cost = engine._decimal_sum(selected.expected_cost)
-    score = engine._score_sum(selected.priority_score)
+    score = engine._score_sum(selected["expected_net_value"] if "expected_net_value" in rows else selected.priority_score)
     if (len(selected) != summary["selected_customer_count"] or cost != summary["total_expected_cost"]
             or score != summary["objective_value"] or cost > summary["budget"]):
         raise RuntimeError("what_if: customer decisions disagree with allocation totals")
@@ -81,7 +81,7 @@ def _reconcile(allocation):
 def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budget: Budget,
                 cost_metadata: CostMetadata, *, dataset_id: str, as_of_at,
                 config: SolverConfig | None = None, algorithm: str = "both", scenarios=None,
-                hybrid_config=None, backend_time_budget=None) -> WhatIfResult:
+                hybrid_config=None, backend_time_budget=None, net_value=None) -> WhatIfResult:
     """Preflight every defined budget, then independently execute selected IDs.
 
     Input/preflight errors abort before allocation. Returned solver failures are
@@ -110,11 +110,12 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
     budgets = build_budget_scenarios(base_budget, cost_metadata)
     # All three definitions are validated before execution. Only explicit Hybrid
     # retains call-owned prepared states, without sharing budget-dependent data.
+    objective_options = {} if net_value is None else {"net_value": net_value}
     prepared_scenarios = {}
     for identifier, budget in budgets.items():
         try:
             tick = perf_counter()
-            prepared = engine._prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at)
+            prepared = engine._prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at, **objective_options)
             if algorithm == "hybrid" and identifier in selected_ids:
                 prepared_scenarios[identifier] = (prepared, perf_counter()-tick)
         except InputValidationError as exc:
@@ -133,7 +134,7 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
             backend_spent += result.metadata["hybrid"].get("backend", {}).get("elapsed_seconds", 0.0)
         else:
             result = engine.optimize_budget(segmentation, costs, budgets[identifier], cost_metadata,
-                                            dataset_id=dataset_id, as_of_at=as_of_at, config=config, algorithm=algorithm)
+                                            dataset_id=dataset_id, as_of_at=as_of_at, config=config, algorithm=algorithm, **objective_options)
         results[identifier] = result
         prefix = {"scenario_id": identifier, "budget_multiplier": definitions[identifier], "budget": budgets[identifier].amount}
         comparison = {**prefix, **deepcopy(result.comparison),

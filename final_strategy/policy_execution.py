@@ -20,15 +20,17 @@ from simulate.v4.data.loader import load_tables
 from simulate.v4.data.weekly import build_experiment_log
 from simulate.v4.session_observations import completion_exclusions, session_availability
 from simulate.v4.simulator.coupon_assignment import assign_coupons
+from simulate.v4.simulator.customer_ids import validate_customer_id_prefix
 from simulate.v4.simulator.engine import EcommerceSimulator
 from simulate.v4.storage import FEATURE_KEYS, materialize_features
 from simulate.v4.time_spec import WEEKLY_FEATURE_VERSION, weekly_metadata
 from simulate.v4.validation import audit_coupon_usage, audit_sidecars
 
+from .allocation_objective import LEGACY, NET_VALUE
 from .inputs import load_feature_store
 from .budget import _decimal
 from .pipeline import write_outputs
-from .policy_search import _fingerprint
+from .policy_search import _execution_fingerprint, _fingerprint
 from .weekly_planning import build_strategy_decisions, validate_planning_output
 from .weekly_prediction_adapter import adapt_weekly_predictions
 from .weekly_validation import require
@@ -112,6 +114,13 @@ def _frozen_plan(plan, features, options):
                              decision_fingerprint=summary["decision_fingerprint"]).items():
         require(value is not None and scenario[field] == summary[field] == value
                 and audit[field].notna().all() and audit[field].eq(value).all(), f"plan {field} mismatch")
+    if options.get("objective", LEGACY) == NET_VALUE:
+        require(summary.get("objective_evidence", {}).get("id") == NET_VALUE
+                and scenario.get("objective_evidence") == summary["objective_evidence"]
+                and summary.get("execution_fingerprint") == scenario.get("execution_fingerprint")
+                == _execution_fingerprint(summary), "plan allocation objective mismatch")
+    else:
+        require("objective_evidence" not in summary, "unexpected plan allocation objective")
     require(summary["total_expected_cost"] <= summary["budget"] == _decimal(options["budget"].amount, "budget"),
             "plan budget mismatch")
     scored = audit.status.eq("scored")
@@ -172,6 +181,9 @@ def _generation_inputs(meta):
             "observation_end_at", "currency", "amount_unit", "min_customer_history_days",
             "eligibility_window_days", "coupon_validity_days", "outcome_window_days")
     evidence = {key: meta[key] for key in keys}
+    for key in ("customer_id_prefix", "coupon_receipt_contract"):
+        if key in meta:
+            evidence[key] = meta[key]
     # Capture optional artifacts, including nested fitted models, without comparing
     # post-assignment diagnostics such as visitation counts or fitted outcomes.
     def hashes(mapping, prefix):
@@ -211,16 +223,22 @@ def _input_provenance(features, history, tables):
             and len(history) == len(ids)*13, "incomplete strict-past CLV history")
 
 
-def _generate(root, config, count, seed, assignment):
+def _prefix_options(prefix):
+    validate_customer_id_prefix(prefix)
+    return {} if prefix is None else {"customer_id_prefix": prefix}
+
+
+def _generate(root, config, count, seed, assignment, *, customer_id_prefix=None):
+    options = _prefix_options(customer_id_prefix)
     result = EcommerceSimulator(deepcopy(config)).generate(n_customers=count, weeks=104, seed=seed,
-                                                          coupon_assignment=assignment)
+                                                          coupon_assignment=assignment, **options)
     result.save(root / "dataset")
     del result
     materialize_features(root / "dataset", root / "features")
-    return _read_generation(root, count, seed, assignment)
+    return _read_generation(root, count, seed, assignment, **options)
 
 
-def _read_generation(root, count, seed, assignment):
+def _read_generation(root, count, seed, assignment, *, customer_id_prefix=None):
     """Read and verify an existing simulator publication without regenerating it."""
     directory = root / "features"
     features = load_feature_store(directory)
@@ -238,9 +256,13 @@ def _read_generation(root, count, seed, assignment):
             and point - pd.Timestamp(meta["observation_start_at"]) == pd.Timedelta(weeks=52)
             and pd.Timestamp(meta["observation_end_at"]) - point == pd.Timedelta(weeks=52),
             "weekly generation inputs differ from request")
+    require(meta.get("customer_id_prefix") == customer_id_prefix, "generation customer ID prefix mismatch")
+    if customer_id_prefix is not None:
+        require(features.customer_id.str.startswith(f"{customer_id_prefix}-").all(), "unprefixed generation roster")
     _input_provenance(features, history, tables)
     generation_manifest = root / "dataset/manifest.json"
     generation = _json(generation_manifest)
+    require(generation.get("customer_id_prefix") == customer_id_prefix, "generation manifest prefix mismatch")
     for field in ("dataset_id", "generation_fingerprint", "coupon_assignment", "session_completion"):
         require(generation[field] == meta[field], f"generation manifest {field} mismatch")
     _, _, requested_assignment = assign_coupons(tables["customers"].customer_id, assignment, seed=seed)
@@ -334,6 +356,11 @@ def _outcomes(log, audit, origin, selected, source_log, *, include_discount_rate
 
 def _verify_artifacts(root, receipt, outcome):
     _plan_manifest(root / "plan", receipt["plan_manifest_sha256"])
+    summary = _json(root / "plan/budget_summary.json")
+    if "objective_evidence" in receipt or "objective_evidence" in summary:
+        require(all(receipt.get(key) is not None and receipt[key] == summary.get(key)
+                    for key in ("objective_evidence", "execution_fingerprint"))
+                and summary["execution_fingerprint"] == _execution_fingerprint(summary), "receipt plan objective mismatch")
     _verify_execution_artifacts(root, receipt)
     require(file_sha256(outcome) == receipt["outcomes_sha256"], "changed outcomes.parquet")
 
@@ -348,6 +375,9 @@ def _verify_execution_artifacts(root, receipt):
                               ("features/manifest.json", "feature_manifest_sha256")):
             require(file_sha256(run / relative) == origin[key], f"changed {name}/{relative}")
         raw = _json(run / "dataset/raw.manifest.json")
+        expected = receipt["generation_inputs"]
+        require(raw["metadata"].get("customer_id_prefix") == expected.get("customer_id_prefix")
+                and raw["metadata"]["seed"] == expected["seed"], f"{name} generation seed or prefix mismatch")
         generation = _json(run / "dataset/manifest.json")
         feature = _json(run / "features/manifest.json")
         require(raw["database_sha256"] == feature["raw_database_sha256"] == origin["raw_database_sha256"]
@@ -396,7 +426,8 @@ def _compare_replay(baseline, replay, selected, past, other, features, after,
                 feature_rows=len(features), clv_history_rows=len(history))
 
 
-def run_policy_replay(output, *, prepare_inputs, seed, n_customers, mode, config=POPULATION_CONFIG):
+def run_policy_replay(output, *, prepare_inputs, seed, n_customers, mode, config=POPULATION_CONFIG,
+                      customer_id_prefix=None):
     """Run one simulator-only verification. A used output path is never reused.
 
     prepare_inputs(features, clv_history) returns (retention/uplift/clv batch
@@ -405,6 +436,7 @@ def run_policy_replay(output, *, prepare_inputs, seed, n_customers, mode, config
     An interrupted run can leave partial files without a success receipt.
     """
     require(mode == "simulation_verification", "explicit simulator verification mode required")
+    prefix = _prefix_options(customer_id_prefix)
     root = Path(output).resolve()
     root.mkdir(parents=True, exist_ok=False)
     started = perf_counter()
@@ -414,7 +446,7 @@ def run_policy_replay(output, *, prepare_inputs, seed, n_customers, mode, config
     try:
         settings = deepcopy(EcommerceSimulator(config).config)
         past, features, history, inputs, baseline, baseline_log, _ = _generate(
-            root / "baseline", settings, n_customers, seed, {"mode": "none"})
+            root / "baseline", settings, n_customers, seed, {"mode": "none"}, **prefix)
         require(baseline["assignment"]["design"] == "no_new_coupon" and baseline_log.treatment.eq(0).all(),
                 "baseline must be untreated")
         del baseline_log, _
@@ -437,9 +469,11 @@ def run_policy_replay(output, *, prepare_inputs, seed, n_customers, mode, config
                        expected_cost=str(summary["total_expected_cost"]), selected_ids=selected,
                        request_sha256=_fingerprint(selected), roster_sha256=_fingerprint(
                            plan.identity.sort_values("customer_id").to_dict("records")))
+        if "objective_evidence" in summary:
+            receipt.update({key: summary[key] for key in ("objective_evidence", "execution_fingerprint")})
         stage = "replay"
         other, after, after_history, replay_inputs, replay, log, source_log = _generate(
-            root / "replay", settings, n_customers, seed, {"mode": "assign", "customer_ids": selected})
+            root / "replay", settings, n_customers, seed, {"mode": "assign", "customer_ids": selected}, **prefix)
         receipt["replay"] = replay
         stage = "public_pre_state"
         receipt.update(_compare_replay(baseline, replay, selected, past, other, features, after,

@@ -7,6 +7,9 @@ import re
 
 import pandas as pd
 
+from simulate.v4.simulator.customer_ids import validate_customer_id_prefix
+
+from .allocation_objective import NET_VALUE, validate_objective
 from .budget import Budget, CostMetadata, SolverConfig, _clock, _decimal
 from .coupon_cost_estimation import EstimationConfig
 from .experiment_power import PowerScenario, plan_sample_size
@@ -37,7 +40,7 @@ _STAGE_FIELDS = {
     "policy_search": ({"planning", "method", "seed", "max_evaluations"}, {"comparison"}),
     "final_evaluation": ({"planning"}, set()),
     "final_runner": ({"n_customers", "budget_per_customer", "experiment", "planning"} | _SEEDS,
-                     {"simulator_config", "power_scenarios", "training_customer_ids"}),
+                     {"simulator_config", "power_scenarios", "training_customer_ids", "customer_id_prefix"}),
 }
 
 
@@ -120,17 +123,23 @@ def load_run_spec(path: str | Path) -> RunSpec:
     """Read and normalize a declaration without opening any referenced inputs."""
     path = Path(path).resolve()
     document = _object(_read_json(path), "document", {"schema_version", "run_id", "output_directory"},
-                       {"models", "cohorts", "selected_policy", "stages"})
-    _require(type(document["schema_version"]) is int and document["schema_version"] == 1, "unsupported schema_version")
+                       {"models", "cohorts", "selected_policy", "stages", "objective"})
+    _require(type(document["schema_version"]) is int and document["schema_version"] in (1, 2), "unsupported schema_version")
+    if document["schema_version"] == 2:
+        _require("objective" in document, "schema_version 2 requires an explicit objective")
+    if "objective" in document:
+        validate_objective(document["objective"])
     _text(document["run_id"], "run_id")
     _paths(document, {"output_directory"}, path.parent)
-    models = _object(document.get("models", {}), "models", optional=_MODELS)
+    models = _object(document.get("models", {}), "models", optional={*_MODELS, "gross_4w"})
     for role, ref in models.items():
         _object(ref, role, optional={"path", "version", "training_roster", "selection_roster", "namespace"})
         _paths(ref, {"path", "training_roster", "selection_roster"}, path.parent)
         for field in ref.keys() & {"version", "namespace"}:
             _text(ref[field], f"{role}.{field}")
 
+    if document.get("objective") == NET_VALUE:
+        _object(models.get("gross_4w"), "gross_4w", {"version"})
     cohorts = _object(document.get("cohorts", {}), "cohorts", optional=_ROLES)
     for role, ref in cohorts.items():
         identity = {"dataset_id", "raw_database_sha256"} if role == "final_evaluation" else set()
@@ -270,6 +279,11 @@ def _validate_options(stage, options):
         _require(isinstance(options["experiment"], dict), "experiment must be an object")
         _experiment_inputs(options)
         _integers(options, _SEEDS)
+        if "customer_id_prefix" in options:
+            try:
+                validate_customer_id_prefix(_text(options["customer_id_prefix"], "customer_id_prefix"))
+            except ValueError as exc:
+                raise InputValidationError(str(exc)) from exc
         _integers(options, {"n_customers"}, 1)
         _decimal(options["budget_per_customer"], "budget_per_customer")
         if "power_scenarios" in options:
@@ -381,6 +395,23 @@ def _runner_stage(document, options, models, profile):
     spec = _experiment_inputs(options)
     runner = {name: options[name] for name in _SEEDS | {"n_customers", "budget_per_customer"}}
     runner.update(spec=spec, output=Path(document["output_directory"]), mode="simulation_verification")
+    prefix = options.get("customer_id_prefix")
+    if prefix is not None or document.get("objective") == NET_VALUE:
+        for role, ref in document.get("cohorts", {}).items():
+            if role == "final_evaluation":
+                continue
+            path = Path(ref["dataset_directory"]) / "manifest.json"
+            if path.is_file():
+                publication = _read_json(path)
+                _require(publication.get("seed") != runner["simulator_seed"],
+                         f"final_runner Simulator seed overlaps {role}")
+                if prefix is not None:
+                    _require(publication.get("customer_id_prefix") != prefix,
+                             f"final_runner customer ID prefix overlaps {role}")
+    if prefix is not None:
+        runner["customer_id_prefix"] = prefix
+    if "objective" in document:
+        runner["objective"] = document["objective"]
     if "simulator_config" in options:
         runner["config"] = _existing(options["simulator_config"], "Simulator config")
     if "power_scenarios" in options:
@@ -412,6 +443,8 @@ def resolve_stage_inputs(spec: RunSpec, stage: str) -> dict:
     models = _model_inputs(document)
     if stage == "final_runner":
         result = _runner_stage(document, options, models, profile)
+        if document.get("objective") == NET_VALUE:
+            result["models"]["require_gross_4w"] = True
     else:
         role = "phase_c_development" if stage == "phase_c" else stage
         dirs, manifest = _publication(document, role, final)
@@ -427,6 +460,10 @@ def resolve_stage_inputs(spec: RunSpec, stage: str) -> dict:
             result.update(analysis=analysis, candidates=options["candidates"])
         else:
             plan = _plan(options["planning"])
+            if "objective" in document:
+                plan["objective"] = document["objective"]
+            if document.get("objective") == NET_VALUE:
+                result["prediction"]["require_gross_4w"] = True
             if stage == "final_evaluation":
                 result.update(source=source, planning=plan | {"profile": profile})
             else:

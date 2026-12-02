@@ -6,10 +6,12 @@ from decimal import Context, Decimal, localcontext
 import pandas as pd
 from simulate.v4.storage import FEATURE_KEYS
 
-from .budget import Budget, CostMetadata, _decimal, _require_planning_cost_source
+from .allocation_objective import (LEGACY, NET_VALUE, DelayedAllocation, incremental_revenue,
+                                   net_after_cost, prepare_net_value, validate_objective)
+from .budget import Budget, CostMetadata, _decimal, _require_planning_cost_source, _score_sum
 from .coupon_cost_estimation import CostEstimate
 from .pipeline import CUSTOMER_COLUMNS, SEGMENTS, DecisionOutputs, _response_group, _segments
-from .policy_search import PolicyCandidate, _decision_fingerprint, _project_policy_run
+from .policy_search import PolicyCandidate, _decision_fingerprint, _execution_fingerprint, _project_policy_run
 from .retention_strategy import (COST_INPUT_COLUMNS, ELIGIBILITY_COLUMNS, _aligned,
                                  _build_retention_strategy, _price_cost_inputs)
 from .segmentation import segment_customers
@@ -72,7 +74,8 @@ def _finance(frame, summary):
         reason = "four-week economics require aligned same-cutoff requests, gross and monetary units"
     else:
         revenue = sum(chosen.expected_incremental_revenue, Decimal(0))
-        net = revenue - cost
+        net = (sum(chosen.expected_net_value, Decimal(0)) if "objective_evidence" in summary
+               else revenue - cost)
         roi = net / cost if cost else None
         reason = None if cost else "zero expected cost"
     send_fees = sum(chosen.send_cost, Decimal(0)) if valid else None
@@ -97,6 +100,14 @@ def validate_planning_output(result):
                 and chosen.expected_cost.notna().all()
                 and sum(chosen.expected_cost, Decimal(0)) == summary["total_expected_cost"],
                 "decision audit differs from the budget allocation")
+    if "objective_evidence" in summary:
+        require(summary["execution_fingerprint"] == _execution_fingerprint(summary),
+                "allocation execution fingerprint mismatch")
+        if summary["has_valid_solution"]:
+            net = chosen.expected_net_value.tolist()
+            require(all(value == net_after_cost(revenue, cost) and value > 0 for value, revenue, cost in
+                        zip(net, chosen.expected_incremental_revenue, chosen.expected_cost))
+                    and _score_sum(net) == summary["objective_value"], "selected net values differ from objective")
     for field, value in _finance(audit, summary).items():
         require(value == summary[field], f"customer economics differ from budget summary: {field}")
 
@@ -126,20 +137,21 @@ def _cost_declarations(first, cost_estimate, cost_inputs, cost_metadata):
 def build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm, eligibility,
                              coupons, redemptions, history_context, history_policy,
                              cost_estimate=None, cost_inputs=None, cost_metadata=None,
-                             solver_config=None, hybrid_config=None):
+                             solver_config=None, hybrid_config=None, objective=LEGACY):
     """Plan one declared profile; costs are per request over the planning window."""
     return _build_strategy_decisions(
         handoff, profile, reporting, budget, algorithm=algorithm, eligibility=eligibility,
         coupons=coupons, redemptions=redemptions, history_context=history_context,
         history_policy=history_policy, cost_estimate=cost_estimate, cost_inputs=cost_inputs,
-        cost_metadata=cost_metadata, solver_config=solver_config, hybrid_config=hybrid_config)
+        cost_metadata=cost_metadata, solver_config=solver_config, hybrid_config=hybrid_config, objective=objective)
 
 
 def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm, eligibility,
                              coupons, redemptions, history_context, history_policy,
                              cost_estimate=None, cost_inputs=None, cost_metadata=None,
-                             solver_config=None, hybrid_config=None, segmentation=None):
+                             solver_config=None, hybrid_config=None, segmentation=None, objective=LEGACY):
     """Plan one declared profile; costs are per request over the planning window."""
+    validate_objective(objective)
     with localcontext(Context(prec=200)):
         require(isinstance(profile, PolicyCandidate) and isinstance(reporting, ReportingConfig)
                 and isinstance(budget, Budget), "explicit profile, reporting configuration and budget required")
@@ -157,7 +169,7 @@ def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm,
             first, cost_estimate, cost_inputs, cost_metadata)
         runs = {}
         prices = None
-        reason = None
+        reason, net_value = None, None
         if scored.empty:
             reason = "no_model_predictions"
         elif cost_inputs is None:
@@ -177,18 +189,26 @@ def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm,
             other = declared.loc[~declared.customer_id.isin(strategy.cost_estimates.customer_id)]
             prices = pd.concat([strategy.cost_estimates, _price_cost_inputs(other, cost_metadata, first.as_of_at)],
                                ignore_index=True).set_index("customer_id")
-            scenarios = run_what_if(strategy.budget_inputs, strategy.costs, budget, cost_metadata,
-                                    dataset_id=first.dataset_id, as_of_at=first.as_of_at, config=solver_config,
-                                    algorithm=algorithm, hybrid_config=hybrid_config,
-                                    scenarios=None if amount else ["budget_100"])
-            for key, allocation in scenarios.results.items():
-                runs[key] = _project_policy_run(profile, strategy, allocation, algorithm, first.dataset_id,
-                                                first.as_of_at, allocation.metadata["total_execution_time"])
+            try:
+                if objective == NET_VALUE:
+                    net_value = prepare_net_value(handoff, strategy)
+            except DelayedAllocation as exc:
+                reason = str(exc)
+            if reason is None:
+                scenarios = run_what_if(strategy.budget_inputs, strategy.costs, budget, cost_metadata,
+                                        dataset_id=first.dataset_id, as_of_at=first.as_of_at, config=solver_config,
+                                        algorithm=algorithm, hybrid_config=hybrid_config,
+                                        scenarios=None if amount else ["budget_100"],
+                                        **({"net_value": net_value} if net_value is not None else {}))
+                for key, allocation in scenarios.results.items():
+                    runs[key] = _project_policy_run(profile, strategy, allocation, algorithm, first.dataset_id,
+                                                    first.as_of_at, allocation.metadata["total_execution_time"],
+                                                    net_value=net_value)
         return _outputs(roster, reporting, budget, profile, algorithm, runs, reason, handoff,
-                        cost_metadata, evidence, prices)
+                        cost_metadata, evidence, prices, objective, net_value)
 
 
-def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff, cost_metadata, evidence, prices):
+def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff, cost_metadata, evidence, prices, objective, net_value):
     model_fields = [*FEATURE_KEYS, "observed_tenure_weeks", "status", "churn_probability", "p0", "p1",
                     "uplift_score", "clv_training_role", "predicted_clv_12m", "predicted_gross_4w_if_purchase",
                     "model_exclusion_stage", "model_exclusion_reason"]
@@ -200,11 +220,14 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
             base[label] = base.customer_id.map(prices[field])
     base["response_group"] = _response_group(base, reporting)
     base["business_segment"] = base["segment"] = _segments(base, base.response_group, reporting)
-    base["expected_incremental_revenue"] = [
-        Decimal(str(effect)) * Decimal(str(gross)) if pd.notna(gross) else None
-        for effect, gross in zip(base.uplift_score, base.predicted_gross_4w_if_purchase)]
-    if (handoff.evidence.get("feature_store") or {}).get("source_monetary_values_observed") is False:
+    if net_value is not None:
+        base["expected_incremental_revenue"] = net_value.revenue.reindex(
+            pd.MultiIndex.from_frame(base[list(JOIN_KEYS)])).to_numpy()
+    elif (handoff.evidence.get("feature_store") or {}).get("source_monetary_values_observed") is False:
         base["expected_incremental_revenue"] = None
+    else:
+        base["expected_incremental_revenue"] = [incremental_revenue(effect, gross)
+            for effect, gross in zip(base.uplift_score, base.predicted_gross_4w_if_purchase)]
     records, details = [], {}
     fingerprint = profile.configuration_fingerprint()
     for key, ratio in SCENARIOS:
@@ -240,9 +263,10 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
         frame["send"] = frame.selected.astype("Int64").mask(missing, 0)
         delayed = frame.planned_sent_at.notna() & frame.planned_sent_at.ne(frame.as_of_at)
         frame.loc[delayed, "expected_incremental_revenue"] = None
-        frame["expected_net_value"] = [
-            revenue-cost if pd.notna(revenue) and pd.notna(cost) else None
-            for revenue, cost in zip(frame.expected_incremental_revenue, frame.expected_cost)]
+        if "expected_net_value" not in frame:
+            frame["expected_net_value"] = [
+                revenue-cost if pd.notna(revenue) and pd.notna(cost) else None
+                for revenue, cost in zip(frame.expected_incremental_revenue, frame.expected_cost)]
         economics = _finance(frame, summary)
         details[key] = summary
         records.append(dict(scenario_id=key, budget_ratio=ratio, **economics, status=summary["status"],
@@ -258,6 +282,8 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
     audit["row_state"] = "not_selected"
     audit.loc[audit.send.eq(1).fillna(False), "row_state"] = "selected"
     audit.loc[audit.policy_exclusion_reason.notna(), "row_state"] = "policy_excluded"
+    if objective == NET_VALUE and "exclusion_reason" in audit:
+        audit.loc[audit.exclusion_reason.eq("non_positive_net_value"), "row_state"] = "non_positive_net_value"
     audit.loc[audit.eligibility_reason.notna(), "row_state"] = "eligibility_excluded"
     audit.loc[audit.send.isna(), "row_state"] = hold or "invalid_solver_result"
     audit.loc[audit.status.ne("scored"), "row_state"] = "model_unavailable"
@@ -287,7 +313,8 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
                 cost_metadata=asdict(cost_metadata) if cost_metadata else None, cost_estimation=evidence,
                 financial_scope="planned incremental gross revenue less expected coupon request costs",
                 cost_population="requests including failed sends over four weeks",
-                objective_semantics="uplift times 52-week CLV", policy_effect_verified=False,
+                objective_semantics=("four-week expected net value" if objective == NET_VALUE else "uplift times 52-week CLV"),
+                policy_effect_verified=False,
                 expected_revenue_assumption="same conditional four-week gross under both actions",
                 dispatch_authorized=False)
     graph = {key:audit[cols].copy() for key, cols in {

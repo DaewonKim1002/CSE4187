@@ -6,7 +6,7 @@ arguments (profile, reporting, eligibility, history and cost declarations).
 As with single-policy replay, the same-process callable is trusted.
 """
 from dataclasses import asdict, fields, replace
-from decimal import Context, localcontext
+from decimal import Context, Decimal, localcontext
 from numbers import Integral
 from pathlib import Path
 from random import Random
@@ -19,16 +19,17 @@ from scipy import __version__ as scipy_version
 from simulate.v4.configuration import POPULATION_CONFIG
 from simulate.v4.simulator.engine import EcommerceSimulator
 
+from .allocation_objective import GROSS, LEGACY, NET_VALUE, incremental_revenue, net_after_cost, validate_objective
 from .budget import (MAX_DECIMAL_PLACES, Budget, CostMetadata, SolverConfig, _clock, _decimal, _decimal_sum,
-                     _execute, _prepare_allocation, _ticks)
+                     _execute, _prepare_allocation, _score_sum, _ticks)
 from .experiment_analysis import analyze_experiment
 from .experiment_power import PowerPlan, PowerScenario
 from .experiment_spec import ARMS, ExperimentSpec
 from .experiment_validation import CONTEXT, CONTRACT_VERSION, LEDGERS, _quotas, validate_experiment_run
 from .pipeline import write_outputs
 from .policy_execution import (_compare_replay, _generate, _json, _outcomes, _plan_manifest,
-                               _publish, _frozen_plan, _read_generation, _same, file_sha256)
-from .policy_search import _decision_fingerprint, _fingerprint, _json_value
+                               _publish, _frozen_plan, _prefix_options, _read_generation, _same, file_sha256)
+from .policy_search import _decision_fingerprint, _execution_fingerprint, _fingerprint, _json_value
 from .retention_strategy import (COST_INPUT_COLUMNS, ELIGIBILITY_COLUMNS, _aligned, _coupon_eligibility,
                                  _history, _price_cost_inputs)
 from .segmentation import segment_customers
@@ -194,6 +195,7 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
     solver = options.get("solver_config") or SolverConfig()
     require(isinstance(solver, SolverConfig) and not solver.allow_unproven, "experiment requires a proven MILP plan")
     profile = options["profile"]
+    objective = options.get("objective", LEGACY)
     reference = _scope_handoff(predictors, assignments.keys()).integrated
     require(reference is not None, "no scored customers for Full Strategy")
     segmentation = segment_customers(reference, profile.segmentation)
@@ -220,6 +222,8 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
                 algorithm=algorithm, eligibility=eligibility.loc[eligibility.customer_id.isin(ids)],
                 cost_inputs=costs.loc[costs.customer_id.isin(ids)], cost_metadata=metadata, solver_config=solver,
                 **{key: options[key] for key in ("coupons", "redemptions", "history_context", "history_policy")})
+            if objective == NET_VALUE:
+                plan_options["objective"] = objective
             plan = _build_strategy_decisions(handoff, **plan_options, segmentation=scoped_segments)
             _approved(plan.budget_summary, arm)
             selected_ids = _frozen_plan(plan, features.loc[features.customer_id.isin(ids)], plan_options)
@@ -256,7 +260,7 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
         summary.update(model_version=model_version if arm in ("C", "D1", "D2") else "none",
                        cost_model_version=cost_version, expected_cost=str(expected),
                        score_definition_id={"A": "none", "B": "random_candidate_order", "C": "uplift_score"}.get(
-                           arm, "uplift_times_clv"),
+                           arm, NET_VALUE if objective == NET_VALUE else "uplift_times_clv"),
                        decision_artifact_id=f"plans/{arm}/decisions.parquet", selected_ids=sorted(selected))
         rows["arm_id"] = arm
         rows["candidate"] = rows.candidate.astype(bool)
@@ -267,6 +271,8 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
         audit_fields = [*DECISION_FIELDS, "status", "eligibility_reason"]
         if arm in ("D1", "D2"):
             audit_fields += ["model_exclusion_reason", *CLASSIFICATION]
+            if objective == NET_VALUE:
+                audit_fields += [GROSS, "expected_net_value"]
         else:
             audit_fields += ["selection_reason"] + (["selection_order"] if arm == "B" else [])
             if arm == "C":
@@ -295,6 +301,9 @@ def _serialized_table(frame):
         if column in export:
             export[column] = export[column].map(
                 lambda cost: _format_cost(cost) if pd.notna(cost) else None)
+    if "expected_net_value" in export:
+        export["expected_net_value"] = export.expected_net_value.map(
+            lambda value: str(value) if pd.notna(value) else None)
     return export
 
 
@@ -420,6 +429,13 @@ def _read_arm_decisions(root, spec, manifest, assignments, planning, costs, refe
     arms = manifest["arms"]
     require(set(arms) == {arm for arm, _ in spec.arms}, f"{label}: incomplete five-arm plans")
     reference_evidence = manifest["segmentation_reference"]
+    if manifest.get("allocation_objective") == NET_VALUE:
+        left, right = (arms[arm] for arm in ("D1", "D2"))
+        require(left["solver_kind"] == "greedy" and right["solver_kind"] == "milp"
+                and left["configuration_fingerprint"] == right["configuration_fingerprint"]
+                and all(left["solver_summary"]["objective_evidence"][key] == right["solver_summary"]["objective_evidence"][key]
+                        for key in ("id", "version", "gross_model", "cost_metadata", "revenue_assumption"))
+                and arms["C"]["score_definition_id"] == "uplift_score", f"{label}: arm objective contract differs")
     per_customer = _decimal(manifest["budget_per_customer"], "budget")
     cost_metadata = manifest["cost_provenance"]["metadata"]
     found = []
@@ -457,6 +473,28 @@ def _read_arm_decisions(root, spec, manifest, assignments, planning, costs, refe
                 f"{label}/{arm}: inconsistent arm budget or expected cost")
         if arm in ("D1", "D2"):
             _official_arm(root, arm, rows, summary, reference, reference_evidence, f"{label}/{arm}")
+            solver = summary["solver_summary"]
+            if manifest.get("allocation_objective") == NET_VALUE:
+                require(summary["score_definition_id"] == NET_VALUE
+                        and solver.get("objective_evidence", {}).get("id") == NET_VALUE
+                        and solver.get("execution_fingerprint") == _execution_fingerprint(solver),
+                        f"{label}/{arm}: objective execution evidence mismatch")
+                indexed = planning.set_index("customer_id")
+                require(rows[GROSS].eq(rows.customer_id.map(indexed[GROSS])).all(),
+                        f"{label}/{arm}: four-week prediction differs from frozen inputs")
+                scored_rows = rows.loc[rows.expected_net_value.notna()]
+                prices = scored_rows.customer_id.map(costs)
+                effects = scored_rows.customer_id.map(indexed.uplift_score)
+                net = [net_after_cost(incremental_revenue(effect, amount), cost)
+                       for effect, amount, cost in zip(effects, scored_rows[GROSS], prices)]
+                require(all(value == Decimal(stated) and (value > 0) == candidate
+                            for value, stated, candidate in zip(net, scored_rows.expected_net_value, scored_rows.candidate))
+                        and rows.loc[rows.candidate, "expected_net_value"].notna().all(),
+                        f"{label}/{arm}: objective scores differ from frozen inputs")
+                require(_score_sum(actual.expected_net_value) == solver["objective_value"],
+                        f"{label}/{arm}: objective total differs")
+            else:
+                require("objective_evidence" not in solver, f"{label}/{arm}: unexpected objective evidence")
         else:
             require(_fingerprint(summary["configuration"]) == summary["configuration_fingerprint"],
                     f"{label}/{arm}: policy configuration fingerprint differs")
@@ -495,6 +533,8 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
     label = f"experiment {spec.experiment_id}"
     seeds = manifest["seeds"]
     selected = receipt["selected_ids"]
+    require(manifest.get("allocation_objective") == receipt.get("allocation_objective"),
+            f"{label}: allocation objective differs from receipt")
     require(manifest["experiment_id"] == receipt["experiment_id"] == spec.experiment_id
             and manifest["version"] == receipt["experiment_version"] == spec.version
             and manifest["execution_id"] == receipt["execution_id"]
@@ -505,13 +545,21 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
             and manifest["arms"]["B"]["configuration"]["random_seed"] == seeds["random_policy"]
             and manifest["selected_ids"] == selected and manifest["request_sha256"] == receipt["request_sha256"]
             == _fingerprint(selected), f"{label}: inconsistent experiment identity or frozen design")
-    baseline_data = _read_generation(root / "baseline", manifest["n_customers"], seeds["simulator"], {"mode": "none"})
+    prefix = _prefix_options(receipt["generation_inputs"].get("customer_id_prefix"))
+    baseline_data = _read_generation(root / "baseline", manifest["n_customers"], seeds["simulator"], {"mode": "none"}, **prefix)
     replay_data = _read_generation(root / "replay", manifest["n_customers"], seeds["simulator"],
-                                   {"mode": "assign", "customer_ids": selected})
+                                   {"mode": "assign", "customer_ids": selected}, **prefix)
     past, features, history, inputs, baseline, _, _ = baseline_data
     other, after, after_history, replay_inputs, replay, log, source = replay_data
+    recorded = receipt["generation_inputs"]
+    check_inputs = dict(inputs)
+    if "coupon_receipt_contract" not in recorded and "allocation_objective" not in receipt:
+        check_inputs.pop("coupon_receipt_contract", None)  # legacy schema 6 receipt
+    if check_inputs.get("coupon_receipt_contract") == "next_visit_v1":
+        require(manifest.get("no_session_interpretation") == "producer_definition_confirmation_pending",
+                f"{label}: missing no-session interpretation limit")
     require(baseline == receipt["baseline"] and replay == receipt["replay"]
-            and inputs == receipt["generation_inputs"]
+            and check_inputs == recorded
             and manifest["evaluation_dataset_id"] == baseline["dataset_id"]
             and manifest["replay_dataset_id"] == replay["dataset_id"]
             and manifest["feature_raw_sha256"] == baseline["raw_database_sha256"]
@@ -612,11 +660,14 @@ def verify_experiment_receipt(output):
 
 
 def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed, assignment_seed, random_seed,
-                   budget_per_customer, mode, config=POPULATION_CONFIG, power_plan=None, training_customer_ids=None):
+                   budget_per_customer, mode, config=POPULATION_CONFIG, power_plan=None, training_customer_ids=None,
+                   customer_id_prefix=None, objective=LEGACY):
     """Run a simulation contract check and publish the verified five-arm ledger bundle."""
     require(mode == MODE and isinstance(spec, ExperimentSpec), "explicit simulation verification and ExperimentSpec required")
     require(all(type(seed) is int and seed >= 0 for seed in (simulator_seed, assignment_seed, random_seed)),
             "experiment seeds must be nonnegative integers")
+    validate_objective(objective)
+    prefix = _prefix_options(customer_id_prefix)
     per_customer = _decimal(budget_per_customer, "budget_per_customer")
     root = Path(output).resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -630,10 +681,14 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
     try:
         settings = EcommerceSimulator(config).config
         past, features, history, inputs, baseline, untreated, _ = _generate(
-            root / "baseline", settings, n_customers, simulator_seed, {"mode": "none"})
+            root / "baseline", settings, n_customers, simulator_seed, {"mode": "none"}, **prefix)
         require(untreated.treatment.eq(0).all(), "baseline must be untreated")
         stage = "planning"
         batches, options = prepare_inputs(features.copy(deep=True), history.copy(deep=True))
+        options = dict(options)
+        require(options.get("objective", objective) == objective, "Runner planning objective differs from execution declaration")
+        if objective == NET_VALUE:
+            options["objective"] = objective
         predictors = adapt_weekly_predictions(features, **batches)
         first = predictors.roster.iloc[0]
         with localcontext(Context(prec=200)):
@@ -651,6 +706,8 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
         planning = predictors.roster[[*CONTEXT_COLUMNS, "status", "uplift_score"]].merge(
             eligibility[["customer_id", "business_eligible", "business_reason", "history_complete"]],
             on="customer_id", validate="one_to_one")
+        if objective == NET_VALUE:
+            planning[GROSS] = planning.customer_id.map(predictors.roster.set_index("customer_id")[GROSS])
         planning["model_exclusion_reason"] = planning.customer_id.map(excluded.exclusion_reason)
         planning["model_exclusion_stage"] = planning.customer_id.map(excluded.exclusion_stage)
         planning["safe_to_send"] = planning.customer_id.map(lambda uid: safety[uid][0])
@@ -665,7 +722,7 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
                        seeds=dict(simulator=simulator_seed, strategy_assignment=assignment_seed, random_policy=random_seed))
         stage = "replay"
         other, after, after_history, replay_inputs, replay, log, source = _generate(
-            root / "replay", settings, n_customers, simulator_seed, {"mode": "assign", "customer_ids": selected})
+            root / "replay", settings, n_customers, simulator_seed, {"mode": "assign", "customer_ids": selected}, **prefix)
         receipt["replay"] = replay
         stage = "public_pre_state"
         receipt.update(_compare_replay(
@@ -705,6 +762,10 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
                                              else training_customer_ids),
                         cost_provenance=dict(metadata=asdict(cost_metadata), evidence=cost_evidence),
                         model_exclusions=predictors.excluded.to_dict("records"))
+        if objective == NET_VALUE:
+            manifest["allocation_objective"] = receipt["allocation_objective"] = objective
+        if inputs.get("coupon_receipt_contract") == "next_visit_v1":
+            manifest["no_session_interpretation"] = "producer_definition_confirmation_pending"
         snapshots = features.set_index("customer_id").snapshot_id
         policy_evidence = {arm: dict(artifact_id=summary["decision_artifact_id"],
                                      selected_keys=[(uid, snapshots.at[uid])

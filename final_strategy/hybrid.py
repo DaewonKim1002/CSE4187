@@ -183,7 +183,7 @@ def _verify_decisions(prepared, allocation, certify):
             or summary["selected_customer_count"] != len(selected)
             or summary["total_expected_cost"] != certificate.total_expected_cost
             or summary["remaining_budget"] != prepared["budget"] - certificate.total_expected_cost
-            or summary["objective_value"] != engine._score_sum(selected.priority_score)):
+            or summary["objective_value"] != engine._score_sum(selected[prepared["objective_column"]])):
         raise InputValidationError("hybrid: output summary differs from verified selection")
     return certificate
 
@@ -280,7 +280,7 @@ def _run_hybrid(prepared, solver_config, config):
     summary.update(algorithm="hybrid", algorithm_version="budget-hybrid-v1", status=status,
         solver_status=None, solver_success=None, solver_message="No additional solver; exact quality certification",
         accepted_for_planning=False, optimality="exact_optimal" if best.optimality_proven else "not_proven",
-        objective_value=engine._score_sum(selected_rows.priority_score), selected_customer_count=len(selected_rows),
+        objective_value=engine._score_sum(selected_rows[prepared["objective_column"]]), selected_customer_count=len(selected_rows),
         total_expected_cost=best.total_expected_cost, remaining_budget=problem.budget-best.total_expected_cost,
         optimality_gap=None, gap_within_tolerance=None, solver_dual_bound=None, objective_upper_bound=None,
         solver_node_count=None, solver_time=0.0)

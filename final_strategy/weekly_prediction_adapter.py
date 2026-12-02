@@ -1,6 +1,10 @@
 """Bridge official weekly producer handoffs to the existing strategy engine."""
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from pathlib import Path
+import json
+import re
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -102,6 +106,11 @@ def _values(frame, name, *, probability=False, nullable=False):
     return values
 
 
+def _simulator_seed(dataset_id):
+    match = re.search(r"(?:^|-)seed(\d+)-n\d+-", dataset_id or "")
+    return int(match[1]) if match is not None else None
+
+
 def adapt_weekly_predictions(features, *, retention, uplift, clv,
                              expected_retention_policy="observed_experiment_mix",
                              allow_mixed_clv_for_development=False):
@@ -155,11 +164,17 @@ def adapt_weekly_predictions(features, *, retention, uplift, clv,
         _require(isinstance(training.get(field), list), f"Uplift training declaration lacks {field}")
     _require(isinstance(training.get("dataset_id"), str) and bool(training["dataset_id"]), "Uplift training dataset")
     same_training_data = training["dataset_id"] == source.dataset_id.iloc[0]
+    training_sha = training.get("raw_database_sha256")
+    source_sha = source.raw_database_sha256.iloc[0]
     if same_training_data:
-        _require(training.get("raw_database_sha256") in (None, source.raw_database_sha256.iloc[0]),
-                 "Uplift training ledger mismatch")
+        _require(training_sha in (None, source_sha), "Uplift training ledger mismatch")
+    if same_training_data or training_sha == source_sha:
         seen = set(training["training_customers"]) | set(training["selection_customers"])
         _require(not set(source.customer_id).intersection(seen), "Uplift training/selection customer overlap")
+    training_seed = _simulator_seed(training["dataset_id"])
+    if training_seed is not None and not same_training_data:
+        _require(_simulator_seed(source.dataset_id.iloc[0]) != training_seed,
+                 "Uplift decision cohort uses the training Simulator seed; use a fresh cohort")
     _require(up.get("development_overlap_allowed") is False and up.get("training_overlap_customers") == [],
              "Uplift development overlap override or missing check")
     for name in ("p0", "p1"):
@@ -230,7 +245,51 @@ def adapt_weekly_predictions(features, *, retention, uplift, clv,
     return WeeklyStrategyInputs(_WeeklyContents(integrated, roster, excluded, producers, declarations, evidence))
 
 
-def _predict_weekly_batches(features, feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir):
+def _uplift_bundle_declaration(model):
+    from clv.bundle import file_sha256
+
+    if not isinstance(model, (str, Path)):
+        return None
+    path = Path(model).resolve()
+    bundle = path.parent.parent / "manifest.json"
+    if not bundle.is_file():
+        return None
+    declaration = json.loads(bundle.read_text(encoding="utf-8"))
+    if declaration.get("format") != "pickle" or "models" not in declaration:
+        return None
+    records = [entry for entry in declaration.get("models", [])
+               if entry.get("file") == path.relative_to(bundle.parent).as_posix()]
+    _require(len(records) == 1 and records[0]["sha256"] == file_sha256(path), "Uplift bundle checksum mismatch")
+    return declaration["dataset"]
+
+
+def _verify_uplift_publication(declared, ledger, features, prediction):
+    training = prediction.producer_metadata.get("training", {})
+    if declared is not None:
+        _require(declared.get("id") == training.get("dataset_id")
+                 and declared.get("raw_database_sha256") == training.get("raw_database_sha256"),
+                 "Uplift model and bundle training origin differ")
+        training_seed = declared["simulation_seed"]
+    else:
+        # Canonical Simulator dataset identifiers include the generation seed.
+        # This also covers an official model copied without its bundle envelope.
+        training_seed = _simulator_seed(training.get("dataset_id"))
+        if training_seed is None:
+            return
+    raw_path = Path(ledger)
+    if raw_path.is_dir():
+        raw_path /= "raw.sqlite"
+    raw = json.loads(raw_path.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    _require(raw["database_sha256"] == features.raw_database_sha256.iloc[0]
+             and raw["metadata"]["dataset_id"] == features.dataset_id.iloc[0]
+             and prediction.producer_metadata.get("source_ledger_verified") is True,
+             "Uplift decision source ledger mismatch")
+    _require(raw["metadata"]["seed"] != training_seed,
+             "Uplift decision cohort uses the training Simulator seed; use a fresh cohort")
+
+
+def _predict_weekly_batches(features, feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
+                            require_gross_4w=False):
     from retention.api import predict_for_strategy as predict_retention
     from uplift.api import predict_for_strategy as predict_uplift
     from clv.api import predict_for_strategy as predict_clv
@@ -238,16 +297,26 @@ def _predict_weekly_batches(features, feature_directory, *, retention_bundle, ra
     _require(features.expanded_feature_set_version.eq(WEEKLY_FEATURE_VERSION).all()
              and features.as_of_at.nunique() == 1, "expected a single weekly Feature Store")
     retention = predict_retention(retention_bundle, raw_dataset, features.as_of_at.iloc[0])
-    uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False)
+    from sklearn.exceptions import InconsistentVersionWarning
+
+    declared = _uplift_bundle_declaration(uplift_model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InconsistentVersionWarning)
+        try:
+            uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False)
+        except InconsistentVersionWarning as exc:
+            raise InputValidationError("Uplift model requires its declared scikit-learn environment") from exc
+    _verify_uplift_publication(declared, raw_dataset, features, uplift)
     clv = predict_clv(feature_directory, model_dir=clv_model_dir, ledger=raw_dataset,
-                      allow_training_customers=False, require_control_only=True, require_gross_4w=False)
+                      allow_training_customers=False, require_control_only=True, require_gross_4w=require_gross_4w)
     return dict(retention=retention, uplift=uplift, clv=clv)
 
 
 def predict_weekly_inputs(feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
-                          expected_retention_policy="observed_experiment_mix"):
+                          expected_retention_policy="observed_experiment_mix", require_gross_4w=False):
     """Invoke the three public producers once on one cohort. Model imports stay optional."""
     features = load_feature_store(feature_directory)
     batches = _predict_weekly_batches(features, feature_directory, retention_bundle=retention_bundle,
-                                     raw_dataset=raw_dataset, uplift_model=uplift_model, clv_model_dir=clv_model_dir)
+                                     raw_dataset=raw_dataset, uplift_model=uplift_model, clv_model_dir=clv_model_dir,
+                                     **({"require_gross_4w": True} if require_gross_4w else {}))
     return adapt_weekly_predictions(features, **batches, expected_retention_policy=expected_retention_policy)

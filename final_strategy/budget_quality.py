@@ -37,6 +37,7 @@ class QualityProblem:
     scaled_budget: int
     input_metadata_json: str
     input_sha256: str
+    objective_column: str = "priority_score"
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class QualityCertificate:
     total_expected_cost: Decimal
     selected_customer_ids: tuple[str, ...]
     input_sha256: str
+    objective_column: str = "priority_score"
 
     @property
     def optimality_proven(self):
@@ -68,7 +70,7 @@ class QualityCertificate:
         def exact(value):
             return {"numerator": str(value.numerator), "denominator": str(value.denominator)}
 
-        return {"score_semantics": "exact_binary64_priority_score", "certificate_version": "fractional-v1",
+        return {"score_semantics": f"exact_binary64_{self.objective_column}", "certificate_version": "fractional-v1",
                 "input_sha256": self.input_sha256,
                 "lower_bound": exact(self.lower_bound), "upper_bound": exact(self.upper_bound),
                 "relative_error_bound": exact(self.relative_error_bound),
@@ -94,12 +96,14 @@ def _from_prepared(prepared):
                           tuple(Fraction(*float(s).as_integer_ratio()) for s in prepared["scores"]),
                           tuple(prepared["costs"]), tuple(prepared["ticks"]), prepared["budget"],
                           prepared["budget_ticks"], tuple(prepared["active"]), tuple(prepared["free"]),
-                          tuple(prepared["scaled_costs"]), prepared["scaled_budget"], metadata, fingerprint)
+                          tuple(prepared["scaled_costs"]), prepared["scaled_budget"], metadata, fingerprint,
+                          prepared["objective_column"])
 
 
-def prepare_quality_problem(segmentation, costs, budget, cost_metadata, *, dataset_id, as_of_at):
+def prepare_quality_problem(segmentation, costs, budget, cost_metadata, *, dataset_id, as_of_at, net_value=None):
     """Reuse all source/time/unit/Decimal checks; adds no external model contract."""
-    return _from_prepared(engine._prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at))
+    options = {} if net_value is None else {"net_value": net_value}
+    return _from_prepared(engine._prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at, **options))
 
 
 def _density_order(problem):
@@ -158,7 +162,8 @@ def _certify_selection(problem, selected_customer_ids, upper):
     if lower > upper:
         raise InputValidationError("quality: lower bound exceeds upper bound")
     error = (upper - lower) / upper if upper else Fraction()
-    return QualityCertificate(lower, upper, error, total, tuple(sorted(selected)), problem.input_sha256)
+    return QualityCertificate(lower, upper, error, total, tuple(sorted(selected)), problem.input_sha256,
+                              problem.objective_column)
 
 
 def exact_integer_objective(problem, max_integer=2**63 - 1):

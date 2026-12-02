@@ -17,7 +17,7 @@ from .policy_bandit import _FixedLogPlanHeld, _search_fixed_log, search_fixed_lo
 from .policy_comparison import ScopedPolicyFixation, _digest, evaluation_fingerprint
 from .policy_execution import _frozen_plan, _same
 from .policy_model import ResidualConfig, SplitEvidence, analyze_uplift
-from .policy_search import PolicyRun, _decision_fingerprint, _fingerprint, _json_value
+from .policy_search import PolicyRun, _decision_fingerprint, _execution_fingerprint, _fingerprint, _json_value
 from .policy_value import (
     ASSIGNMENT_DESIGN, IDENTITY, INTERVENTION_SPEC, MONEY_KEYS, ExperimentEvidence,
     _flag, _minor, _plan, _prepare_log, compare_policy_values, evaluate_policy_value,
@@ -158,7 +158,8 @@ def _same_features(actual, expected):
 
 
 def _stable_summary(summary):
-    return {name: summary[name] for name in _SUMMARY_FIELDS}
+    return {name: summary[name] for name in _SUMMARY_FIELDS} | {
+        name: summary[name] for name in ("objective_evidence", "execution_fingerprint") if name in summary}
 
 
 def _seal(run, audit_json):
@@ -274,6 +275,9 @@ def _project_replayed_policy(source, plan, planning_sha256):
     summary = deepcopy(plan.budget_summary)
     official_sha = summary["decision_fingerprint"]
     summary.update(population_count=len(decisions), decision_fingerprint=_decision_fingerprint(decisions))
+    if "objective_evidence" in summary:
+        official_execution = summary["execution_fingerprint"]
+        summary["execution_fingerprint"] = _execution_fingerprint(summary)
     projection = dict(
         evaluation_fingerprint=source.audit["evaluation_fingerprint"], roster_sha256=source.audit["roster_sha256"],
         publication_sha256=source.audit["publication_sha256"],
@@ -289,6 +293,9 @@ def _project_replayed_policy(source, plan, planning_sha256):
         planning_inputs_sha256=planning_sha256, plan_verification="solver_replayed",
         pre_outcome_freeze="unverified", dispatch_authorized=False,
     )
+    if "objective_evidence" in summary:
+        projection.update(objective_evidence=summary["objective_evidence"], official_execution_fingerprint=official_execution,
+                          itt_execution_fingerprint=summary["execution_fingerprint"])
     audit_json = json.dumps(_json_value(projection), sort_keys=True, allow_nan=False)
     run = PolicyRun(decisions, summary)
     table, _, point, provenance, _ = _prepare_log(source.experiment_log, source.evidence, False)
@@ -327,6 +334,9 @@ def _verified_policy(policy, source, features, fixation):
                  (audit["policy_id"], audit["policy_version"], audit["configuration_fingerprint"],
                   audit["evaluation_fingerprint"]), "fixation scope mismatch")
         fixation = fixation.fixation
+        if "objective_evidence" in run.summary:
+            from dataclasses import replace
+            fixation = replace(fixation, execution_fingerprint=run.summary["execution_fingerprint"])
     return expected._run, fixation
 
 
@@ -442,6 +452,8 @@ def search_simulator_weekly_fixed_log(inputs, candidate_set, *, handoff, method,
         p0_reason = "p0_not_attempted" if registered else "p0_not_registered"
     else:
         p0_reason = p0["reason"]
+    if "objective" in common:
+        report["allocation_objective"] = common["objective"]
     report.update(planning_path="weekly_budget_100", p0_hold_reason=p0_reason, exploratory=True,
                   pre_outcome_freeze="unverified", causal_interpretation="unverified",
                   evaluation_fingerprint=source.audit["evaluation_fingerprint"])

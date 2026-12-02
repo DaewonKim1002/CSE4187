@@ -29,6 +29,7 @@ from final_strategy.simulator_policy_value_inputs import (
     evaluate_simulator_policy_value, load_simulator_policy_value_inputs,
     _seal, project_weekly_itt_policy, search_simulator_fixed_log, search_simulator_weekly_fixed_log,
 )
+from final_strategy.allocation_objective import NET_VALUE
 from final_strategy.tests.test_policy_execution import fixture_inputs
 from final_strategy.tests.test_policy_model import case as phase_c_case
 from final_strategy.tests.test_simulator_cost_inputs import T0, publish_facts as _publish_facts
@@ -44,10 +45,10 @@ def _load(root):
     return load_simulator_policy_value_inputs(root / "dataset", root / "features")
 
 
-def _handoff(root, excluded=0):
+def _handoff(root, excluded=0, *, gross=None):
     features = load_feature_store(root / "features")
     history = pd.read_parquet(root / "features/clv_weekly_inputs.parquet")
-    predictions, options = fixture_inputs(features, history)
+    predictions, options = fixture_inputs(features, history, gross=gross)
     retention = predictions["retention"]
     count = len(features)
     statuses = ["scored"] * (count - excluded) + ["no_recent_session"] * excluded
@@ -438,9 +439,12 @@ def _weekly_search(inputs, handoff, options, *, candidates=None, limit=2, method
 
 
 @pytest.mark.parametrize("excluded", [0, 1])
-def test_weekly_fixed_log_matches_official_itt_and_paired_ips(publication, excluded):
+@pytest.mark.parametrize("objective", [None, NET_VALUE], ids=["legacy", "net-value"])
+def test_weekly_fixed_log_matches_official_itt_and_paired_ips(publication, excluded, objective):
     inputs = _load(publication)
-    handoff, options = _handoff(publication, excluded)
+    handoff, options = _handoff(publication, excluded, gross=100 if objective else None)
+    if objective:
+        options["objective"] = objective
     original = deepcopy(options)
     report = _weekly_search(inputs, handoff, options)
     assert report["order"] == ["P0", "none"]
@@ -462,6 +466,9 @@ def test_weekly_fixed_log_matches_official_itt_and_paired_ips(publication, exclu
         projection = result["summary"]["itt_projection"]
         assert projection["official_decision_fingerprint"] == official.budget_summary["decision_fingerprint"]
         assert (projection["itt_decision_fingerprint"] != projection["official_decision_fingerprint"]) == bool(excluded)
+        if objective:
+            assert projection["objective_evidence"]["id"] == objective
+            assert projection["itt_execution_fingerprint"] == result["summary"]["execution_fingerprint"]
     assert report["comparisons_to_p0"]["none"] == compare_simulator_policy_values(
         inputs, direct["none"], direct["P0"]
     ).to_dict()

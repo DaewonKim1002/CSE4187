@@ -36,6 +36,9 @@ def _arm_rows(spec, analysis, manifest):
                 "expected_cost_minor", "budget_minor", "plan_within_budget", "realized_budget_status",
             )},
             budget_utilization_ratio=_budget_ratio(money["realized_spend_minor"], money["budget_minor"]),
+            allocation_objective=plan.get("score_definition_id"),
+            planned_expected_net_value=solver.get("expected_net_value"),
+            gross_4w_model_version=solver.get("objective_evidence", {}).get("gross_model", {}).get("model_version"),
             solver_kind=plan["solver_kind"], solver_status=solver.get("solver_status"),
             plan_status=solver.get("status"), accepted_for_planning=plan["accepted_for_planning"],
             solver_time=solver.get("solver_time"), execution_time=solver.get("execution_time"),
@@ -131,6 +134,10 @@ def export_experiment_report(bundle: str | Path, output: str | Path) -> Path:
         "limitations": analysis["limitations"], "roi": None,
         "roi_reason": ("roi_definition_unresolved" if "roi_definition" in spec["unresolved_policy_items"]
                        else "verified_five_arm_roi_contract_unavailable"),
+        "allocation_objective": manifest.get("allocation_objective"),
+        "expected_net_value_definition": "4-week purchase uplift × conditional gross less expected coupon cost",
+        "no_session_interpretation": manifest.get("no_session_interpretation") or (
+            "producer_definition_confirmation_pending" if receipt.get("generation_inputs", {}).get("raw_schema_version") == 6 else None),
         "arms": arms, "comparisons": comparisons,
     })
     return output

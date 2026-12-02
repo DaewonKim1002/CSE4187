@@ -14,11 +14,12 @@ import pytest
 from clv.bundle import file_sha256
 
 from final_strategy import run_workflow as workflow
+from final_strategy.allocation_objective import GROSS, NET_VALUE
 from final_strategy.__main__ import main
 from final_strategy.experiment_runner import verify_experiment_receipt
 from final_strategy.policy_persistence import load_policy_candidate, save_policy_candidate
 from final_strategy.policy_search import PolicyCandidate
-from final_strategy.run_spec import load_run_spec
+from final_strategy.run_spec import _runner_stage, load_run_spec
 from final_strategy.tests.test_policy_execution import fixture_inputs
 from final_strategy.tests.test_run_spec import _document, _models, _phase_options, _pinned_ref, _planning, _ref, _write, _watch_final_publication
 from final_strategy.tests.test_simulator_cost_inputs import CONFIG, T0, VALIDATION_T0, _later_config, publish_facts
@@ -36,12 +37,14 @@ def _call(monkeypatch, capsys, stage, spec, *args):
     return json.loads(capsys.readouterr().out)
 
 
-def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("net_value", [False, True], ids=["legacy", "net-value"])
+def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys, net_value):
+    gross = 1000 if net_value else None
     training = publish_facts(tmp_path / "training", "train", T0)
     validation = publish_facts(tmp_path / "validation", "validate", VALIDATION_T0)
     development = publish_ips(tmp_path / "development", "develop", VALIDATION_T0)
     final = publish_ips(tmp_path / "sealed", "sealed", VALIDATION_T0)
-    handoff, planning = _handoff(development)
+    handoff, planning = _handoff(development, gross=gross)
     plan = _planning(tmp_path, planning)
     plan["history_context"]["known_at"] = VALIDATION_T0.isoformat()
     plan["history_context"]["observed_until_at"] = VALIDATION_T0.isoformat()
@@ -72,6 +75,10 @@ def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys):
             "planning": {"reporting": asdict(REPORT), "history_policy": asdict(planning["history_policy"])},
         },
     }
+    if net_value:
+        doc.update(schema_version=2, objective=NET_VALUE)
+        doc["models"]["gross_4w"] = {"version": "fixture-gross"}
+        doc["stages"]["final_runner"]["customer_id_prefix"] = "FINAL-FIXTURE"
     spec_path = _write(tmp_path, doc)
     spec = load_run_spec(spec_path)
     root = tmp_path / "outputs"
@@ -88,7 +95,8 @@ def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys):
         assert feature_directory == root / "experiment/bundle/baseline/features"
         assert raw_dataset == root / "experiment/bundle/baseline/dataset"
         calls.append("runner")
-        return fixture_inputs(features, pd.read_parquet(feature_directory / "clv_weekly_inputs.parquet"))[0]
+        assert kwargs.get("require_gross_4w", False) == net_value
+        return fixture_inputs(features, pd.read_parquet(feature_directory / "clv_weekly_inputs.parquet"), gross=gross)[0]
 
     def cohort_planning(features, history):
         _, options = fixture_inputs(features, history)
@@ -134,6 +142,13 @@ def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys):
     changed.write_text(json.dumps(changed_doc), encoding="utf-8")
     with pytest.raises(ValueError, match="settings differ"):
         workflow.run_workflow(load_run_spec(changed), "select", candidate_id="P0", output=root / "different-input")
+
+    if net_value:
+        changed_doc = spec.to_dict()
+        changed_doc["objective"] = "uplift_x_clv_52w_v1"
+        changed.write_text(json.dumps(changed_doc), encoding="utf-8")
+        with pytest.raises(ValueError, match="settings differ"):
+            workflow.run_workflow(load_run_spec(changed), "select", candidate_id="P0", output=root / "legacy-objective")
 
     for change in ("rules", "version", "registration", "summary", "projection", "missing"):
         source = copytree(root / "search", tmp_path / f"search-{change}")
@@ -206,7 +221,18 @@ def test_staged_workflow_with_official_ledgers(tmp_path, monkeypatch, capsys):
     assert _call(monkeypatch, capsys, "report", augmented_spec)["status"] == "complete"
     assert calls[-1:] == ["runner"] and len(calls) == 3
     assert (root / "report/metrics.png").read_bytes().startswith(b"\x89PNG")
-    assert _json(root / "report/summary.json")["roi"] is None
+    report = _json(root / "report/summary.json")
+    assert report["roi"] is None
+    if net_value:
+        assert receipt["generation_inputs"]["customer_id_prefix"] == "FINAL-FIXTURE"
+        assert receipt["generation_inputs"]["raw_schema_version"] == 6
+        assert all(uid.startswith("FINAL-FIXTURE-") for uid in receipt["selected_ids"])
+        assert report["no_session_interpretation"] == "producer_definition_confirmation_pending"
+        assert report["allocation_objective"] == NET_VALUE
+        assert {row["arm_id"]: row["allocation_objective"] for row in report["arms"]} == {
+            "A": "none", "B": "random_candidate_order", "C": "uplift_score", "D1": NET_VALUE, "D2": NET_VALUE}
+        assert GROSS in pd.read_parquet(bundle / "planning_inputs.parquet")
+        assert fixed["results"]["P0"]["result"]["summary"]["objective_evidence"]["id"] == NET_VALUE
 
 
 @pytest.mark.parametrize(("args", "exit_code"), [
@@ -233,6 +259,16 @@ def test_validate_allows_unavailable_models(tmp_path, monkeypatch, capsys):
         _call(monkeypatch, capsys, "phase-c", spec_path)
     assert error.value.code == 1 and "missing retention model" in capsys.readouterr().err
     assert _json(tmp_path / "outputs/phase-c/stage-manifest.json")["status"] == "failed"
+
+
+def test_net_value_runner_rejects_reused_seed_without_a_prefix(tmp_path):
+    (tmp_path / "manifest.json").write_text('{"seed": 17}', encoding="utf-8")
+    document = dict(objective=NET_VALUE, output_directory=str(tmp_path / "out"),
+                    cohorts={"policy_search": {"dataset_directory": str(tmp_path)}})
+    options = dict(n_customers=10, budget_per_customer="5", simulator_seed=17, assignment_seed=21, random_seed=29,
+                   experiment=dict(experiment_id="fixture", version="1", allocation_weights=[1, 1, 1, 1, 1]), planning={})
+    with pytest.raises(ValueError, match="Simulator seed overlaps policy_search"):
+        _runner_stage(document, options, {}, None)
 
 
 def test_selection_accepts_an_alias_at_its_registered_version():

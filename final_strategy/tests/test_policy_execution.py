@@ -25,7 +25,7 @@ from final_strategy.validation import CONTEXT_COLUMNS, JOIN_KEYS
 from final_strategy.weekly_planning import build_strategy_decisions
 
 
-def fixture_inputs(frame, clv_history):
+def fixture_inputs(frame, clv_history, *, gross=None):
     keys = frame[list(CONTEXT_COLUMNS)]
     first = keys.iloc[0]
     n = len(keys)
@@ -54,6 +54,14 @@ def fixture_inputs(frame, clv_history):
     clv.audit = keys[list(JOIN_KEYS)].assign(clv_training_role="unused")
     clv.gross_4w = clv.gross_4w_metadata = None
     clv.gross_4w_status = "not_trained"
+    if gross is not None:
+        clv.gross_4w = keys.assign(input_cutoff_at=keys.as_of_at,
+                                   prediction_end_at=keys.as_of_at + pd.Timedelta(weeks=4),
+                                   predicted_gross_4w_if_purchase=gross)
+        clv.gross_4w_metadata = dict(clv.metadata, target_definition_id="gross_amount_4w_if_purchase_v1",
+                                     model_version="fixture-gross", horizon_value=4)
+        clv.gross_4w_status = "trained"
+        clv.producer_metadata["gross_4w"] = dict(status="trained", model_version="fixture-gross")
     kwargs = dict(profile=build_strategy_profiles(**DECLARATIONS).policies[1], reporting=REPORT,
         budget=Budget("4", first.currency, first.amount_unit), algorithm="greedy",
         eligibility=keys.assign(business_eligible=True, business_reason=None, history_complete=True),

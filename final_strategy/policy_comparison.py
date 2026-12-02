@@ -223,8 +223,9 @@ def _plan(run):
     keys = ("population_count", "candidate_count", "selected_customer_count", "budget", "remaining_budget",
             "total_expected_cost", "objective_value", "algorithm", "algorithm_version", "status", "optimality",
             "has_valid_solution", "accepted_for_planning", "budget_compliant", "decision_fingerprint",
-            "configuration_fingerprint", "optimality_gap", "objective_upper_bound", "solver_status", "solver_message")
-    return {**{k: s[k] for k in keys}, "analyzed_count": n - retention["upstream_excluded_count"],
+            "configuration_fingerprint", "optimality_gap", "objective_upper_bound", "solver_status", "solver_message",
+            "objective_evidence", "execution_fingerprint")
+    return {**{k: s[k] for k in keys if k in s}, "analyzed_count": n - retention["upstream_excluded_count"],
             "eligibility_counts_status": "not_provided", "unselected_count": None if selected is None else n-selected,
             "population_request_rate": _ratio(selected, n), "candidate_selection_rate": _ratio(selected, candidates),
             "budget_utilization": _ratio(s["total_expected_cost"], s["budget"]), "solver_config": allocation["solver_config"],
@@ -249,7 +250,7 @@ def _segments(frame, s):
                          selected_customer_count=count, population_selection_rate=_ratio(count, len(members)),
                          candidate_selection_rate=_ratio(count, candidates),
                          total_expected_cost=budget._decimal_sum(selected.expected_cost) if valid else None,
-                         objective_value=budget._score_sum(selected.priority_score) if valid else None))
+                         objective_value=budget._score_sum(selected["expected_net_value"] if "expected_net_value" in frame else selected.priority_score) if valid else None))
     for key in ("population_count", "candidate_count"):
         _require(sum(r[key] for r in rows) == s[key], "segment reconciliation: " + key)
     if s["has_valid_solution"]:

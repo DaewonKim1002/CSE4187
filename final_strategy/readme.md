@@ -161,6 +161,18 @@ Hybrid의 `accepted_for_planning`은 인증 성공과 무관하게 **False**다.
 
 선택적 `HybridConfig(backend="highspy")`는 인증 미달일 때만 추가 솔버를 사용한다. 현재 실행기는 Windows Job Object를 이용한다. 부모 프로세스가 검증된 최상 해를 보존하고, 자식의 순서 fingerprint·이진성·정확한 비용·점수를 다시 검사한다. 낮거나 동점인 해, timeout·crash·무효 응답은 기존 해를 대체하지 않는다. 초기해 제출과 실제 수락은 구분해 기록한다. 외부 timeout도 준비·인증·정리 전체를 포함한 API 상한은 아니다.
 
+### 공식 실험의 4주 예상 순가치
+
+Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합을
+극대화한다. 고객별 순가치는 `4주 구매 Uplift × 구매 조건부 4주 예상 총구매액 − 예상 쿠폰 비용`이다.
+구매 조건부 총구매액은 두 행동에서 같다고 가정한다. 52주 CLV는 고객 가치 분류에 사용하고,
+기존 호출은 `uplift_score × predicted_clv_12m` 목적함수를 유지한다.
+
+신규 목적함수는 공식 4주 조건부 금액 모델과 동일 컷오프의 비용 자료를 요구한다.
+5군 Runner의 C군은 Uplift-only, D1·D2는 같은 4주 목적함수의 Greedy·MILP 계획이다.
+예상 순가치는 계획 지표이며 실현 ROI는 보류한다. 고객 ID 접두어와 schema 6의 무세션 해석
+상태는 [Run Spec](../docs/run_spec.md)을 참고한다.
+
 ## 7. What-if와 사후 Budget Quality
 
 `run_what_if(segmentation, costs, base_budget, cost_metadata, *, dataset_id, as_of_at, config=None, algorithm="both", scenarios=None, hybrid_config=None, backend_time_budget=None)`는 같은 입력 모집단·점수·비용을 고정하고 예산만 변경한다. 기본은 `budget_050`, `budget_100`, `budget_200`(50%·100%·200%)이며 각 시나리오는 독립적으로 배분·예산 검증·Hybrid 인증한다. 기존 정책 후보나 점수를 다시 계산하지 않는다.

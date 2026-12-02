@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from . import budget
-from .policy_search import PolicyRun, _fingerprint, _restore_policy_candidate
+from .policy_search import PolicyRun, _execution_fingerprint, _fingerprint, _restore_policy_candidate
 from .validation import InputValidationError, JOIN_KEYS
 
 
@@ -69,6 +69,7 @@ class PolicyFixation:
 
     fixed_at: object | None = None
     used_post_assignment_outcomes: bool | None = None
+    execution_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -331,8 +332,13 @@ def _plan(run, table, point, provenance):
                  "policy selected count mismatch")
     else:
         _require(fingerprint is None, "invalid plan must not have a decision fingerprint")
+    objective = {}
+    if "objective_evidence" in summary:
+        _require(summary.get("execution_fingerprint") == _execution_fingerprint(summary),
+                 "policy objective evidence fingerprint mismatch")
+        objective = {key: summary[key] for key in ("objective_evidence", "execution_fingerprint")}
     return {
-        "policy_id": candidate.policy_id, "policy_version": candidate.version,
+        **objective, "policy_id": candidate.policy_id, "policy_version": candidate.version,
         "configuration_fingerprint": summary["configuration_fingerprint"], "decision_fingerprint": fingerprint,
         "has_valid_solution": valid, "accepted_for_planning": approved,
         "budget_compliant": bool(summary["budget_compliant"]) if valid else None,
@@ -345,8 +351,12 @@ def _evaluate(run, prepared, fixation, allow_unapproved, warn_ess_below):
     _flag(allow_unapproved, "allow_unapproved")
     if warn_ess_below is not None:
         warn_ess_below = _minor(warn_ess_below, "warn_ess_below")
-    fixation_status = _fixation_status(fixation, point)
     plan, actions = _plan(run, table, point, provenance)
+    if fixation is not None and "objective_evidence" in plan:
+        _require(isinstance(fixation, PolicyFixation)
+                 and fixation.execution_fingerprint == plan["execution_fingerprint"],
+                 "policy fixation must bind the allocation execution fingerprint")
+    fixation_status = _fixation_status(fixation, point)
     total = len(records)
     observed = sum(complete for _, complete, _ in records)
     # The producer contract and every logged probability have already been

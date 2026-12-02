@@ -62,7 +62,7 @@ def _check_rows(actual, expected, columns):
 
 
 def certify_budget_result(segmentation, costs, budget, cost_metadata, comparison, *,
-                          dataset_id, as_of_at, epsilon="0.0001"):
+                          dataset_id, as_of_at, epsilon="0.0001", net_value=None):
     """Return separate evidence. Input/result contract errors raise InputValidationError.
 
     Missing or explicitly invalid Greedy results return unavailable. Selection
@@ -70,7 +70,7 @@ def certify_budget_result(segmentation, costs, budget, cost_metadata, comparison
     """
     start = perf_counter()
     problem = prepare_quality_problem(segmentation, costs, budget, cost_metadata,
-                                      dataset_id=dataset_id, as_of_at=as_of_at)
+                                      dataset_id=dataset_id, as_of_at=as_of_at, net_value=net_value)
     prepared_at = perf_counter()
     # Reuse the existing epsilon validator without constructing QualityProblem.
     from .budget_quality import QualityCertificate
@@ -122,7 +122,10 @@ def certify_budget_result(segmentation, costs, budget, cost_metadata, comparison
     checked_at = perf_counter()
     certificate = certify_selection(problem, selected)
     certified_at = perf_counter()
-    selected_scores = candidates.loc[candidates.selected.eq(1), "priority_score"]
+    if net_value is not None:
+        if problem.objective_column not in candidates or list(candidates[problem.objective_column]) != net_value.scores(candidates):
+            _fail("decision net values differ from input")
+    selected_scores = candidates.loc[candidates.selected.eq(1), problem.objective_column]
     if (summary.get("selected_customer_count") != len(selected)
             or summary.get("total_expected_cost") != certificate.total_expected_cost
             or summary.get("objective_value") != engine._score_sum(selected_scores)
@@ -140,7 +143,7 @@ def certify_budget_result(segmentation, costs, budget, cost_metadata, comparison
 
 
 def certify_what_if_result(segmentation, costs, base_budget, cost_metadata, result, *,
-                           dataset_id, as_of_at, epsilon="0.0001"):
+                           dataset_id, as_of_at, epsilon="0.0001", net_value=None):
     """Certify only executed scenarios, each with an independently prepared budget."""
     if not isinstance(result, WhatIfResult):
         _fail("WhatIfResult required")
@@ -162,7 +165,7 @@ def certify_what_if_result(segmentation, costs, base_budget, cost_metadata, resu
             if not rows.budget.eq(budgets[name].amount).all() or not rows.budget_multiplier.eq(dict(SCENARIOS)[name]).all():
                 _fail("scenario table budget mismatch")
         certified = certify_budget_result(segmentation, costs, budgets[name], cost_metadata, comparison,
-            dataset_id=dataset_id, as_of_at=as_of_at, epsilon=epsilon)
+            dataset_id=dataset_id, as_of_at=as_of_at, epsilon=epsilon, net_value=net_value)
         certified.metadata.update(scenario=name, budget_multiplier=str(dict(SCENARIOS)[name]))
         output[name] = certified
     return output

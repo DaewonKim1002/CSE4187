@@ -171,7 +171,7 @@ def _table(frame, required, name):
     return copied
 
 
-def _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at):
+def _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at, *, net_value=None):
     preparation_started = perf_counter()
     if not isinstance(segmentation, SegmentationResult):
         raise InputValidationError("budget: requires SegmentationResult")
@@ -259,11 +259,21 @@ def _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at):
     expected_scores = joined.uplift_score * joined.predicted_clv_12m
     if any(not math.isclose(a, b, rel_tol=1e-12, abs_tol=0) for a, b in zip(joined.priority_score, expected_scores)):
         raise InputValidationError("budget.priority_score: differs from uplift_score * predicted_clv_12m")
+    objective_column = "priority_score"
+    if net_value is not None:
+        from .allocation_objective import NET_VALUE, NetValueInputs
+        if type(net_value) is not NetValueInputs:
+            raise InputValidationError("budget: validated four-week allocation inputs required")
+        values = net_value.scores(joined)
+        objective_column = "expected_net_value"
+        joined[objective_column] = values
+        metadata = deepcopy(metadata)
+        metadata["allocation_objective"] = NET_VALUE
     validated_at = perf_counter()
     return _prepare_allocation(
         joined, excluded, amount, places, budget_ticks, cost_metadata, cost_clock,
         dataset_id, point, currency, unit, metadata, preparation_started, validated_at,
-        objective_column="priority_score")
+        objective_column=objective_column)
 
 
 def _prepare_allocation(joined, excluded, amount, places, budget_ticks, cost_metadata, cost_clock,
@@ -274,6 +284,12 @@ def _prepare_allocation(joined, excluded, amount, places, budget_ticks, cost_met
     ticks = [_ticks(value, places, "expected_cost") for value in declared_costs]
     joined["expected_cost"] = declared_costs
     scores = joined[objective_column].to_numpy(dtype=float, copy=True)
+    if not np.isfinite(scores).all() or any(value > 0 and score == 0 for value, score in zip(joined[objective_column], scores)):
+        raise InputValidationError(f"budget.{objective_column}: unsupported binary64 score")
+    if objective_column == "expected_net_value":
+        positive = joined.loc[joined[objective_column].gt(0), objective_column]
+        if len(set(positive)) != len(set(map(float, positive))):
+            raise InputValidationError("budget.expected_net_value: distinct positive scores collapse in binary64")
     customer_ids = joined.customer_id.to_numpy(copy=True)
     active = [i for i, (value, tick) in enumerate(zip(scores, ticks)) if value > 0 and 0 < tick <= budget_ticks]
     free = [i for i, (value, tick) in enumerate(zip(scores, ticks)) if value > 0 and tick == 0]
@@ -297,6 +313,7 @@ def _prepare_allocation(joined, excluded, amount, places, budget_ticks, cost_met
             "preparation_timings": {"input_validation_seconds": validated_at-preparation_started,
                                     "numeric_preparation_seconds": perf_counter()-validated_at},
             "costs": declared_costs, "ticks": ticks, "scores": scores, "customer_ids": customer_ids,
+            "objective_column": objective_column,
             "budget_ticks": budget_ticks, "budget": amount,
             "active": active, "free": free, "scaled_costs": scaled_costs, "scaled_budget": scaled_budget,
             "objective_coefficients": objectives, "objective_scale": scale,
@@ -454,7 +471,8 @@ def _execute(prepared, algorithm, config):
 
 def optimize_budget(segmentation: SegmentationResult, costs: pd.DataFrame, budget: Budget,
                     cost_metadata: CostMetadata, *, dataset_id: str, as_of_at,
-                    config: SolverConfig | None = None, algorithm: str = "both", hybrid_config=None) -> BudgetComparison:
+                    config: SolverConfig | None = None, algorithm: str = "both", hybrid_config=None,
+                    net_value=None) -> BudgetComparison:
     """Compare independent plans; no allocation authorizes an actual coupon send.
 
     An unproven incumbent is retained but not accepted_for_planning by default.
@@ -465,7 +483,8 @@ def optimize_budget(segmentation: SegmentationResult, costs: pd.DataFrame, budge
     if not isinstance(config, SolverConfig) or algorithm not in ("both", "milp", "greedy", "hybrid"):
         raise InputValidationError("budget: invalid SolverConfig or algorithm")
     hybrid_config = _hybrid_config(algorithm, hybrid_config)
-    prepared = _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at)
+    objective_options = {} if net_value is None else {"net_value": net_value}
+    prepared = _prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at, **objective_options)
     preparation_time = perf_counter() - start
     return _execute_prepared(prepared, config, algorithm, hybrid_config, preparation_time, start)
 
