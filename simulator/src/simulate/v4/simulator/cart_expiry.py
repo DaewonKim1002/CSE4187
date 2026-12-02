@@ -23,6 +23,8 @@ def expire_cart(cart, last_added, at, period):
     expired = []
     if period is None:
         return expired
+    if type(last_added) is dict and not last_added and type(at) is pd.Timestamp:
+        return expired  # no tracked SKU: the cutoff below has nothing to expire
     cutoff = at - period
     for product, added_at in list(last_added.items()):
         if cart.get(product, 0) <= 0:

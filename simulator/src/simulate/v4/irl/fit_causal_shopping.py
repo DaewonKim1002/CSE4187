@@ -12,6 +12,7 @@ from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +50,7 @@ def context_vector(context):
     def number(name):
         value = context.get(name)
         value = 0.0 if value is None else float(value)
-        if not np.isfinite(value) or value < 0:
+        if not math.isfinite(value) or value < 0:
             raise ValueError(f"invalid nonnegative source context: {name}")
         return value
 

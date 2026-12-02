@@ -95,6 +95,38 @@ def shift_return_probability(baseline, shift):
     return max(baseline, probability) if shift > 0 else min(baseline, probability)
 
 
+_GATE_WEEKS = {}
+
+
+def _receipt_gate_weeks(templates, limit_seconds, first):
+    """Per timing template, the receipt week of its first or last START before the outcome limit.
+
+    Returns the template indices that have an eligible START, each one's index into the distinct
+    receipt weeks, and one receipt age (days) per distinct week. Depends on the templates only.
+    """
+    key = id(templates), limit_seconds, first
+    cached = _GATE_WEEKS.get(key)
+    if cached is None or cached[0] is not templates:
+        indices, ages = [], []
+        for index, offsets in enumerate(templates):
+            eligible = [offset for offset in offsets if offset < limit_seconds]
+            if eligible:
+                indices.append(index)
+                ages.append((eligible[0] if first else eligible[-1]) / 86400)
+        ages = np.asarray(ages, dtype=float)
+        weeks = np.floor(ages / 7)
+        if not np.isfinite(weeks).all():
+            # Each invalid age keeps its own gate evaluation, which rejects it.
+            representatives, codes = ages.tolist(), np.arange(len(ages))
+        else:
+            _, first_index, codes = np.unique(weeks, return_index=True, return_inverse=True)
+            representatives = ages[first_index].tolist()
+        if len(_GATE_WEEKS) >= 16:
+            _GATE_WEEKS.clear()
+        cached = _GATE_WEEKS[key] = (templates, np.asarray(indices, dtype=np.intp), codes, representatives)
+    return cached[1:]
+
+
 def paper_return_probability(baseline, return_offset, strength, visit_timing_model, timing_key, outcome_days, *, prior_session_count=None, older_session_count=None):
     """Integrate one t0 receipt over joint START templates sharing a gate uniform."""
     from ..irl.fit_visit_timing import _bank, first_session_share
@@ -118,15 +150,14 @@ def paper_return_probability(baseline, return_offset, strength, visit_timing_mod
         return probability
     response = {"return_offset": return_offset, "purchase_offset": 0., "strength": strength}
     bank, _ = _bank(visit_timing_model, str(timing_key), False, True, **timing_context)
+    # Single-receipt decay is monotone: P's largest gate is first, SD's is last.
+    templates, weeks, ages = _receipt_gate_weeks(bank["offsets_seconds"], outcome_days * 86400, return_offset > 0)
     probability = 0.
-    for offsets, frequency in zip(bank["offsets_seconds"], bank["frequencies"]):
-        eligible = [offset for offset in offsets if offset < outcome_days * 86400]
-        if not eligible:
-            continue
-        # Single-receipt decay is monotone: P's largest gate is first, SD's is last.
-        age = (eligible[0] if return_offset > 0 else eligible[-1]) / 86400
-        shift = response_offsets(response, [age])["return"]
-        probability += frequency * shift_return_probability(baseline, shift)
+    if len(templates):
+        # Eq4 exposure is constant within a receipt week, so each week's shifted probability is evaluated once.
+        gated = np.array([shift_return_probability(baseline, response_offsets(response, [age])["return"]) for age in ages])
+        terms = np.asarray(bank["frequencies"], dtype=float)[templates] * gated[weeks]
+        probability = float(terms.cumsum()[-1])  # the template-order running sum
     probability /= bank["observed_windows"]
     return min(1., max(0., probability))
 

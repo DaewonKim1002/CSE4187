@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import timezone
 from math import isfinite
 from numbers import Integral, Real
 
@@ -45,6 +46,8 @@ _WINDOW = pd.Timedelta(days=30)
 
 
 def _utc(value) -> pd.Timestamp:
+    if type(value) is pd.Timestamp and value.tzinfo is timezone.utc:
+        return value  # already the known UTC clock that the conversion below returns
     clock = pd.Timestamp(value)
     if pd.isna(clock) or clock.tzinfo is None:
         raise ValueError("shopping history requires known timezone-aware clocks")
