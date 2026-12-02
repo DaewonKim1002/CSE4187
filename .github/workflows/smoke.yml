@@ -26,15 +26,14 @@ env:
 
 jobs:
   smoke:
-    # Python 3.12.3 has no prebuilt runner package for ubuntu-latest (26.04); 24.04 is the newest image that has it.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12.3"  # the shipped CLV bundle's Python; clv needs xgboost>=3.4.1, which requires Python>=3.12
+          python-version: "3.12"  # clv needs xgboost>=3.4.1, which requires Python>=3.12
           cache: pip
           cache-dependency-path: |
             simulator/pyproject.toml
