@@ -71,9 +71,9 @@ MODEL_FILES = {
 }
 # 모든 모델이 함께 쓰는 파일
 SHARED_FILES = ("registry.json", "splits.csv")
-# 저장소에 함께 올린 전달용 번들: 시뮬레이터 main 37cc4f0, seed 42 쿠폰 미발송 20,000명, 확장 피처 38개(api.md 참고).
-# 이전 전달 번들(artifacts/population-24m-n20000-seed42, 배정군 혼합·17개)은 호환 확인용으로 남겨 둔다.
-HANDOFF_BUNDLE = Path(__file__).resolve().parent / "artifacts" / "population-104w-n20000-seed42-none-37cc4f0"
+# 저장소에 함께 올린 전달 번들: 최종 시뮬레이터 main 5bbc3f3, seed 42 쿠폰 미발송 20,000명, 확장 피처 38개(api.md).
+# artifacts/의 다른 번들은 이전 전달 번들이다. 호환 확인용으로 그대로 둔다.
+HANDOFF_BUNDLE = Path(__file__).resolve().parent / "artifacts" / "population-104w-n20000-seed42-none-5bbc3f3"
 
 
 def file_sha256(path: str | Path) -> str:

@@ -1,0 +1,17 @@
+{
+  "simulator_commit": "5bbc3f3a2d6ebe6737319822a0e5d193816cf1db",
+  "runs": {
+    "학습": {
+      "run": "population-104w-n20000-seed42-none",
+      "dataset_id": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed42-n20000-041df107d87b563b-completion-8de9e6bc8e8f25c12b46949b2687a7d5fdda92be6c183a407adfa899baac059d",
+      "raw_database_sha256": "e66b7631a836121100d3d69b215e7e8e36cb5ddaec7858612d70f8e682d503c8",
+      "valid": true
+    },
+    "평가": {
+      "run": "population-104w-n20000-seed43-none",
+      "dataset_id": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed43-n20000-22d34d78775969f4-completion-acddea6aee542b857061c3f27496145e5c911477e72135f94f9b986003389284",
+      "raw_database_sha256": "076efe22e896e122ebb8a3b8cd1df7d5b73c1af7a6458461c52f6718f7d7876e",
+      "valid": true
+    }
+  }
+}

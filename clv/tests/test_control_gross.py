@@ -293,7 +293,7 @@ def test_candidate_no_coupon_bundle_gives_both_horizons(outputs):
     """쿠폰 미발송 데이터(시뮬레이터 d1992c4)로 학습한 첫 후보 번들(기본 17개): 체크섬 대조 후 52주와 4주 batch를 함께 낸다."""
     pytest.importorskip("xgboost")
     weekly, _, _ = outputs
-    assert HANDOFF_BUNDLE.name == "population-104w-n20000-seed42-none-37cc4f0" and LEGACY_BUNDLE.is_dir()
+    assert HANDOFF_BUNDLE.name == "population-104w-n20000-seed42-none-5bbc3f3" and LEGACY_BUNDLE.is_dir()
     model = load_model(CANDIDATE_BUNDLE)
     assert model.name == "xgboost_two_part" and model.policy_condition == "control_no_coupon"
     assert model.has_gross_4w and model.gross_4w_status == "trained"
@@ -311,6 +311,32 @@ def test_candidate_no_coupon_bundle_gives_both_horizons(outputs):
     assert result.producer_metadata["policy_condition"] == "control_no_coupon"
 
 
+def test_legacy_bundle_reports_its_selection_rule():
+    """final_selection이 없는 이전 번들도 info()와 README 문구가 registry의 selection 문자열을 따른다."""
+    from clv.scripts.package_bundle import _final_rule
+
+    registry = json.loads((LEGACY_BUNDLE / "registry.json").read_text())
+    assert "final_selection" not in registry
+    assert load_model(LEGACY_BUNDLE).info()["final_selection"] == {"rule": registry["selection"]}
+    assert _final_rule({"config": {}, "selection": "configured"}) == "설정으로 지정"
+    assert _final_rule({"config": {}, "selection": "lowest validation rmse"}) == "Validation RMSE 최저"
+
+
+COMMITTED_BUNDLES = sorted(path for path in HANDOFF_BUNDLE.parent.iterdir() if (path / "model_card.json").is_file())
+
+
+@pytest.mark.parametrize("bundle_dir", COMMITTED_BUNDLES, ids=lambda path: path.name)
+def test_every_committed_bundle_loads_all_models_with_checksums(bundle_dir):
+    """저장소의 모든 번들이 체크섬 대조를 통과하고 52주 모델과 4주 후보를 하나씩 모두 불러온다."""
+    pytest.importorskip("xgboost")
+    model = load_model(bundle_dir)
+    assert model.name == model.registry["final_model"]
+    for name in model.registry["trained_models"]:
+        assert load_model(bundle_dir, model=name).name == name
+    for name in model.gross_4w_models:
+        assert load_model(bundle_dir, gross_4w_model=name).gross_4w_name == name
+
+
 def test_existing_bundle_directory_is_not_overwritten(bundle, experiment):
     output, _ = bundle
     before = file_sha256(output / "model_card.json")
@@ -322,6 +348,8 @@ def test_existing_bundle_directory_is_not_overwritten(bundle, experiment):
 def test_policy_settings_and_legacy_registry_defaults():
     assert CLVConfig().population_policy == "control_no_coupon"
     assert CLVConfig.from_registry({}).population_policy == "observed_experiment_mix"
+    # final_tie_bootstrap 항목 전 번들은 최종 모델을 Validation RMSE 최저로 골랐다.
+    assert CLVConfig().final_tie_bootstrap == 2000 and CLVConfig.from_registry({}).final_tie_bootstrap == 0
     assert CLVConfig.from_registry({"population_policy": "control_no_coupon"}).population_policy == "control_no_coupon"
     with pytest.raises(ValueError, match="population_policy"):
         CLVConfig(population_policy="treatment_only")

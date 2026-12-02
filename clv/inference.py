@@ -45,6 +45,9 @@ UTC_TIME = "datetime64[ns, UTC]"
 # 학습 고객 역할: train(적합), validation(모델 선택), test(보고만), unused(이 모델이 본 적 없음)
 FITTED_ROLES = ("train", "validation")
 ROLES = (*FITTED_ROLES, "test", "unused")
+# 원장 manifest와 모델 카드에서 비교하는 시뮬레이터 지문. 이 값과 seed가 같으면 같은 고객 이력이 다시 만들어진다.
+# configuration_sha256은 비교하지 않는다. 시뮬레이터 checkout의 절대 경로가 들어가 같은 설정도 경로마다 값이 다르다.
+SIMULATOR_FINGERPRINT = ("simulator_code_sha256",)
 
 
 @dataclass(frozen=True)
@@ -288,7 +291,9 @@ class CLVModel:
     def info(self) -> dict:
         """사람이 읽는 요약: 모델·버전·예측 대상·학습 데이터·입력 요구·Test 지표."""
         return {"model_name": self.name, "model_version": self.model_version, "bundle": str(self.model_dir),
-                "final_model": self.registry["final_model"], "target": TARGET, "code": self.card["code"],
+                "final_model": self.registry["final_model"],
+                "final_selection": self.registry.get("final_selection") or {"rule": self.registry.get("selection")},
+                "target": TARGET, "code": self.card["code"],
                 "training_data": self.card["training_data"], "policy_condition": self.card["policy_condition"],
                 "needs_ledger": self.needs_ledger, "predictors": self.card["predictors"],
                 "test_metrics": self.registry["test_metrics"].get(self.name),
@@ -400,22 +405,61 @@ class CLVModel:
                 result[column] = scored[column].to_numpy(dtype=float)
         return result.sort_values("clv_rank", kind="mergesort").reset_index(drop=True)
 
-    def same_dataset(self, dataset_id: str) -> bool:
-        """``dataset_id``가 학습 데이터셋일 수 있으면 True(학습 데이터셋 ID를 모르면 True로 본다)."""
-        trained_on = self.registry["provenance"].get("dataset_id")
-        return trained_on is None or trained_on == dataset_id
+    def same_dataset(self, dataset_id: str, raw_database_sha256: str | None = None) -> bool:
+        """입력이 학습 데이터셋일 수 있으면 True(학습 데이터셋 ID를 모르면 True로 본다).
 
-    def training_roles(self, dataset_id: str, customer_ids) -> pd.Series:
-        """고객별 CLV 학습 역할(``ROLES``). 학습 데이터셋과 다른 데이터셋의 고객은 모두 ``unused``다."""
-        if not self.same_dataset(dataset_id):
+        ``dataset_id``가 같거나 원천 raw SQLite 체크섬이 학습 데이터와 같으면 학습 데이터셋이다. ``dataset_id``에는
+        시뮬레이터 checkout 경로가 반영되므로, 같은 데이터를 다른 경로에서 다시 만들면 ID만 달라진다.
+        """
+        trained_on = self.registry["provenance"].get("dataset_id")
+        if trained_on is None or trained_on == dataset_id:
+            return True
+        trained_raw = self.card["training_data"].get("raw_database_sha256")
+        return bool(trained_raw) and raw_database_sha256 == trained_raw
+
+    def training_roles(self, dataset_id: str, customer_ids, raw_database_sha256: str | None = None) -> pd.Series:
+        """고객별 CLV 학습 역할(``ROLES``). 학습 데이터셋과 다른 데이터셋의 고객은 모두 ``unused``다.
+
+        ``raw_database_sha256``(Feature Store 값)을 주면 ``dataset_id``가 달라도 같은 원천 데이터를 학습 데이터셋으로 본다.
+        """
+        if not self.same_dataset(dataset_id, raw_database_sha256):
             return pd.Series("unused", index=pd.Index(customer_ids), dtype=object)
         splits = pd.read_csv(self.model_dir / "splits.csv", dtype={"customer_id": str})
         roles = splits.set_index("customer_id")["split"]
         ids = pd.Index(np.asarray(customer_ids, dtype=object))
         return pd.Series(ids.map(roles), index=ids, dtype=object).fillna("unused")
 
-    def _version_warnings(self, dataset_id, panel, orders) -> list[str]:
-        """학습 때와 다른 CLV·xgboost 버전, 학습 데이터와 같은 seed로 다시 만든 데이터셋을 경고한다."""
+    def _training_seed(self):
+        seed = self.registry["provenance"].get("seed")
+        return seed if seed is not None else (self.card["training_data"].get("simulator") or {}).get("seed")
+
+    @staticmethod
+    def _input_seed(panel, orders):
+        if panel.attrs.get("seed") is not None:
+            return panel.attrs["seed"]
+        return ((orders.attrs.get("source_metadata") if orders is not None else None) or {}).get("seed")
+
+    def _simulator_comparison(self, orders) -> tuple[list[str], list[str]]:
+        """원장의 시뮬레이터 지문을 학습 데이터와 비교한다. (양쪽에 다 있어 비교한 키, 그중 값이 다른 키)."""
+        source = ((orders.attrs.get("source_metadata") if orders is not None else None) or {})
+        trained = self.card["training_data"].get("simulator") or {}
+        compared = [key for key in SIMULATOR_FINGERPRINT if source.get(key) and trained.get(key)]
+        return compared, [key for key in compared if source[key] != trained[key]]
+
+    def _regenerated_training_data(self, dataset_id, panel, orders, raw_database_sha256=None) -> bool:
+        """학습 데이터셋은 아니지만 seed와 시뮬레이터 코드가 학습 데이터와 같으면 True.
+
+        고객 수, 쿠폰 방식, 고객 ID 접두어, checkout 경로를 바꾸면 dataset_id는 달라지지만 같은 고객 이력이 다시 나온다.
+        """
+        if self.same_dataset(dataset_id, raw_database_sha256):
+            return False
+        seed = self._input_seed(panel, orders)
+        compared, differ = self._simulator_comparison(orders)
+        return (seed is not None and seed == self._training_seed() and not differ
+                and len(compared) == len(SIMULATOR_FINGERPRINT))
+
+    def _version_warnings(self, dataset_id, panel, orders, raw_database_sha256=None, regenerated=False) -> list[str]:
+        """학습 때와 다른 CLV·xgboost 버전, 다른 시뮬레이터로 만든 입력, 학습 데이터와 seed가 같은 데이터셋을 경고한다."""
         warnings = []
         trained = self.card["code"].get("clv_version")
         if trained != __version__:
@@ -424,12 +468,14 @@ class CLVModel:
         uses_xgboost = self.name.startswith("xgboost") or (self.gross_4w_name or "").startswith("xgboost")
         if uses_xgboost and library != environment()["xgboost"]:
             warnings.append(f"bundle was trained with xgboost {library}, inference runs xgboost {environment()['xgboost']}")
-        if not self.same_dataset(dataset_id):
-            source = orders.attrs.get("source_metadata") if orders is not None else None
-            seed = panel.attrs.get("seed") if panel.attrs.get("seed") is not None else (source or {}).get("seed")
-            training_seed = self.registry["provenance"].get("seed")
-            if training_seed is None:
-                training_seed = (self.card["training_data"].get("simulator") or {}).get("seed")
+        _, differ = self._simulator_comparison(orders)
+        if differ:
+            # 코드 해시는 시뮬레이터 엔진 파일 내용으로 만들어 수정 하나에도 바뀐다. 그래서 막지 않고 경고만 한다.
+            warnings.append(f"input data comes from another simulator build than the CLV training data "
+                            f"({', '.join(differ)} differ); retrain the bundle on this simulator")
+        # 다시 만든 학습 데이터로 이미 판정했으면 같은 내용을 한 번 더 경고하지 않는다.
+        if not regenerated and not self.same_dataset(dataset_id, raw_database_sha256):
+            seed, training_seed = self._input_seed(panel, orders), self._training_seed()
             if seed is not None and seed == training_seed:
                 warnings.append(f"input dataset uses the same simulator seed ({seed}) as the CLV training data; "
                                 "it may regenerate the training customers under another configuration — "
@@ -490,6 +536,13 @@ class CLVModel:
                 raise ValueError(f"{source} raw_database_sha256 {digest} differs from the feature store {raw_sha}")
             matched.append(source)
         verified_by = matched if checked else []
+        regenerated = self._regenerated_training_data(dataset_id, panel, orders, raw_sha)
+        regenerated_message = (f"input dataset {dataset_id!r} is not the CLV training dataset but has the same seed "
+                               "and simulator code, so its customers can be the training customers regenerated "
+                               "with another customer count, coupon mode, ID prefix or simulator checkout path")
+        if regenerated and not allow_training_customers:
+            raise ValueError(regenerated_message + "; generate the evaluation data with another seed, or pass "
+                             "allow_training_customers=True only for development checks")
 
         frames, snapshots = [], []
         for as_of_at in sorted(population["as_of_at"].unique()):
@@ -509,7 +562,7 @@ class CLVModel:
         joined["prediction_end_at"] = joined["as_of_at"] + HORIZON
         for column in ("as_of_at", "input_cutoff_at", "prediction_end_at"):
             joined[column] = joined[column].astype(UTC_TIME)
-        joined["clv_training_role"] = self.training_roles(dataset_id, joined["customer_id"]).to_numpy()
+        joined["clv_training_role"] = self.training_roles(dataset_id, joined["customer_id"], raw_sha).to_numpy()
 
         roles = joined["clv_training_role"].value_counts().reindex(ROLES).fillna(0).astype(int).to_dict()
         fitted = sum(roles[name] for name in FITTED_ROLES)
@@ -521,11 +574,13 @@ class CLVModel:
             if not allow_training_customers:
                 raise ValueError(message + "; pass allow_training_customers=True only for development checks")
             warnings.append(message)
+        if regenerated:
+            warnings.append(regenerated_message)
         if not checked:
             warnings.append("file checksums were skipped (verify_checksum=False); input provenance is unverified")
         elif not verified_by:
             warnings.append("raw_database_sha256 could not be checked against the weekly or ledger inputs")
-        warnings += self._version_warnings(dataset_id, panel, orders)
+        warnings += self._version_warnings(dataset_id, panel, orders, raw_sha, regenerated)
 
         frame = joined.loc[:, list(STRATEGY_COLUMNS)].reset_index(drop=True)
         frame[PREDICTION_COLUMN] = frame[PREDICTION_COLUMN].astype("float64")
@@ -557,8 +612,8 @@ class CLVModel:
                        "ledger_path": None if orders is None else orders.attrs.get("path")},
             "snapshots": snapshots, "customers": int(len(frame)),
             "history_incomplete_customers": int((~audit["history_complete"].astype(bool)).sum()),
-            "training_overlap": {"same_dataset": self.same_dataset(dataset_id), "roles": roles,
-                                 "allowed": bool(allow_training_customers)},
+            "training_overlap": {"same_dataset": self.same_dataset(dataset_id, raw_sha), "roles": roles,
+                                 "regenerated_training_data": regenerated, "allowed": bool(allow_training_customers)},
             "gross_4w": {"model_name": self.gross_4w_name, "default_model": self.gross_4w_default,
                          "status": self.gross_4w_status, "model_version": self.gross_4w_version, "target": GROSS_TARGET},
             "warnings": warnings, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

@@ -1,35 +1,33 @@
 # CLV (Customer Lifetime Value)
 
-시뮬레이터 v5 출력의 **과거 13주**로 같은 고객·같은 기준시점 `t0`의 두 값을 예측한다.
+시뮬레이터 데이터로 고객마다 두 값을 예측한다. 둘 다 같은 고객, 같은 기준 시각 `t0`를 쓴다.
 
-* **52주 CLV**(`predicted_clv_12m`): 미래 52주 할인 후 실결제금액. 비교 모델은 과거 평균 Baseline, BG/NBD + Gamma-Gamma,
-  XGBoost, 두 파트 XGBoost 4종이다.
-* **4주 조건부 총구매액**(`predicted_gross_4w_if_purchase`): 4주 안에 구매한다면 기대되는 할인 전 총구매액(XGBoost 하나).
+- **52주 CLV**(`predicted_clv_12m`): `t0`부터 52주 동안의 할인 후 결제액. Baseline, BG/NBD + Gamma-Gamma, XGBoost,
+  두 파트 XGBoost를 학습하고 그중 하나를 기본으로 쓴다.
+- **4주 조건부 총구매액**(`predicted_gross_4w_if_purchase`): 4주 안에 구매하는 경우의 할인 전 총구매액 기댓값. 후보
+  넷을 학습하고 그중 하나를 기본으로 쓴다.
 
-새 학습은 Control(쿠폰 미발송군)만 쓰는 `control_no_coupon` 정책이 기본이다. 정의와 Uplift 담당과의 합의는
-[model_spec.md](model_spec.md)에 있다. 결과는 `results/clv_predictions.csv`와 Python API(`clv.api`)로 전략·예산
-모듈에 넘긴다. PyTorch는 쓰지 않는다.
+> **CLV 예측을 가져다 쓰는 사람은 [api.md](api.md)부터 본다.** 전달 번들, `predict_for_strategy`, 평가 고객 규칙,
+> 출력 형식, 데이터 재현, 성능이 있다. 예측 대상과 Uplift 담당과의 합의는 [model_spec.md](model_spec.md)에 있다.
+>
+> 기간은 52주(364일)다. `predicted_clv_12m`은 기존 계약의 열 이름이라 그대로 두었을 뿐 달력 12개월이 아니다(팀 합의).
+> 전달 번들은 [`artifacts/population-104w-n20000-seed42-none-5bbc3f3`](artifacts/population-104w-n20000-seed42-none-5bbc3f3/README.md)다(최종 시뮬레이터 `main` 5bbc3f3,
+> 쿠폰 미발송 seed 42 20,000명, Control-only, 확장 피처 38개).
 
-> **다른 모듈 담당자는 [api.md](api.md)부터 본다.** 학습된 번들(`artifacts/`), 전략 모듈 입력 batch를 만드는
-> `predict_for_strategy`, 버전·입력 데이터 정보, 학습 고객 중복 규칙이 정리돼 있다.
-> 예측 기간은 52주(364일)이고, `predicted_clv_12m`은 호환을 위해 유지하는 열 이름이다(달력 12개월 아님).
-> 공식 요구사항의 '12개월' 표현과 달리 52주로 구현한 것은 팀 합의다([model_spec.md 0장](model_spec.md#0-문서의-성격)).
-> 저장소의 전달 번들은 [`artifacts/population-104w-n20000-seed42-none-37cc4f0`](artifacts/population-104w-n20000-seed42-none-37cc4f0/README.md)다(시뮬레이터 `main` 37cc4f0, 쿠폰 미발송
-> seed 42 20,000명, Control-only, 확장 피처 38개, 52주 모델 4종과 4주 후보 4종).
+## 파일 구성
 
-## 구성 (WBS)
-
-| WBS | 내용 | 파일 |
-|---|---|---|
-| 4.1 | 시뮬레이터 Adapter, Parquet/CSV 로딩, 스키마·타입·중복·결측·음수·금액식·통화·관측 검증, 원장↔주간 대조 | `adapter.py`, `validation.py`, `schema.py` |
-| 4.2 | 65주(13+52) 구간, 적격 기준시점 탐색, `actual_clv_12m`, 4주 정답, 관측 부족 처리, 학습 모집단 정책, 고객 단위 분할, 누수 방지, 원장 대조 | `dataset.py`, `population.py` |
-| 4.3 | 4주·13주 RFM·행동 Feature 17개 + 확장 21개 | `features.py` |
-| 4.4 | 평균 Baseline, BG/NBD + Gamma-Gamma(주문 원장 기반, scipy 최우추정) | `baseline.py`, `probabilistic.py` |
-| 4.5 | XGBoost 회귀, 두 파트 XGBoost(구매 확률 × 구매 시 결제액), 4주 조건부 총구매액 XGBoost, Validation 그리드 선택, seed 고정, 저장·재로딩 | `xgboost_model.py` |
-| 4.6 | MAE·RMSE·편향·분포·Top-N·10분위·상위 20% 일치율 | `evaluation.py` |
-| 4.7 | 학습/평가/추론 분리, CSV 출력, 외부 API, CLI, 모델 카드·체크섬, 전략 모듈 입력 batch | `pipeline.py`, `api.py`, `cli.py`, `bundle.py`, `inference.py` |
-
-설정은 `config.py`(`CLVConfig`), JSON 출력은 `io.py`, 테스트는 `tests/`.
+| 파일 | 하는 일 |
+| --- | --- |
+| `adapter.py`, `schema.py`, `validation.py` | 시뮬레이터 출력 읽기, 열 이름 매핑, 스키마·결측·금액식·통화 검사, 원장과 주간 패널 대조 (WBS 4.1) |
+| `dataset.py`, `population.py` | 기준 시각 탐색, 52주·4주 정답, 학습 모집단 정책, 고객 단위 분할 (WBS 4.2) |
+| `features.py` | 예측 변수 17개 + 확장 21개 (WBS 4.3) |
+| `baseline.py`, `probabilistic.py` | 평균 Baseline, BG/NBD + Gamma-Gamma (WBS 4.4) |
+| `xgboost_model.py`, `gross4w.py` | XGBoost, 두 파트 XGBoost, 4주 후보와 교차검증 선택 (WBS 4.5) |
+| `evaluation.py` | 지표, 상위 20% 일치율, 52주 최종 모델 선택 (WBS 4.6) |
+| `pipeline.py`, `inference.py`, `bundle.py`, `api.py`, `cli.py` | 학습·평가·추론, 모델 카드·체크섬, 외부 API, 명령행 (WBS 4.7) |
+| `config.py`, `configs/` | 설정(`CLVConfig`)과 미리 만든 설정 파일 |
+| `scripts/` | 재학습 스크립트, 번들 패키징·비교 |
+| `artifacts/` | 저장소에 넣은 학습 번들 |
 
 ## 설치
 
@@ -37,175 +35,176 @@
 pip install -r clv/requirements.txt      # numpy, pandas 2.x, pyarrow, scipy, xgboost, PyYAML, pytest
 ```
 
-전달 번들은 XGBoost 3.4.1로 학습했다. 같은 예측값을 재현하려면 `python -m pip install xgboost==3.4.1`을 사용한다.
-학습 버전보다 오래된 런타임은 금액을 잘못 읽을 수 있어, 세 XGBoost 모델 로더가 예측 전에 오류와 설치 명령을 낸다.
+- 전달 번들은 xgboost 3.4.1로 학습했다. 같은 예측값이 필요하면 `pip install xgboost==3.4.1`을 쓴다. 학습 때보다 오래된
+  xgboost는 금액을 잘못 읽을 수 있어 XGBoost 모델을 불러올 때 오류와 설치 명령을 낸다.
+- pandas 3.x에서는 시뮬레이터 `fit_shopping`이 copy-on-write 때문에 실패한다. pandas 2.x를 쓴다.
+- xgboost가 없으면 XGBoost 계열 모델만 `skipped`로 남기고 나머지는 학습한다.
 
-pandas 3.x에서는 시뮬레이터 `fit_shopping`이 copy-on-write로 실패하므로 공용 환경은 pandas 2.x를 쓴다.
-xgboost가 없으면 두 XGBoost 모델만 `skipped`로 기록하고 나머지는 계속 실행한다.
+## 실행
 
-## 실행 (저장소 루트)
-
-입력은 시뮬레이터 산출물 두 가지다.
-
-* `--weekly`: `ecommerce-sim v4 features` 출력 디렉터리(또는 `weekly_panel.parquet`, CSV)
-* `--ledger`: `ecommerce-sim v4 generate` 출력의 `raw.sqlite`(또는 데이터셋 디렉터리, 주문 CSV/Parquet)
+입력은 시뮬레이터 출력 두 가지다. `--weekly`는 `cli v4 features` 출력 디렉터리(또는 `weekly_panel.parquet`),
+`--ledger`는 `cli v4 generate` 출력 디렉터리(또는 `raw.sqlite`)다. 아래 `$D`는 데이터셋 하나의 경로다
+(예: `results/retrain-main/simulator-5bbc3f3/population-104w-n20000-seed42-none`).
 
 ```bash
-python -m clv validate --weekly artifacts/features --ledger artifacts/small/raw.sqlite
-python -m clv cutoffs  --weekly artifacts/features                      # 적격 65주 구간 확인
-python -m clv train    --weekly artifacts/features --ledger artifacts/small/raw.sqlite --output results/clv
-python -m clv evaluate --weekly artifacts/features --ledger artifacts/small/raw.sqlite --model-dir results/clv
-python -m clv predict  --weekly artifacts/features --ledger artifacts/small/raw.sqlite --model-dir results/clv \
-                       --output results/clv_predictions.csv [--reference-week 2025-01-06] [--model xgboost]
-python -m clv run      --weekly ... --ledger ...                        # train + evaluate + predict
-python -m clv info     --model-dir results/clv                          # 모델 버전·학습 데이터·코드 버전
-python -m clv strategy --features <평가용 features 디렉터리> --ledger <평가용 dataset> --model-dir results/clv \
-                       --output results/clv_strategy_predictions.parquet # 전략 모듈 입력 batch(api.md 참고)
+python -m clv validate --weekly $D/features --ledger $D/dataset
+python -m clv cutoffs  --weekly $D/features                        # 13 + 52주가 들어가는 기준 시각 목록
+python -m clv train    --weekly $D/features --ledger $D/dataset --require-gross-4w --output results/clv
+python -m clv evaluate --weekly $D/features --ledger $D/dataset --model-dir results/clv
+python -m clv predict  --weekly $D/features --ledger $D/dataset --model-dir results/clv --output results/clv_predictions.csv
+python -m clv strategy --features $D/features --ledger $D/dataset --model-dir results/clv --output results/clv_strategy.parquet
+python -m clv info     --model-dir results/clv
+python -m clv run      --weekly $D/features --ledger $D/dataset --output results/clv --predictions results/clv_predictions.csv
 ```
 
-`train --cutoff`로 학습 기준시점을, `--config`로 JSON/YAML 설정(`clv:` 섹션 허용)을 지정한다.
-이미 번들이 있는 `--output`에는 쓰지 않는다(바꾸려면 `--overwrite`). 기존 번들과 같은 배정군 혼합 학습은
-`--config clv/configs/observed_experiment_mix.json`이다.
+- `run`은 학습·평가·예측을 한 번에 한다.
+- `predict --customers ids.txt`(한 줄에 ID 하나, 또는 `customer_id` 열이 있는 CSV)로 일부 고객만 예측한다.
 
-```python
-from clv.api import load_clv_predictions, predict_clv, train_clv
+- `train --cutoff`로 기준 시각, `--config`로 JSON/YAML 설정(`clv:` 절 허용)을 정한다.
+- 미리 만든 설정: `configs/base_features.json`(기본 17개 피처), `configs/observed_experiment_mix.json`(배정군을 섞어
+  학습한 예전 방식), `configs/complete_history_only.json`(13주를 모두 관측한 고객만 학습).
+- 번들이 이미 있는 `--output`에는 쓰지 않는다. 바꾸려면 `--overwrite`.
+- Python에서는 `clv.api`의 `train_clv`, `predict_clv`, `predict_for_strategy` 등을 쓴다([api.md 4장](api.md#4-api)).
 
-clv = load_clv_predictions("results/clv_predictions.csv")   # 전략·예산 모듈용 DataFrame
-clv = predict_clv("artifacts/features", ledger="artifacts/small/raw.sqlite", model_dir="results/clv",
-                  reference_week="2025-01-06")              # 정답 없는 시점도 예측
-```
+## 입력과 Adapter
 
-## 입력 계약과 Adapter
-
-| CLV 이름 | 시뮬레이터 `weekly_panel` |
-|---|---|
+| CLV 이름 | 시뮬레이터 `weekly_panel` 열 |
+| --- | --- |
 | `customer_id` | `customer_id` |
-| `week` | `reference_week` (서울 월요일 00:00, 주간 행의 시작) |
-| `sessions`, `purchases` | 동일 |
+| `week` | `reference_week`(그 주의 시작, 서울 월요일 00:00) |
+| `sessions`, `purchases`, `views`, `cart_adds`, `cart_removes` | 같은 이름 |
 | `gross_revenue` | `gross_revenue_minor` |
 | `redemption_discount_cost` | `redemption_discount_cost_minor` |
 | `coupons` | `coupons_sent` |
-| `coupon_action` (보조) | `coupon_actions` (주간 발송 결정 건수, 고객별 Boolean 아님) |
-| `treatment` (학습 모집단 정책) | `treatment` (0 = Control). `group`이 있으면 `"control"`과 일치해야 한다 |
+| `coupon_action` | `coupon_actions`(주간 발송 결정 건수) |
+| `treatment` | `treatment`(0 = Control). `group`이 있으면 `"control"`과 맞아야 한다 |
 
-* `paid_amount = gross_revenue - redemption_discount_cost`. 시뮬레이터 `net_revenue_minor`와 주마다 일치하는지 확인한다.
-* `marketing_send_cost_minor`(쿠폰 발송비)는 차감하지 않고 읽지도 않는다.
-* 금액은 원천 최소 단위 그대로다. `currency`·`amount_unit`을 그대로 전달하며, `SOURCE_UNSPECIFIED`는 KRW로 바꾸지 않고 경고만 남긴다. 통화가 없으면 오류다.
-* `observed_week`가 False인 주(가입 전·관측 밖)와 행이 없는 주는 **미관측**이다. 0으로 채우지 않는다. `partial_coverage` 주는 관측은 됐지만 완전 관측이 아니다.
-* CLV 스키마 CSV에 관측 컬럼이 없으면 값이 있는 행은 완전 관측, 없는 행은 미관측으로 보고 그 가정을 기록한다. 시간대 없는 날짜는 서울 시각으로 읽는다.
-* BG/NBD 입력은 `raw.sqlite`의 `orders`와 구매 `events.event_at`을 조인한 실제 주문이다(manifest 체크섬 확인). 주간 집계에서 주문을 복원하지 않는다.
-* 배정 값은 고객마다 하나여야 한다. 원천 배정 규약이 바뀌면 `schema.py`(`ASSIGNMENT_COLUMN`, `CONTROL_CODE`)와 `adapter.py`만 고친다. 재학습 전에 시뮬레이터에서 확인할 항목은 [model_spec.md 6장](model_spec.md#6-데이터-계약과-adapter)에 있다.
+- 결제액은 `paid_amount = gross_revenue - redemption_discount_cost`이고, 시뮬레이터 `net_revenue_minor`와 주마다 맞는지
+  확인한다. 쿠폰 발송비(`marketing_send_cost_minor`)는 읽지 않는다.
+- 금액은 원천 단위 그대로 쓰고 `currency`·`amount_unit`을 따라 넘긴다. 통화가 없으면 오류, `SOURCE_UNSPECIFIED`면 경고만 한다.
+- `observed_week`가 False인 주(가입 전, 관측 밖)와 행이 없는 주는 미관측이다. 0으로 채우지 않는다.
+  `partial_coverage` 주는 관측은 됐지만 완전 관측은 아니다.
+- 주문 원장은 `raw.sqlite`의 `orders`를 구매 `events.event_at`과 조인해 읽고, `order_items`로 수량·상품 수·단가를 만든다.
+  manifest 체크섬을 확인한다. 주간 집계에서 주문을 거꾸로 만들지 않는다.
+- 배정 규약이 바뀌면 `schema.py`(`ASSIGNMENT_COLUMN`, `CONTROL_CODE`)와 `adapter.py`만 고친다.
 
-## 기간 정의 (WBS 4.2)
+## 기간과 정답
 
-* 기준시점 `t0`는 서울 월요일 00:00이다. 출력 `reference_week`는 **예측 기준시점 t0**이며 시뮬레이터 주간 행의 `reference_week`(그 주의 시작)와 다른 개념이다.
-* Feature: `[t0 - 13주, t0)`, 정답: `[t0, t0 + 52주)`의 실결제금액 합 `actual_clv_12m`.
-* 4주 정답: 같은 `t0`의 `[t0, t0 + 4주)` 할인 전 총구매액(`gross_revenue` 합, 반복 주문 포함, 할인액·발송비 미차감)이다. 4주가 모두 완전 관측되고(`gross_4w_window_complete`) 한 번 이상 구매한(`actual_purchases_4w ≥ 1`) 고객만 금액 정답 `actual_gross_4w_if_purchase`가 있고, 비구매 고객은 0이 아니라 결측이다.
-* 정답은 52주가 모두 완전 관측일 때만 만든다. 기본 학습 대상은 학습 모집단 정책 대상(기본 Control) 중 정답이 있는 고객 전체다(`require_complete_history=False`). 13주 입력이 모두 완전 관측인 고객만 학습하려면 `--config clv/configs/complete_history_only.json`을 쓴다.
-* 시뮬레이터는 월 단위로 생성하므로 `cutoffs`로 실제 데이터에서 13 + 52주가 들어가는 `t0`를 찾는다. 기본 학습 시점은 `control_no_coupon`이면 실험 시각 `as_of_at`(적격일 때, 4주 구간이 쿠폰 발송 구간과 같아진다), 아니면 적격 고객이 가장 많은 `t0`(동률이면 최신)다. 실험 시각과 다른 `t0`로 학습하면 `registry.json`에 경고를 남긴다. 처음·마지막 주는 부분 관측이어서 최소 67개 달력 주가 필요하다. 24개월 생성(`months>=24`)이면 실험 시점 `as_of_at`도 적격이다.
-* 시뮬레이터 `future_revenue_12m`(달력 12개월, Control만 제공)은 쓰지 않는다.
-* 학습 모집단 정책(`population_policy`, `population.py`)을 분할 **전에** 적용한다. 기본 `control_no_coupon`은 Control이면서 52주 정답 구간에 쿠폰을 받지 않은 고객만 분할하고, Treatment는 `unused`로 둔다. `observed_experiment_mix`는 배정과 무관하게 모두 쓴다(기존 번들의 정책). 모든 모델이 같은 정책 결과를 쓴다.
-* 정책 대상 중 52주 또는 4주 정답이 있는 고객을 고객 단위로 Train/Validation/Test(기본 0.6/0.2/0.2, seed 42)로 나눈다. 한 고객은 한 분할에만 속하고, 52주 모델과 4주 모델이 같은 분할을 쓴다. 분할이 `require_complete_history`와 무관하므로 두 설정을 같은 Test 고객으로 비교할 수 있다.
-* 52주 정답, 4주 구매 횟수, 4주 총구매액은 원장 합계(`paid_minor`, 주문 건수, `gross_minor`)와 고객별로 대조하고, 다르면 오류를 낸다.
+- 기준 시각 `t0`는 서울 월요일 00:00이다. 출력의 `reference_week`는 예측 기준 시각이고, 주간 패널의 `reference_week`(주의
+  시작)와 다르다.
+- 입력은 `[t0 - 13주, t0)`(확장 피처 `long_history`만 원장의 직전 52주), 52주 정답 `actual_clv_12m`은 `[t0, t0 + 52주)`의
+  결제액 합이다. 52주가 모두 완전 관측일 때만 정답을 만든다.
+- 4주 정답은 `[t0, t0 + 4주)`의 할인 전 총구매액(반복 주문 포함)이다. 4주가 완전 관측이고 한 번 이상 구매한 고객만
+  `actual_gross_4w_if_purchase`가 있고, 구매하지 않은 고객은 0이 아니라 결측이다.
+- 기본 학습 시각은 실험 기준 시각 `as_of_at`(104주 데이터에서 2024-12-30)이다. 그래야 4주 구간이 쿠폰 유효기간·Uplift
+  구간과 같다. 다른 시각으로 학습하면 `registry.json`에 경고를 남긴다.
+- 학습 모집단 정책은 고객을 나누기 **전에** 적용한다. 기본 `control_no_coupon`은 Control이면서 정답 구간에 쿠폰이
+  발송되지 않은 고객만 쓰고, Treatment는 `unused`로 둔다. `observed_experiment_mix`는 배정과 상관없이 모두 쓴다.
+- 정책 대상 중 정답이 있는 고객을 Train/Validation/Test(0.6/0.2/0.2, seed 42)로 나눈다. 52주와 4주 모델이 같은 분할을 쓴다.
+- 52주 정답, 4주 구매 횟수, 4주 총구매액은 원장 합계와 고객별로 대조하고, 다르면 멈춘다.
+- 시뮬레이터의 `future_revenue_12m`(달력 12개월)은 쓰지 않는다.
 
-## Feature (WBS 4.3)
+## 피처
 
-필수 `purchase_count_4w/13w`, `session_count_4w/13w`, `net_spend_4w/13w`, `weeks_since_last_purchase`;
-권장 `purchase_active_weeks_13w`, `zero_purchase_streak`, `purchase_trend`, `spend_trend`, `purchase_per_session_13w`,
-`weeks_since_last_session`, `session_active_weeks_13w`, `session_trend`; 보조 `avg_paid_per_purchase_13w`, `coupon_sent_13w`.
-순서는 `schema.PREDICTOR_FEATURES`, 자료형은 float64다.
+기본 17개(`schema.PREDICTOR_FEATURES`, 모두 float64):
 
-* 관측된 주만 합산한다. 관측됐지만 활동이 없으면 0이다.
-* `weeks_since_last_*`: 직전 주 활동이면 1, 13주 안에 활동이 없으면 14.
-* `zero_purchase_streak`: 최근부터 연속된 관측 무구매 주 수(구매 주나 미관측 주에서 멈춤).
-* 추세 = 최근 4주 주당 평균 - 이전 9주 주당 평균. 평균의 분모는 관측 주 수이고, 한쪽이 전혀 관측되지 않았으면 NaN이다.
-* 분모가 0인 비율(세션 없음, 구매 없음)은 0이 아니라 NaN이다. XGBoost의 결측 분기가 처리한다.
-* 제외: 고객 ID, 절대 주차, 정답, `gap_*`, 잠재 상태, 실험 배정·사후 결과, t0 이후 기록(`schema.check_predictors`가 막는다).
-* KIT39와 별개로 CLV가 직접 계산한다.
+- 필수: `purchase_count_4w/13w`, `session_count_4w/13w`, `net_spend_4w/13w`, `weeks_since_last_purchase`
+- 권장: `purchase_active_weeks_13w`, `zero_purchase_streak`, `purchase_trend`, `spend_trend`, `purchase_per_session_13w`,
+  `weeks_since_last_session`, `session_active_weeks_13w`, `session_trend`
+- 보조: `avg_paid_per_purchase_13w`, `coupon_sent_13w`
 
-### 확장 피처 (기본 설정 `feature_set: extended`, 38개)
-
-기본 17개에 네 묶음 21개를 더한다(`schema.FEATURE_GROUPS`). 순서는 `schema.EXTENDED_FEATURES`다.
+확장 21개(`schema.FEATURE_GROUPS`, 기본 설정 `feature_set: extended`로 모두 38개):
 
 | 묶음 | 피처 | 입력 |
 | --- | --- | --- |
-| `activity` | `views_4w/13w`, `cart_adds_4w/13w`, `cart_removes_4w/13w`, `net_cart_13w` | 주간 패널 `views`, `cart_adds`, `cart_removes`(관측 주만 합산) |
-| `cart_state` | `cart_qty_current`, `cart_sku_current`, `cart_gross_value_current` | 주간 패널 옆 `feature_store.parquet`의 `as_of_at == t0` 스냅숏 |
-| `basket` | `purchased_qty_4w/13w`, `mean_basket_qty_4w/13w`, `unique_products_4w/13w`, `mean_unit_price_13w` | `raw.sqlite`의 `order_items` |
-| `long_history` | `purchase_count_52w`, `avg_gross_per_purchase_52w`, `mean_unit_price_52w`, `mean_basket_qty_52w` | `raw.sqlite`의 `orders`, `order_items`(t0 직전 52주) |
+| `activity` | `views_4w/13w`, `cart_adds_4w/13w`, `cart_removes_4w/13w`, `net_cart_13w` | 주간 패널 |
+| `cart_state` | `cart_qty_current`, `cart_sku_current`, `cart_gross_value_current` | `feature_store.parquet`의 `as_of_at == t0` 스냅숏 |
+| `basket` | `purchased_qty_4w/13w`, `mean_basket_qty_4w/13w`, `unique_products_4w/13w`, `mean_unit_price_13w` | 원장 `order_items` |
+| `long_history` | `purchase_count_52w`, `avg_gross_per_purchase_52w`, `mean_unit_price_52w`, `mean_basket_qty_52w` | 원장 `orders`, `order_items`(직전 52주) |
 
-* 모두 `t0` 이전 기록만 쓴다. 횟수·수량은 기록이 없으면 0, 평균·단가는 분모가 0이면 NaN이다.
-* `cart_state`는 Feature Store 시각에서만 알 수 있으므로 다른 `t0`에서는 만들지 않는다. 전략 batch(`predict_for_strategy`)는 늘 Feature Store의 `as_of_at`을 `t0`로 쓴다.
-* `long_history`의 52주는 원장 기준이다. 관측 기간이 52주보다 짧은 고객은 관측된 기간의 주문만 센다.
-* 학습은 입력이 있는 묶음만 쓰고, 뺀 묶음을 `registry.json → skipped_feature_groups`에 남긴다. 번들은 학습한 피처 목록을 저장하므로, 그 입력이 없는 데이터로 예측하면 조용히 넘어가지 않고 오류를 낸다. 기존 17개 번들은 그대로 예측된다.
-* 기본 17개만 쓰려면 `--config clv/configs/base_features.json`을 쓴다.
-* 고른 근거: 시뮬레이터 세 버전(`d1992c4`, `5ed518a`, `4587ea9`)에서 seed 42 교차검증으로 묶음 조합을 비교하고 seed 43으로 확인했다. 세션 길이·방문 간격과 리뷰 묶음은 세 번 모두 이득이 없어 뺐다. 활동은 구매 횟수, 52주 이력은 주문 금액 예측을 일관되게 개선했고, `cart_state`는 PR #15 이후 주문 금액·4주 금액 순위를 개선했다. `4587ea9`는 장바구니 대량 결제 문제(이슈 #18)로 금액 꼬리가 비정상이었다. 수정된 `main` 37cc4f0에서 seed 43 기준 확장 번들이 기본 17개보다 MAE -154(95% 구간 -166 ~ -141), RMSE -115(-149 ~ -80) 낮고 Spearman 0.205 → 0.242로 높아 전달 번들로 정했다([api.md 8장](api.md#8-현재-번들-성능)).
-* 시뮬레이터가 바뀌면 `clv/scripts/retrain_on_simulator.sh <simulator 디렉터리> <출력 루트>`로 seed 42·43 데이터를 다시 만들고 확장·기본 번들을 새 경로에 학습·평가·비교한다(이어 달리기). 마지막에 확장 번들을 `artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>`으로 패키징한다(`clv/scripts/package_bundle.py`: 체크섬 대상 파일·모델 카드·평가 보고서, seed 43 검증 보고서, 데이터 출처, 수치만 옮긴 README). 같은 이름이 있으면 덮어쓰지 않고, 체크섬 대조와 모든 모델 로드를 통과해야 만든다. `PACKAGE=0`이면 패키징을 건너뛴다.
+- 관측된 주만 더한다. 관측됐는데 활동이 없으면 0, 분모가 0인 비율·평균은 NaN이다(XGBoost가 결측 분기로 처리).
+- `weeks_since_last_*`는 직전 주 활동이면 1, 13주 안에 활동이 없으면 14다. `zero_purchase_streak`은 최근부터 이어진 관측
+  무구매 주 수다. 추세는 최근 4주 주당 평균에서 이전 9주 주당 평균을 뺀 값이다.
+- 고객 ID, 절대 주차, 정답, 실험 배정·사후 결과, `t0` 이후 기록은 쓰지 않는다(`schema.check_predictors`가 막는다).
+- `cart_state`는 Feature Store 시각에서만 알 수 있어 다른 `t0`에서는 만들지 않는다.
+- 입력이 없는 묶음은 빼고 학습하고 `registry.json`의 `skipped_feature_groups`에 남긴다. 예측할 때 번들이 학습한 피처의
+  입력이 없으면 멈춘다.
+- 이 네 묶음을 고른 근거: 시뮬레이터 세 버전(`d1992c4`, `5ed518a`, `4587ea9`)에서 seed 42 교차검증으로 묶음 조합을 비교하고
+  seed 43으로 확인했다. 세션 길이·방문 간격·리뷰 묶음은 세 번 모두 나아지지 않아 뺐다. 최종 시뮬레이터에서 확장 번들과
+  기본 17개 번들을 비교한 결과는 [api.md 8장](api.md#8-성능)에 있다.
 
-## 모델 (WBS 4.4\~4.5)
+## 모델
 
-* **Baseline**: `(net_spend_13w / 13) * 52`. 부분 이력 고객(추론만 해당)은 13 대신 관측 주 수로 나눈다.
-* **BG/NBD + Gamma-Gamma**: 거래 단위는 서울 날짜별 주문 묶음(Lifetimes 관례, `transaction_period="order"` 선택 가능), 시간 단위는 주, 52주 비할인 합계다. 보정 기간은 기본적으로 다른 모델과 같은 13주(`calibration="feature_window"`)이고 `full_history`도 선택할 수 있다. Train 고객으로만 적합한다.
-  * 적용 조건(`registry.json → model_details.bgnbd_gg`의 `checks`·`rejections`·`warnings`, `probabilistic.applicability`)
-    * 필수(위반 시 `rejected`로 기록하고 저장·평가·최종 선택에서 제외): 두 최적화 수렴, 모수가 유한한 양수, `q>1`(Gamma-Gamma 평균 유한), 수치 오류 고객 비율 ≤ 1%.
-    * 경고만: `a+b > 1000`(이탈 확률 Beta가 한 점 `a/(a+b)`로 무너져 이탈 이질성 미식별), |corr(frequency, monetary)| > 0.3(독립 가정 위반), 반복 구매 고객 < 30명.
-    * 기록만: `a>1`(`a≤1`이면 생애 거래 수 평균이 발산하지만 52주 조건부 기대값은 유한하며 Monte Carlo로 확인).
-    * 최소 적합 인원(구매 고객 10명, 반복 구매 고객 5명)이 부족하면 `failed`로 기록하고 평가 결과를 만들지 않는다.
-  * 벌점 민감도(`reports/bgnbd_sensitivity.csv`): `bgnbd_sensitivity_penalizers`(기본 0, 0.001, 0.01, 0.1)마다 Train 고객으로 다시 적합해 모수, `a/(a+b)`, `a+b`, Validation MAE·RMSE, 선택 모델과의 예측 순위상관을 남긴다. 보고용이며 선택 모델은 바꾸지 않는다.
-  * 보정 기간 구매가 없는 고객은 BG/NBD가 정의되지 않는다. `no_purchase_fallback="zero"`(기본) 또는 `train_mean`(같은 처지 Train 고객의 평균 정답)을 쓰고 `status=no_purchase_in_calibration`으로 표시한다.
-  * 반복 구매 0회 고객은 Gamma-Gamma 모집단 평균 `p·v/(q−1)`을 받는다.
-  * 13주 보정 기간이면 T가 13주 이하로 잘린다(좌측 절단). 생성 과정의 `a`, `b`는 개별 식별이 약하고 `a/(a+b)`는 잘 식별된다(테스트로 확인).
-  * Lifetimes 0.11.3과 모수·기대 구매수가 2% 이내로 일치하는지 테스트한다(설치된 경우).
-* **XGBoost**: `objective`(squarederror/tweedie)·`max_depth`·`min_child_weight` 그리드를 Validation RMSE로 고르고(조기 종료), 고른 트리 수로 Train에서 다시 학습한다. seed와 `n_jobs=1`을 고정해 같은 입력이면 같은 예측이 나온다. Feature 이름·순서·자료형은 메타데이터와 대조한다. 음수 예측은 0으로 자르고 그 건수를 기록한다.
-* **두 파트 XGBoost**(`xgboost_two_part`): CLV = P(52주 안에 구매) × E[52주 결제액 | 구매].
-  * 1파트: 학습 고객 전체로 구매 여부(`actual_clv_12m > 0`)를 분류한다(`binary:logistic`, Validation 로그 손실로 선택).
-  * 2파트: 구매한 학습 고객만으로 결제액을 회귀한다(`squarederror`/`gamma`, 구매한 Validation 고객의 RMSE로 선택).
-  * 예측 변수는 XGBoost와 같다(`registry.json → predictors`). 학습 구매 고객이 20명 미만이면 `failed`로 기록한다.
-  * 예측 CSV에 `purchase_probability_52w`, `expected_amount_if_purchase` 보조 열을 붙이고, 1파트의 AUC·로그 손실·Brier 점수를 `evaluation.json → two_part_classifier`에 남긴다.
-* 최종 모델(`final_model="auto"`)은 4개 모델 중 Validation RMSE가 가장 낮은 모델이다. Test는 보고에만 쓴다.
-* **4주 조건부 총구매액 후보 넷**: 학습 대상(Control) 중 4주 안에 구매한 고객의 `actual_gross_4w_if_purchase`를 예측한다. 52주 모델과 독립적으로 학습·저장·평가하며 52주 최종 모델 선택에 들어가지 않는다. 52주 정답을 나누거나 두 파트 모델의 금액 파트를 재사용하지 않는다.
-  * 후보: `mean_gross_4w`(Train 구매 고객 평균), `gamma_gamma_gross_4w`(Gamma-Gamma 기대 거래 금액 × Train 배율, 원장 필요), `xgboost_gross_4w`(XGBoost 제곱오차), `xgboost_gamma_gross_4w`(XGBoost gamma, 금액 0인 구매 고객이 있으면 `skipped`). 모두 번들에 저장하고 추론에서 `gross_4w_model`로 고를 수 있다.
-  * 기본 모델: Train + Validation 구매 고객의 반복 5겹 교차검증 제곱오차에 1-표준오차 규칙을 적용해, 최선과 잡음 수준 차이인 후보 중 가장 단순한 것을 고른다([model_spec.md](model_spec.md) 3장). Test는 후보별 보고(Bootstrap 95% 구간 포함)에만 쓴다.
-  * 쿠폰 미발송 조건의 모델이므로 `observed_experiment_mix`에서는 학습하지 않는다(`skipped`).
-  * 학습 구매 고객이 20명 미만이면 4주 후보 모두 `failed`로 기록하고 52주 모델은 그대로 저장한다. 그 밖의 오류는 학습을 멈춘다. 최종 학습에서는 `--require-gross-4w`로 4주 모델이 없으면 아무것도 저장하지 않게 한다.
+- **Baseline**: `(net_spend_13w / 13) × 52`. 이력이 일부만 있는 고객은 관측 주 수로 나눈다.
+- **BG/NBD + Gamma-Gamma**: Train 고객의 주문 원장으로 적합한다. 거래 단위는 서울 날짜 기준 하루치 주문 묶음, 시간
+  단위는 주다. 보정 기간은 다른 모델의 입력 구간과 같은 13주다(`calibration="feature_window"`).
+  - 두 최적화가 수렴하지 않거나 모수가 양수가 아니거나 `q ≤ 1`이거나 수치 오류 고객이 1%를 넘으면 `rejected`로 남기고
+    선택에서 뺀다. `a + b > 1000`, |corr(빈도, 금액)| > 0.3, 반복 구매 고객 30명 미만은 경고만 한다
+    (`registry.json`의 `model_details.bgnbd_gg`).
+  - 보정 기간에 구매가 없는 고객은 0(`no_purchase_fallback="zero"`)이고, 반복 구매가 없는 고객은 Gamma-Gamma 모집단
+    평균을 받는다.
+  - 벌점 0, 0.001, 0.01, 0.1로 다시 적합한 민감도 표를 `reports/bgnbd_sensitivity.csv`에 남긴다(보고용).
+  - Lifetimes 0.11.3과 모수·기대 구매 수가 2% 안에서 맞는지 테스트한다(설치된 경우).
+- **XGBoost**: `objective`(squarederror, tweedie), `max_depth`, `min_child_weight`를 Validation RMSE로 고르고 조기 종료로
+  트리 수를 정한 뒤 Train으로 다시 학습한다. seed와 `n_jobs=1`을 고정해 같은 입력이면 같은 예측이 나온다. 음수 예측은 0으로 자른다.
+- **두 파트 XGBoost**(`xgboost_two_part`): 52주 안에 구매할 확률 × 구매하는 경우의 결제액 기댓값. 1파트는 학습 고객 전체로
+  구매 여부를 분류하고(Validation 로그 손실로 선택), 2파트는 구매한 학습 고객만으로 금액을 회귀한다.
+- **52주 최종 모델**(`final_model="auto"`): Validation 고객만으로 고른다. Test는 보고에만 쓴다.
+  1. Validation RMSE가 가장 낮은 모델을 기준으로 삼는다.
+  2. 다른 모델과의 RMSE 차이를 같은 고객을 다시 뽑는 bootstrap(2,000회, `final_tie_bootstrap`)으로 계산한다. 95% 구간에
+     0이 들어가면 기준 모델과 같은 수준으로 본다.
+  3. 같은 수준인 모델 중 Validation Spearman이 가장 높은 모델을 고른다(같으면 RMSE가 낮은 쪽).
+  - 금액 오차는 RMSE로 본다. 최종 전략의 우선순위 점수(`priority_score = uplift × predicted_clv_12m`)가 CLV 금액을
+    그대로 곱해 쓰기 때문이다. Spearman은 RMSE로 우열이 갈리지 않는 모델 사이에서만 본다. 그래야 표본이 달라져도 같은
+    모델이 뽑히고, 순위로 정하는 상위 20% 구분과도 맞는다.
+  - Validation 고객이 1,000명보다 적으면 2·3단계를 건너뛰고 RMSE가 가장 낮은 모델을 고른다. 표본이 작으면 구간이
+    넓어져, 300명 표본에서는 오차가 10% 큰 BG/NBD까지 같은 수준으로 잡혔다.
+  - 4주 모델의 1-표준오차 규칙은 같은 수준이면 단순한 후보를 고르는데, 여기서는 Spearman이 높은 모델을 고른다. 4주
+    쪽은 잡음 수준의 차이라면 단순한 후보를 쓰려는 것이고, 여기는 표본이 바뀌어도 같은 모델이 뽑히게 하려는 것이라
+    기준이 다르다.
+  - 선택 표(모델별 Validation RMSE, 기준과의 차이와 95% 구간, Spearman, 예측 평균/실제 평균)는 `registry.json`의
+    `final_selection`에 있다. `final_tie_bootstrap: 0`이면 RMSE 최저만 본다. 이 설정 전에 만든 번들은 모두 그렇게 골랐다.
+- **4주 후보 넷**: Control 중 4주 안에 구매한 고객으로 학습한다. 52주 모델과 따로 학습하고 52주 값을 잘라 쓰지 않는다.
+  - `mean_gross_4w`(Train 구매 고객 평균), `gamma_gamma_gross_4w`(원장 필요), `xgboost_gross_4w`(제곱오차),
+    `xgboost_gamma_gross_4w`(gamma 손실, 금액 0인 구매 고객이 있으면 `skipped`).
+  - 기본 모델은 Train + Validation 구매 고객의 5겹 교차검증 3회 반복과 1-표준오차 규칙으로 고른다. 최선과 잡음 수준으로
+    차이 나는 후보 중 가장 단순한 것이다([model_spec.md 3장](model_spec.md#3-4주-조건부-총구매액)).
+  - 학습 구매 고객이 20명보다 적으면 4주 후보 모두 `failed`로 남기고 52주 모델은 저장한다. `--require-gross-4w`를 주면
+    이때 아무것도 저장하지 않는다. `observed_experiment_mix`에서는 학습하지 않는다(`skipped`).
 
-## 평가 (WBS 4.6)
+## 평가
 
-모든 모델을 같은 Test 고객, 같은 52주 정답으로 평가한다(`reports/evaluation.json`).
-MAE, RMSE, 편향, 총액, R², Spearman, 예측·실제 분포 분위수, 10분위별 실제 대 예측(`deciles_test.csv`),
-모델별 Top-20(`top20_test.csv`), 상위 20% 일치율(같은 k: |예측 ∩ 실제| / k)과 포착 가치 비율을 낸다.
-평가 고객에 배정군이 있으면 Treatment/Control별 지표도 낸다(`observed_experiment_mix` 번들). Baseline 대비 MAE·RMSE 비율(`vs_baseline`, 1 미만이면 Baseline보다 나음)도 함께 낸다.
-같은 분할 안에서 13주 이력 완전/미완전 고객을 따로 평가한 결과는 `evaluation.json → by_history`와 `registry.json → test_metrics_by_history`에 있다. 실행하지 못했거나 제외된 모델은 평가에서 빠지고 사유만 남는다.
-`control_no_coupon`에서는 Validation·Test가 Control 고객이다.
+- 52주: 모든 모델을 같은 Test 고객, 같은 정답으로 평가한다(`reports/evaluation.json`). MAE, RMSE, 편향, 총액, R²,
+  Spearman, 분위수, 10분위표(`deciles_test.csv`), Top-20(`top20_test.csv`), 상위 20% 일치율과 포착 가치 비율, Baseline 대비
+  비율을 낸다. 13주 이력 완전/미완전 고객을 따로 본 결과는 `by_history`에 있다.
+- 4주: Control Validation·Test 중 실제로 구매한 고객으로 후보마다 MAE, RMSE, 실제·예측 평균, bootstrap 95% 구간을 낸다.
+- 배정군 진단(`gross_4w.assignment_diagnostic`): 쿠폰을 보낸 데이터에서 Treatment와 Control의 구매자당 4주 총구매액을
+  비교한다. `uplift_4w × 4주 금액` 결합식의 가정을 확인하는 용도이고, Treatment는 여기에만 쓴다.
+- 학습에 쓰지 않은 데이터셋(seed 43) 평가는 `python -m clv evaluate --population all`과 `scripts/compare_bundles.py`로 한다.
 
-4주 모델은 4주 안에 실제로 구매한 Control Validation·Test 고객으로 MAE, RMSE, 평가 고객 수, 실제·예측 평균 총구매액을 낸다(`evaluation.json → gross_4w`). `gross_4w.assignment_diagnostic`은 Treatment와 Control의 구매자당 4주 할인 전 총구매액(구매 비율, 평균, 차이의 95% 구간, 비율, 모델 예측 평균)을 비교한다. `Uplift × 4주 금액` 결합 가정을 확인하는 진단이며, Treatment는 여기에만 쓴다. 모델 예측 평균과 MAE는 적합·선택에 쓰지 않은 구매 고객으로만 낸다. t0가 실험 시각(`as_of_at`)과 같지 않거나 4주 구간 안에 배정되지 않은 Treatment가 있으면 차이는 내지 않는다(t0가 실험 시각보다 앞서 배정 시각이 구간 안에 들어가는 경우도 포함). 저장된 번들을 `evaluate`하면 지표는 평가 대상(기본 Test) Control 구매 고객으로, 진단은 같은 t0의 전원으로 만든다.
+## 출력
 
-Uplift 담당은 같은 고객·같은 t0의 `p0`(쿠폰 미발송 시 4주 구매 확률), `p1`(발송 시), `uplift_4w = p1 - p0`를 준다. 최종 전략은 `uplift_4w × predicted_gross_4w_if_purchase - 예상 쿠폰 비용`을 근사적인 발송 가치로 쓴다. 발송군과 미발송군의 구매자당 금액은 다를 수 있어 위 진단으로 확인한다. 52주 CLV(할인 후 실결제액)와 4주 금액(할인 전 총구매액)은 다른 지표다.
+- 예측 CSV(`python -m clv predict`)와 전략 batch의 열은 [api.md 5장](api.md#5-출력-형식)에 있다. 상위 20%는
+  `ceil(0.2 × N)`명이고 동점은 `customer_id` 오름차순이다.
+- 학습 번들: `model_card.json`, `registry.json`, `splits.csv`, `models/`(52주 4종, 4주 후보 4종), `reports/`
+  (`validation.json`, `eligible_cutoffs.csv`, `evaluation.json`, `bgnbd_sensitivity.csv`, `deciles_test.csv`, `top20_test.csv`,
+  `labelled_predictions.csv`, `gross_4w_labelled_predictions.csv`). `artifacts/`에 넣는 번들은 체크섬 대상 파일과 평가
+  보고서만 담는다([api.md 6장](api.md#6-번들-구조와-버전)).
 
-## 출력 (WBS 4.7)
+## 시뮬레이터가 바뀌었을 때
 
-`results/clv_predictions.csv` (앞 4개 열이 계약 열)
+```bash
+PYTHON=python clv/scripts/retrain_on_simulator.sh <시뮬레이터 checkout>/simulator results/retrain-main
+```
 
-| 열 | 의미 |
-|---|---|
-| `customer_id` | 고객 ID |
-| `reference_week` | 예측 기준시점 t0 (ISO, +09:00) |
-| `predicted_clv_12m` | 향후 52주 예상 실결제금액(원천 최소 단위) |
-| `is_high_value_customer` | 예측 상위 20% 여부. **CLV 내부 이름이며 팀 합의 필요** |
-| `clv_rank`, `model_name`, `model_version`, `horizon_weeks`, `prediction_end_at`, `history_complete`, `history_weeks_13w`, `currency`, `amount_unit`, `dataset_id` | 보조 |
-| `predicted_gross_4w_if_purchase` | 4주 조건부 할인 전 총구매액. 번들에 4주 모델이 없으면 결측(0이나 52주 값으로 채우지 않음) |
-| `gross_4w_status`, `gross_4w_model_version`, `gross_4w_prediction_end_at` | 4주 모델 상태(`trained`면 값이 있음, `not_trained`·`failed: ...`·`skipped: ...`면 결측), 버전, 구간 끝(`t0 + 4주`) |
+seed 42·43 데이터 생성과 검증, 확장·기본 번들 학습, seed 43 평가와 비교, `artifacts/population-104w-n20000-seed42-none-<시뮬레이터 커밋>`
+패키징까지 한 번에 한다. tmux에서 돌리고, 끊기면 다시 실행해 이어 간다. 같은 이름의 번들이 있으면 덮어쓰지 않고
+시작할 때 멈춘다. 이미 패키징된 커밋으로 다시 돌릴 때는 `PACKAGE=0`을 붙여 패키징을 건너뛴다. 시뮬레이터는 `main`
+5bbc3f3으로 확정했다.
 
-상위 20%는 `ceil(0.2·N)`명이고, 동점은 `customer_id` 오름차순으로 정한다. 예측에는 정답이 필요 없다.
-13주 이력이 부족한 고객도 예측하되 `history_complete=False`로 표시한다. 기본 설정은 이런 고객도 학습에 포함한다.
-기본 예측 시점은 패널의 실험 `as_of_at`이 하나일 때 그 값, 아니면 마지막 완전 관측 주의 다음 월요일이다.
-
-학습 산출물(`results/clv/`): `model_card.json`(모델 버전·코드·라이브러리 버전·학습 데이터 출처·파일 체크섬),
-`registry.json`(기준시점·계약·설정·학습 모집단 정책(`population`)·모델 상태·최종 모델·지표·4주 모델(`gross_4w`)·경고),
-`splits.csv`(t0 이력이 있는 모든 고객의 분할(`unused` 포함), 배정, `policy_eligible`, `history_complete`, `training_population`),
-`models/`(baseline.json, bgnbd_gg.json, xgboost/, xgboost_two_part/, 4주 후보 mean_gross_4w.json, gamma_gamma_gross_4w.json, xgboost_gross_4w/, xgboost_gamma_gross_4w/),
-`reports/`(validation.json, eligible_cutoffs.csv, evaluation.json, bgnbd_sensitivity.csv, deciles_test.csv,
-top20_test.csv, labelled_predictions.csv, gross_4w_labelled_predictions.csv).
+새 번들을 전달 번들로 바꾸려면 `bundle.py`의 `HANDOFF_BUNDLE`, 그 이름과 기본 모델을 확인하는 테스트
+(`test_control_gross.py`, `test_simulator_integration.py`), 새 번들과 이전 번들 README의 상태 줄, 세 문서의 번들 이름과
+수치를 함께 고친다.
 
 ## 테스트
 
@@ -213,35 +212,18 @@ top20_test.csv, labelled_predictions.csv, gross_4w_labelled_predictions.csv).
 python -m pytest clv/tests -q
 ```
 
-작은 합성 Fixture(시뮬레이터 스키마)와 시뮬레이터 저장 코드 통합 테스트(`test_simulator_integration.py`)가 있다.
-통합 테스트는 시뮬레이터 동봉 설정(`simulator/src/simulate/v4/config/population.yaml`, `source-shopping-v10`,
-외부 자산 불필요)으로 60명·24개월을 생성해 엔진 → `raw.sqlite` → `features` → CLV 전 과정을 실행한다.
-표본이 작아 출력 형식·금액·관측 계약만 검증하며, 모델 성능의 근거가 아니다.
-`test_control_gross.py`는 다음을 합성 Fixture로 확인한다.
-
-* Control-only 분할, Treatment 고객의 학습 제외(Treatment 금액을 바꿔도 모델 파일이 같음)와 추론 포함
-* 4주 정답(반복 주문 합산, 할인 전 금액, 관측 완전성, 원장 대조), 4주 모델의 구매 고객 학습과 평가
-* API 출력 열, 기존 전달 번들의 호환성과 52주 예측값 회귀(변경 전 코드와 같은 값)
-
-실데이터 생성·학습 명령(20,000명·24개월, 학습 seed 42와 평가 seed 43)과 체크섬은 [api.md 7장](api.md#7-입력-데이터와-재현)에 있다.
+- 작은 합성 Fixture로 계약·계산을 확인하고, `test_simulator_integration.py`는 저장소의 시뮬레이터로 60명 데이터를 만들어
+  생성 → `raw.sqlite` → `features` → 학습·추론 전 과정을 돌린다. 표본이 작아 형식·금액·관측 계약만 확인하며 성능 근거가
+  아니다.
+- `test_control_gross.py`는 Control-only 분할(Treatment 금액을 바꿔도 모델 파일이 같음), 4주 정답과 모델, 이전 번들의
+  호환성과 예측값 회귀를 확인한다.
 
 ## 협의·주의 사항
 
-* 출력 열 이름 `is_high_value_customer`와 `reference_week`의 의미(예측 기준시점)는 전략·대시보드 담당과 합의해야 한다.
-* 실험 시점 이후 52주 정답 구간에는 Treatment 고객의 쿠폰 효과가 들어간다. 그래서 새 학습은 Control만 쓴다(`control_no_coupon`). 기존 전달 번들은 모두 포함해 학습했고(`observed_experiment_mix`), 그 정책 표시는 바꾸지 않는다. Uplift와의 결합식(`uplift_4w × predicted_gross_4w_if_purchase - 예상 쿠폰 비용`)은 [model_spec.md 5장](model_spec.md#5-uplift최종-전략과의-연결)에 있다.
-* 통화가 `SOURCE_UNSPECIFIED`이면 금액은 원천 최소 단위(`amount_unit`)다. KRW 환산·원화 예산과의 정합성은 팀 결정으로 CLV 범위 밖이며(예산 최적화 통합 단계에서 처리), 단위 검증과 메타데이터 기록은 유지한다.
-* `simulator.yaml`(원천 고객별 프로필, `data/models` 필요) 데이터에서는 아직 실행하지 않았다. 동봉 `population.yaml` 데이터와 분포·dataset_id가 다를 수 있다.
-* 기본 설정을 정할 때의 실데이터 결과(`population.yaml` 24개월, 5,000명, seed 42, 기준시점 2025-01-06). 현재 전달 번들은 같은 설정을
-  20,000명으로 다시 학습했으며, 그 성능과 학습에 쓰지 않은 seed 43 데이터셋 결과는 [api.md 8장](api.md#8-현재-번들-성능)에 있다. 13주 이력이 완전한 고객은 1,601명(32%)이고,
-  Test 고객 1,000명(완전 329, 미완전 671)은 두 설정에서 같다. MAE / RMSE / 상위 20% 일치율:
-
-  | 학습 대상 | Baseline | BG/NBD+GG | XGBoost | 두 파트 XGBoost | 최종 모델 |
-  |---|---|---|---|---|---|
-  | 정답 고객 전체(기본) | 7,136 / 26,617 / 0.46 | 3,080 / 9,160 / 0.46 | 3,512 / 8,935 / 0.47 | 3,529 / 8,945 / 0.425 | XGBoost |
-  | 이력 완전 고객만(Test 329명) | 10,118 / 23,244 / 0.39 | 6,286 / 13,484 / 0.33 | 6,498 / 12,977 / 0.26 | 6,286 / 13,035 / 0.32 | 두 파트 |
-
-  같은 이력 구간끼리 비교하면 전체 학습 쪽 XGBoost MAE가 완전 6,498→6,039, 미완전 3,946→2,274로 낮았고 Validation에서도 같은 방향이었다.
-  그래서 기본값을 `require_complete_history=False`로 바꿨다. 두 파트 XGBoost는 구매 여부 AUC 0.75(Test)지만 구매 고객
-  518명으로 학습한 금액 파트가 트리 9개에서 멈춰 예측 폭이 좁다. 전체 학습에서는 기존 XGBoost와 비슷했다.
-* BG/NBD의 `a`, `b`는 표본에 따라 크게 달라진다(완전 이력 학습의 이전 분할 약 19만·96만, 현재 분할 2.3·10.7, 전체 학습 22.6·102.1).
-  `a/(a+b)`는 0.17\~0.18로 안정적이고, 전체 학습에서 벌점 0\~0.1의 Validation 예측 순위상관은 0.999 이상, RMSE는 7,588\~8,258이었다.
+- 출력 열 `is_high_value_customer`와 `reference_week`(예측 기준 시각)는 CLV 쪽에서 붙인 이름이다. 전략·대시보드 담당과
+  아직 맞추지 않았다.
+- 금액은 원천 단위다. KRW 환산과 원화 예산과의 정합성은 팀 결정으로 CLV 범위 밖이다(예산 최적화 통합 단계에서 다룬다).
+- `simulator.yaml`(원천 고객별 프로필, `data/models` 필요)로 만든 데이터에서는 돌려 보지 않았다.
+- BG/NBD의 `a`, `b`는 표본에 따라 크게 흔들리지만 `a/(a+b)`는 안정적이다. 벌점을 바꿔도 Validation 예측 순위는 거의 같다.
+- 예전 기록: 처음 기본값을 정할 때(24개월, 5,000명)는 정답이 있는 고객 전체로 학습한 쪽이 13주 완전 이력 고객만 학습한
+  쪽보다 두 이력 구간 모두에서 MAE가 낮아 `require_complete_history=False`를 기본으로 했다.

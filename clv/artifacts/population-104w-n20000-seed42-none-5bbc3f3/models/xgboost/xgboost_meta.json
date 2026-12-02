@@ -1,0 +1,199 @@
+{
+  "model": "xgboost",
+  "feature_names": [
+    "purchase_count_4w",
+    "purchase_count_13w",
+    "session_count_4w",
+    "session_count_13w",
+    "net_spend_4w",
+    "net_spend_13w",
+    "weeks_since_last_purchase",
+    "purchase_active_weeks_13w",
+    "zero_purchase_streak",
+    "purchase_trend",
+    "spend_trend",
+    "purchase_per_session_13w",
+    "weeks_since_last_session",
+    "session_active_weeks_13w",
+    "session_trend",
+    "avg_paid_per_purchase_13w",
+    "coupon_sent_13w",
+    "views_4w",
+    "views_13w",
+    "cart_adds_4w",
+    "cart_adds_13w",
+    "cart_removes_4w",
+    "cart_removes_13w",
+    "net_cart_13w",
+    "cart_qty_current",
+    "cart_sku_current",
+    "cart_gross_value_current",
+    "purchased_qty_4w",
+    "purchased_qty_13w",
+    "mean_basket_qty_4w",
+    "mean_basket_qty_13w",
+    "unique_products_4w",
+    "unique_products_13w",
+    "mean_unit_price_13w",
+    "purchase_count_52w",
+    "avg_gross_per_purchase_52w",
+    "mean_unit_price_52w",
+    "mean_basket_qty_52w"
+  ],
+  "feature_dtypes": {
+    "purchase_count_4w": "float64",
+    "purchase_count_13w": "float64",
+    "session_count_4w": "float64",
+    "session_count_13w": "float64",
+    "net_spend_4w": "float64",
+    "net_spend_13w": "float64",
+    "weeks_since_last_purchase": "float64",
+    "purchase_active_weeks_13w": "float64",
+    "zero_purchase_streak": "float64",
+    "purchase_trend": "float64",
+    "spend_trend": "float64",
+    "purchase_per_session_13w": "float64",
+    "weeks_since_last_session": "float64",
+    "session_active_weeks_13w": "float64",
+    "session_trend": "float64",
+    "avg_paid_per_purchase_13w": "float64",
+    "coupon_sent_13w": "float64",
+    "views_4w": "float64",
+    "views_13w": "float64",
+    "cart_adds_4w": "float64",
+    "cart_adds_13w": "float64",
+    "cart_removes_4w": "float64",
+    "cart_removes_13w": "float64",
+    "net_cart_13w": "float64",
+    "cart_qty_current": "float64",
+    "cart_sku_current": "float64",
+    "cart_gross_value_current": "float64",
+    "purchased_qty_4w": "float64",
+    "purchased_qty_13w": "float64",
+    "mean_basket_qty_4w": "float64",
+    "mean_basket_qty_13w": "float64",
+    "unique_products_4w": "float64",
+    "unique_products_13w": "float64",
+    "mean_unit_price_13w": "float64",
+    "purchase_count_52w": "float64",
+    "avg_gross_per_purchase_52w": "float64",
+    "mean_unit_price_52w": "float64",
+    "mean_basket_qty_52w": "float64"
+  },
+  "seed": 42,
+  "selection_metric": "rmse",
+  "grid": {
+    "objective": [
+      "reg:squarederror",
+      "reg:tweedie"
+    ],
+    "max_depth": [
+      3,
+      5
+    ],
+    "min_child_weight": [
+      1,
+      5
+    ],
+    "learning_rate": [
+      0.05
+    ]
+  },
+  "fixed": {
+    "n_estimators": 1000,
+    "early_stopping_rounds": 50,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_lambda": 1.0,
+    "tree_method": "hist",
+    "n_jobs": 1
+  },
+  "best_params": {
+    "n_estimators": 59,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_lambda": 1.0,
+    "tree_method": "hist",
+    "n_jobs": 1,
+    "learning_rate": 0.05,
+    "max_depth": 3,
+    "min_child_weight": 1,
+    "objective": "reg:squarederror"
+  },
+  "grid_results": [
+    {
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 1,
+      "objective": "reg:squarederror",
+      "n_estimators": 59,
+      "validation_rmse": 20090.50505076662,
+      "validation_mae": 7060.78891796875
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 1,
+      "objective": "reg:tweedie",
+      "n_estimators": 94,
+      "validation_rmse": 20185.61030608311,
+      "validation_mae": 6619.759899848938
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 5,
+      "objective": "reg:squarederror",
+      "n_estimators": 73,
+      "validation_rmse": 20126.47375074933,
+      "validation_mae": 7064.988748168946
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 5,
+      "objective": "reg:tweedie",
+      "n_estimators": 94,
+      "validation_rmse": 20185.61030608311,
+      "validation_mae": 6619.759899848938
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 5,
+      "min_child_weight": 1,
+      "objective": "reg:squarederror",
+      "n_estimators": 40,
+      "validation_rmse": 20133.468871221492,
+      "validation_mae": 7091.155338806152
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 5,
+      "min_child_weight": 1,
+      "objective": "reg:tweedie",
+      "n_estimators": 121,
+      "validation_rmse": 20450.417765250746,
+      "validation_mae": 6258.047374340057
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 5,
+      "min_child_weight": 5,
+      "objective": "reg:squarederror",
+      "n_estimators": 37,
+      "validation_rmse": 20186.266494380012,
+      "validation_mae": 7097.181642425537
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 5,
+      "min_child_weight": 5,
+      "objective": "reg:tweedie",
+      "n_estimators": 121,
+      "validation_rmse": 20450.417765250746,
+      "validation_mae": 6258.047374340057
+    }
+  ],
+  "negative_prediction_policy": "clip_at_zero",
+  "xgboost_version": "3.4.1"
+}

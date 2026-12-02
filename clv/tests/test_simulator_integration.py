@@ -15,11 +15,11 @@ from clv.pipeline import predict, prepare_inputs, train, write_predictions
 from clv.api import load_clv_predictions, predict_for_strategy
 from clv.schema import EXTENDED_FEATURES, PREDICTOR_FEATURES
 
-from .simulator_fixture import generate, import_simulator
+from .simulator_fixture import generate, import_simulator, other_checkout_config
 
-# 배선 확인용 최소 XGBoost 설정
+# 배선 확인용 최소 XGBoost 설정. 추론 계약을 XGBoost 번들로 검사한다(작은 데이터에서는 선택 규칙이 다른 모델을 고를 수 있다).
 FAST = {"xgb_grid": {"objective": ["reg:squarederror"], "max_depth": [2], "learning_rate": [0.1]},
-        "xgb_fixed": {"n_estimators": 100, "early_stopping_rounds": 10, "n_jobs": 1}}
+        "xgb_fixed": {"n_estimators": 100, "early_stopping_rounds": 10, "n_jobs": 1}, "final_model": "xgboost"}
 
 
 @pytest.fixture(scope="module")
@@ -101,6 +101,56 @@ def test_strategy_batch_covers_the_simulator_feature_store(simulated, tmp_path):
     assert result.producer_metadata["inputs"]["raw_database_sha256_verified_by"] == ["weekly_manifest", "ledger_manifest"]
 
 
+def test_strategy_batch_refuses_training_customers_regenerated_under_another_dataset_id(simulated, tmp_path):
+    """같은 seed·시뮬레이터로 고객 수만 바꿔 다시 만들면 dataset_id는 달라도 학습 고객 이력이 그대로라 거절한다.
+
+    시뮬레이터를 다른 경로에 받아 만들어도(설정 해시가 달라짐) 똑같이 거절한다.
+    """
+    pytest.importorskip("xgboost")
+    dataset, features = simulated
+    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    other_dataset, other_features = generate(tmp_path / "regenerated", n_customers=40, months=24,
+                                             config=other_checkout_config(tmp_path / "other-checkout"))
+    assert (pd.read_parquet(other_features / "feature_store.parquet")["dataset_id"].iloc[0]
+            != pd.read_parquet(features / "feature_store.parquet")["dataset_id"].iloc[0])
+    with pytest.raises(ValueError, match="same seed and simulator code"):
+        predict_for_strategy(other_features, ledger=other_dataset, model_dir=tmp_path / "clv")
+    result = predict_for_strategy(other_features, ledger=other_dataset, model_dir=tmp_path / "clv",
+                                  allow_training_customers=True)
+    assert result.producer_metadata["training_overlap"]["regenerated_training_data"]
+    warnings = result.producer_metadata["warnings"]
+    assert sum("same seed" in text for text in warnings) == 1  # 같은 내용을 두 번 경고하지 않는다
+    assert not any("simulator build" in text for text in warnings)  # 경로만 다른 같은 시뮬레이터다
+
+
+def test_training_data_regenerated_from_another_checkout_path_keeps_its_roles(simulated, tmp_path):
+    """학습 데이터를 다른 경로의 시뮬레이터로 똑같이 다시 만들면 dataset_id만 달라진다. raw SQLite 체크섬이 같으므로
+    학습 데이터셋으로 보고 고객 역할을 그대로 붙인다. seed가 다른 데이터는 경로가 달라도 경고 없이 받는다."""
+    pytest.importorskip("xgboost")
+    dataset, features = simulated
+    train(features, dataset, tmp_path / "clv", CLVConfig.from_dict(FAST))
+    config = other_checkout_config(tmp_path / "other-checkout")
+    same_dataset, same_features = generate(tmp_path / "same", n_customers=60, months=24, config=config)
+    store, original = (pd.read_parquet(path / "feature_store.parquet") for path in (same_features, features))
+    assert store["raw_database_sha256"].iloc[0] == original["raw_database_sha256"].iloc[0]
+    assert store["dataset_id"].iloc[0] != original["dataset_id"].iloc[0]
+    with pytest.raises(ValueError, match="never saw"):
+        predict_for_strategy(same_features, ledger=same_dataset, model_dir=tmp_path / "clv")
+    result = predict_for_strategy(same_features, ledger=same_dataset, model_dir=tmp_path / "clv",
+                                  allow_training_customers=True)
+    overlap = result.producer_metadata["training_overlap"]
+    splits = pd.read_csv(tmp_path / "clv" / "splits.csv", dtype={"customer_id": str}).set_index("customer_id")["split"]
+    assert result.audit["clv_training_role"].tolist() == store["customer_id"].map(splits).fillna("unused").tolist()
+    assert overlap["same_dataset"] and overlap["roles"]["train"] > 0 and not overlap["regenerated_training_data"]
+    assert not any("simulator build" in text or "same simulator seed" in text
+                   for text in result.producer_metadata["warnings"])
+
+    unseen_dataset, unseen_features = generate(tmp_path / "unseen", n_customers=40, months=24, seed=18, config=config)
+    unseen = predict_for_strategy(unseen_features, ledger=unseen_dataset, model_dir=tmp_path / "clv")
+    assert unseen.audit["clv_training_role"].eq("unused").all()
+    assert not any("simulator build" in text or "seed" in text for text in unseen.producer_metadata["warnings"])
+
+
 def test_extended_bundle_refuses_inputs_without_its_predictors(simulated, tmp_path):
     """확장 피처로 학습한 번들은 Feature Store 장바구니가 없는 입력으로 조용히 예측하지 않는다. base는 17개만 쓴다."""
     pytest.importorskip("xgboost")
@@ -180,16 +230,20 @@ def test_packaged_bundle_holds_only_checksummed_files_and_predicts(simulated, tm
     assert sorted(path.name for path in artifacts.iterdir()) == ["candidate"]  # 실패한 임시 디렉터리를 남기지 않는다
 
 
-def test_handoff_bundle_serves_strategy_batches_on_simulator_outputs(simulated):
-    """저장소의 전달 번들(확장 피처 38개, Control-only)이 현재 시뮬레이터 출력으로 52주·4주 batch를 같은 행에 낸다."""
+@pytest.mark.parametrize("name, final_model", [(None, "xgboost_two_part"),
+                                               ("population-104w-n20000-seed42-none-37cc4f0", "xgboost")],
+                         ids=["handoff", "previous-handoff"])
+def test_handoff_bundle_serves_strategy_batches_on_simulator_outputs(simulated, name, final_model):
+    """전달 번들과 이전 전달 번들(확장 피처 38개, Control-only)이 현재 시뮬레이터 출력으로 52주·4주 batch를 같은 행에 낸다."""
     pytest.importorskip("xgboost")
     from clv.api import HANDOFF_BUNDLE, load_model
 
     dataset, features = simulated
-    model = load_model(HANDOFF_BUNDLE)
-    assert model.name == "xgboost" and model.policy_condition == "control_no_coupon"
+    bundle = HANDOFF_BUNDLE if name is None else HANDOFF_BUNDLE.parent / name
+    model = load_model(bundle)
+    assert model.name == final_model and model.policy_condition == "control_no_coupon"
     assert model.registry["predictors"] == list(EXTENDED_FEATURES) and model.gross_4w_status == "trained"
-    result = predict_for_strategy(features, ledger=dataset, model_dir=HANDOFF_BUNDLE, require_gross_4w=True,
+    result = predict_for_strategy(features, ledger=dataset, model_dir=bundle, require_gross_4w=True,
                                   require_control_only=True)
     assert len(result.frame) == len(pd.read_parquet(features / "feature_store.parquet"))
     assert result.frame["predicted_clv_12m"].ge(0).all()

@@ -35,8 +35,10 @@ GROSS_4W_MODELS = ("mean_gross_4w", "gamma_gamma_gross_4w", "xgboost_gross_4w", 
 POPULATION_POLICIES = ("control_no_coupon", "observed_experiment_mix")
 # 예측 변수 묶음 이름(base: 기본 17개, extended: 38개)
 FEATURE_SET_NAMES = tuple(FEATURE_SETS)
-# 이 설정 항목이 생기기 전 registry(기존 번들)에 적용하는 값. 기존 번들은 배정군을 섞어 학습했다.
-LEGACY_REGISTRY_DEFAULTS = {"population_policy": "observed_experiment_mix", "feature_set": "base"}
+# 이 설정 항목이 생기기 전 registry(기존 번들)에 적용하는 값. population_policy·feature_set은 최초 번들(배정군 혼합,
+# 기본 17개)의 값이고, final_tie_bootstrap 0은 이 항목 전 모든 번들의 최종 모델 규칙(Validation 지표 최저)이다.
+LEGACY_REGISTRY_DEFAULTS = {"population_policy": "observed_experiment_mix", "feature_set": "base",
+                            "final_tie_bootstrap": 0}
 # 모든 그리드 점에 공통인 설정. n_jobs=1로 고정해 같은 입력이면 같은 예측이 나오게 한다.
 DEFAULT_XGB_FIXED = {
     "n_estimators": 1000, "early_stopping_rounds": 50, "subsample": 0.8,
@@ -72,7 +74,9 @@ class CLVConfig:
         bgnbd_sensitivity_penalizers: 민감도 보고용으로 다시 적합할 BG/NBD 벌점 목록(빈 목록이면 생략).
             보고서만 만들고 선택 모델(``bgnbd_penalizer``)은 바꾸지 않는다.
         selection_metric: XGBoost 설정과 최종 모델을 고르는 Validation 지표.
-        final_model: ``auto``(Validation 지표가 가장 좋은 모델) 또는 모델 이름 하나.
+        final_model: ``auto`` 또는 모델 이름 하나. ``auto``는 Validation 지표가 가장 좋은 모델과 고객 단위 paired
+            bootstrap으로 구분되지 않는 모델 중 Validation Spearman이 가장 높은 모델이다(``select_final_model``).
+        final_tie_bootstrap: ``auto`` 동률 판정의 bootstrap 횟수. 0이면 Validation 지표가 가장 좋은 모델(이전 규칙).
         xgb_grid: Validation으로 탐색할 하이퍼파라미터 그리드.
         xgb_fixed: 모든 그리드 점에 공통인 XGBoost 설정(두 파트 XGBoost도 같이 쓴다).
         two_part_classifier_grid: 두 파트 XGBoost 1파트(구매 여부 분류) 탐색 그리드.
@@ -98,6 +102,7 @@ class CLVConfig:
     bgnbd_sensitivity_penalizers: tuple[float, ...] = (0.0, 0.001, 0.01, 0.1)
     selection_metric: str = "rmse"
     final_model: str = "auto"
+    final_tie_bootstrap: int = 2000
     xgb_grid: dict = field(default_factory=lambda: {key: list(value) for key, value in DEFAULT_XGB_GRID.items()})
     xgb_fixed: dict = field(default_factory=lambda: dict(DEFAULT_XGB_FIXED))
     two_part_classifier_grid: dict = field(
@@ -135,6 +140,9 @@ class CLVConfig:
             raise ValueError("gross_4w_cv_folds must be >= 2, gross_4w_cv_repeats >= 1 and gross_4w_bootstrap >= 0")
         self.gross_4w_cv_folds, self.gross_4w_cv_repeats = int(self.gross_4w_cv_folds), int(self.gross_4w_cv_repeats)
         self.gross_4w_bootstrap = int(self.gross_4w_bootstrap)
+        if int(self.final_tie_bootstrap) < 0:
+            raise ValueError("final_tie_bootstrap must be >= 0")
+        self.final_tie_bootstrap = int(self.final_tie_bootstrap)
 
     def to_dict(self) -> dict:
         """JSON(registry) 저장용 dict. ``split_fractions``는 list로 바꾼다."""

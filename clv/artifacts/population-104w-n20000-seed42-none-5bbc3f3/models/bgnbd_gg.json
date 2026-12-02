@@ -1,0 +1,76 @@
+{
+  "model": "bgnbd_gg",
+  "calibration": "feature_window",
+  "transaction_period": "D",
+  "no_purchase_fallback": "zero",
+  "fallback_value": 0.0,
+  "bgnbd_penalizer": 0.0,
+  "gg_penalizer": 0.0,
+  "bgnbd_params": {
+    "r": 0.47979406828628357,
+    "alpha": 2.3659689360326306,
+    "a": 9.495843154270435,
+    "b": 52.13185858421735
+  },
+  "gamma_gamma_params": {
+    "p": 0.9799827508138197,
+    "q": 2.5116057085221093,
+    "v": 12168.068506082207
+  },
+  "horizon_weeks": 52,
+  "time_unit": "week",
+  "diagnostics": {
+    "cutoff": "2024-12-30T00:00:00+09:00",
+    "calibration": "feature_window",
+    "transaction_period": "D",
+    "fit_customers": 12000,
+    "customers_with_purchase": 2653,
+    "customers_without_purchase": 9347,
+    "repeat_customers": 1155,
+    "bgnbd": {
+      "params": {
+        "r": 0.47979406828628357,
+        "alpha": 2.3659689360326306,
+        "a": 9.495843154270435,
+        "b": 52.13185858421735
+      },
+      "converged": true,
+      "method": "CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL",
+      "objective": 2.8509211998374178,
+      "iterations": 20
+    },
+    "gamma_gamma": {
+      "params": {
+        "p": 0.9799827508138197,
+        "q": 2.5116057085221093,
+        "v": 12168.068506082207
+      },
+      "converged": true,
+      "method": "CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL",
+      "objective": 0.9987190895214191,
+      "iterations": 9,
+      "amount_scale": 7176.463312220912,
+      "population_mean_value": 7888.629408749705
+    },
+    "frequency_monetary_correlation": 0.09479536121776393,
+    "mean_dropout_probability": 0.1540840058349942,
+    "dropout_concentration": 61.62770173848779,
+    "checks": {
+      "bgnbd_converged": true,
+      "gamma_gamma_converged": true,
+      "finite_positive_params": true,
+      "a_gt_1": true,
+      "q_gt_1": true,
+      "dropout_heterogeneity_identified": true,
+      "independence_ok": true,
+      "repeat_sample_ok": true,
+      "correlation_limit": 0.3,
+      "dropout_concentration_limit": 1000.0,
+      "small_repeat_sample": 30
+    },
+    "rejections": [],
+    "warnings": [],
+    "no_purchase_fallback": "zero",
+    "fallback_value": 0.0
+  }
+}

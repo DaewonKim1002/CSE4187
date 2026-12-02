@@ -1,0 +1,279 @@
+{
+  "model": "xgboost_two_part",
+  "feature_names": [
+    "purchase_count_4w",
+    "purchase_count_13w",
+    "session_count_4w",
+    "session_count_13w",
+    "net_spend_4w",
+    "net_spend_13w",
+    "weeks_since_last_purchase",
+    "purchase_active_weeks_13w",
+    "zero_purchase_streak",
+    "purchase_trend",
+    "spend_trend",
+    "purchase_per_session_13w",
+    "weeks_since_last_session",
+    "session_active_weeks_13w",
+    "session_trend",
+    "avg_paid_per_purchase_13w",
+    "coupon_sent_13w",
+    "views_4w",
+    "views_13w",
+    "cart_adds_4w",
+    "cart_adds_13w",
+    "cart_removes_4w",
+    "cart_removes_13w",
+    "net_cart_13w",
+    "cart_qty_current",
+    "cart_sku_current",
+    "cart_gross_value_current",
+    "purchased_qty_4w",
+    "purchased_qty_13w",
+    "mean_basket_qty_4w",
+    "mean_basket_qty_13w",
+    "unique_products_4w",
+    "unique_products_13w",
+    "mean_unit_price_13w",
+    "purchase_count_52w",
+    "avg_gross_per_purchase_52w",
+    "mean_unit_price_52w",
+    "mean_basket_qty_52w"
+  ],
+  "feature_dtypes": {
+    "purchase_count_4w": "float64",
+    "purchase_count_13w": "float64",
+    "session_count_4w": "float64",
+    "session_count_13w": "float64",
+    "net_spend_4w": "float64",
+    "net_spend_13w": "float64",
+    "weeks_since_last_purchase": "float64",
+    "purchase_active_weeks_13w": "float64",
+    "zero_purchase_streak": "float64",
+    "purchase_trend": "float64",
+    "spend_trend": "float64",
+    "purchase_per_session_13w": "float64",
+    "weeks_since_last_session": "float64",
+    "session_active_weeks_13w": "float64",
+    "session_trend": "float64",
+    "avg_paid_per_purchase_13w": "float64",
+    "coupon_sent_13w": "float64",
+    "views_4w": "float64",
+    "views_13w": "float64",
+    "cart_adds_4w": "float64",
+    "cart_adds_13w": "float64",
+    "cart_removes_4w": "float64",
+    "cart_removes_13w": "float64",
+    "net_cart_13w": "float64",
+    "cart_qty_current": "float64",
+    "cart_sku_current": "float64",
+    "cart_gross_value_current": "float64",
+    "purchased_qty_4w": "float64",
+    "purchased_qty_13w": "float64",
+    "mean_basket_qty_4w": "float64",
+    "mean_basket_qty_13w": "float64",
+    "unique_products_4w": "float64",
+    "unique_products_13w": "float64",
+    "mean_unit_price_13w": "float64",
+    "purchase_count_52w": "float64",
+    "avg_gross_per_purchase_52w": "float64",
+    "mean_unit_price_52w": "float64",
+    "mean_basket_qty_52w": "float64"
+  },
+  "seed": 42,
+  "classifier_grid": {
+    "max_depth": [
+      3,
+      5
+    ],
+    "min_child_weight": [
+      1,
+      5
+    ],
+    "learning_rate": [
+      0.05
+    ]
+  },
+  "regressor_grid": {
+    "objective": [
+      "reg:squarederror",
+      "reg:gamma"
+    ],
+    "max_depth": [
+      3,
+      5
+    ],
+    "min_child_weight": [
+      1,
+      5
+    ],
+    "learning_rate": [
+      0.05
+    ]
+  },
+  "fixed": {
+    "n_estimators": 1000,
+    "early_stopping_rounds": 50,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_lambda": 1.0,
+    "tree_method": "hist",
+    "n_jobs": 1
+  },
+  "best_params": {
+    "classifier": {
+      "n_estimators": 84,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "tree_method": "hist",
+      "n_jobs": 1,
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 1
+    },
+    "regressor": {
+      "n_estimators": 47,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "tree_method": "hist",
+      "n_jobs": 1,
+      "learning_rate": 0.05,
+      "max_depth": 5,
+      "min_child_weight": 1,
+      "objective": "reg:squarederror"
+    }
+  },
+  "grid_results": {
+    "classifier": [
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 1,
+        "n_estimators": 84,
+        "validation_n": 4000,
+        "validation_buyer_share": 0.20575,
+        "validation_auc": 0.8059266347467807,
+        "validation_logloss": 0.40646637672509955,
+        "validation_brier": 0.12889828618050572
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 5,
+        "n_estimators": 113,
+        "validation_n": 4000,
+        "validation_buyer_share": 0.20575,
+        "validation_auc": 0.8058061606986118,
+        "validation_logloss": 0.4064941567922109,
+        "validation_brier": 0.12897553365832248
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 1,
+        "n_estimators": 61,
+        "validation_n": 4000,
+        "validation_buyer_share": 0.20575,
+        "validation_auc": 0.804728778496415,
+        "validation_logloss": 0.40803928281549506,
+        "validation_brier": 0.1294101143623394
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 5,
+        "n_estimators": 66,
+        "validation_n": 4000,
+        "validation_buyer_share": 0.20575,
+        "validation_auc": 0.8042394243864716,
+        "validation_logloss": 0.4083403748458293,
+        "validation_brier": 0.1295592845476054
+      }
+    ],
+    "regressor": [
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 1,
+        "objective": "reg:squarederror",
+        "n_estimators": 36,
+        "validation_rmse": 39398.657176916895,
+        "validation_mae": 22937.110318338015
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 1,
+        "objective": "reg:gamma",
+        "n_estimators": 48,
+        "validation_rmse": 40535.28202670104,
+        "validation_mae": 22172.910119169104
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 5,
+        "objective": "reg:squarederror",
+        "n_estimators": 73,
+        "validation_rmse": 39774.505735690305,
+        "validation_mae": 23150.4803951815
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 3,
+        "min_child_weight": 5,
+        "objective": "reg:gamma",
+        "n_estimators": 109,
+        "validation_rmse": 40512.68649862178,
+        "validation_mae": 21973.027442385184
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 1,
+        "objective": "reg:squarederror",
+        "n_estimators": 47,
+        "validation_rmse": 39349.5839057137,
+        "validation_mae": 22873.01560008164
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 1,
+        "objective": "reg:gamma",
+        "n_estimators": 33,
+        "validation_rmse": 41166.07188325666,
+        "validation_mae": 21765.15166442797
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 5,
+        "objective": "reg:squarederror",
+        "n_estimators": 33,
+        "validation_rmse": 40104.53000374136,
+        "validation_mae": 23212.10900953068
+      },
+      {
+        "learning_rate": 0.05,
+        "max_depth": 5,
+        "min_child_weight": 5,
+        "objective": "reg:gamma",
+        "n_estimators": 39,
+        "validation_rmse": 41154.0672058799,
+        "validation_mae": 21805.821292918914
+      }
+    ]
+  },
+  "train_counts": {
+    "train_customers": 12000,
+    "train_buyers": 2358,
+    "validation_customers": 4000,
+    "validation_buyers": 823
+  },
+  "combination": "purchase_probability_52w * expected_amount_if_purchase",
+  "negative_prediction_policy": "clip_amount_at_zero",
+  "xgboost_version": "3.4.1"
+}

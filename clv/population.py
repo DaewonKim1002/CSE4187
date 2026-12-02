@@ -1,7 +1,7 @@
 """학습 모집단 정책: 고객 분할 전에 Train/Validation/Test로 쓸 고객을 정한다(모든 모델 공통).
 
 * ``control_no_coupon``(새 학습의 기본): Control(``treatment == 0``, 쿠폰 미발송군)이면서 52주 정답 구간
-  ``[t0, t0 + 52주)``의 관측 주에 쿠폰을 받지 않은 고객. Treatment(쿠폰 발송군)와 배정 값이 없는 고객은 ``unused``다.
+  ``[t0, t0 + 52주)``의 관측 주에 쿠폰이 발송되지 않은 고객. Treatment(쿠폰 발송군)와 배정 값이 없는 고객은 ``unused``다.
   52주 CLV는 '쿠폰을 보내지 않았을 때의 예상 실결제액', 4주 모델은 '쿠폰을 보내지 않았을 때 구매 고객의
   할인 전 총구매액'을 추정한다.
 * ``observed_experiment_mix``: 배정과 무관하게 모든 고객(기존 전달 번들의 정책, 정답에 쿠폰 효과가 섞인다).
@@ -38,7 +38,7 @@ def policy_mask(dataset: pd.DataFrame, policy: str) -> pd.Series:
 
 
 def population_counts(dataset: pd.DataFrame, mask: pd.Series, policy: str) -> dict:
-    """정책 적용 결과(고객 수, 배정군별 수, 쿠폰을 받아 제외된 Control 수)를 registry용으로 요약한다."""
+    """정책 적용 결과(고객 수, 배정군별 수, 쿠폰이 발송돼 제외된 Control 수)를 registry용으로 요약한다."""
     result = {"policy": policy, "definition": POLICY_DEFINITIONS[policy], "customers": int(len(dataset)),
               "eligible": int(mask.sum()), "unused": int((~mask).sum())}
     if ASSIGNMENT_COLUMN in dataset:
