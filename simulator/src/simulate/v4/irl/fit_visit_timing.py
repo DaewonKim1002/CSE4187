@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from itertools import accumulate
+from itertools import accumulate, compress
 import hashlib
 import json
 import math
@@ -278,6 +278,55 @@ def validate_model(model):
                 raise ValueError(f"visit timing offsets must be ordered finite source starts in [0,{days}d)")
 
 
+_MEMORY_BANKS = {}
+_MEMORY_BANK_LIMIT = 64
+
+
+def _memory_bank(model, prior_session_count, older_session_count):
+    """Count-memory mixture of the class banks, shared read-only by equal count pairs.
+
+    The mixture is a pure function of the fitted head, the class banks and the two counts. Its
+    template list is the fixed concatenation of the class banks; only the frequencies vary. The
+    element-wise products and quotients and the left-to-right sums are those of the scalar recipe
+    `probability * n / observed_windows`, `sum`, `n / total` and `accumulate`.
+    """
+    from simulate.v4.irl.visit_count_memory import predict_count_probabilities
+    head, class_banks = model['count_memory'], model['regular_class_banks']
+    counts = (prior_session_count, older_session_count)
+    exact = all(type(count) is int for count in counts)
+    cached = _MEMORY_BANKS.get(id(model))
+    if cached is None or cached[0] is not head or cached[1] is not class_banks:
+        if len(_MEMORY_BANKS) >= 2:
+            _MEMORY_BANKS.clear()
+        cached = _MEMORY_BANKS[id(model)] = (head, class_banks, {}, {})
+    _, _, classes, banks = cached
+    if exact and counts in banks:
+        bank = banks[counts] = banks.pop(counts)  # keep the most recently used pairs
+        return bank
+    probabilities = predict_count_probabilities(head, prior_session_count, older_session_count)
+    if not classes:
+        offsets, weights = [], []
+        for i in range(len(probabilities)):
+            bank = class_banks[str(i)]
+            offsets.extend(bank['offsets_seconds'])
+            weights.append((np.asarray(bank['frequencies'], dtype=float), bank['observed_windows']))
+        classes.update(offsets=offsets, weights=weights)
+    frequencies = np.concatenate([probability * n / windows
+                                  for probability, (n, windows) in zip(probabilities, classes['weights'])])
+    total = float(frequencies.cumsum()[-1])
+    frequencies = frequencies / total
+    cumulative = frequencies.cumsum().tolist()
+    frequencies = frequencies.tolist()
+    cumulative[-1] = math.fsum(frequencies)
+    bank = {'offsets_seconds': classes['offsets'], 'frequencies': frequencies, 'cumulative_frequencies': cumulative,
+            'observed_windows': cumulative[-1], 'dynamic_probability_bank': True}
+    if exact:
+        if len(banks) >= _MEMORY_BANK_LIMIT:
+            del banks[next(iter(banks))]
+        banks[counts] = bank
+    return bank
+
+
 def _bank(model, profile_id, entry, active_previous30, *, prior_session_count=None, older_session_count=None):
     if not isinstance(entry, (bool, np.bool_)) or not isinstance(active_previous30, (bool, np.bool_)):
         raise ValueError("visit timing requires boolean entry and past-activity flags")
@@ -287,19 +336,7 @@ def _bank(model, profile_id, entry, active_previous30, *, prior_session_count=No
         block = model['entry_profile_banks'].get(profile_id)
         return (block, "entry_profile") if block else (model['entry_pool'], "entry_pool")
     if model.get('schema_version') == 4 and older_session_count is not None:
-        from simulate.v4.irl.visit_count_memory import predict_count_probabilities
-        probabilities = predict_count_probabilities(model['count_memory'], prior_session_count, older_session_count)
-        offsets, frequencies = [], []
-        for i, probability in enumerate(probabilities):
-            bank = model['regular_class_banks'][str(i)]
-            offsets.extend(bank['offsets_seconds'])
-            frequencies.extend(probability * n / bank['observed_windows'] for n in bank['frequencies'])
-        total = float(sum(frequencies))
-        frequencies = [float(n / total) for n in frequencies]
-        cumulative = list(accumulate(frequencies))
-        cumulative[-1] = math.fsum(frequencies)
-        return {'offsets_seconds': offsets, 'frequencies': frequencies, 'cumulative_frequencies': cumulative,
-                'observed_windows': cumulative[-1], 'dynamic_probability_bank': True}, 'regular_count_memory'
+        return _memory_bank(model, prior_session_count, older_session_count), 'regular_count_memory'
     if model.get('schema_version') in (3, 4):
         index = count_bin_index(model, prior_session_count)
         block = model['regular_count_banks'].get(str(index))
@@ -325,8 +362,8 @@ def first_session_share(model, profile_id, active_previous30, outcome_days, *, p
     if isinstance(outcome_days, bool) or not isinstance(outcome_days, numbers.Real) or not math.isfinite(outcome_days) or not 0 <= outcome_days <= model['horizon_days']:
         raise ValueError(f"visit timing outcome_days must be finite in [0,{model['horizon_days']}]")
     bank, _ = _bank(model, profile_id, False, active_previous30, prior_session_count=prior_session_count, older_session_count=older_session_count)
-    weights = (n for offsets, n in zip(bank['offsets_seconds'], bank['frequencies'])
-               if offsets[0] < outcome_days * 86400)
+    limit = outcome_days * 86400
+    weights = compress(bank['frequencies'], [offsets[0] < limit for offsets in bank['offsets_seconds']])
     return (math.fsum(weights) if bank.get('dynamic_probability_bank') else sum(weights)) / bank['observed_windows']
 
 

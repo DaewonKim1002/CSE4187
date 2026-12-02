@@ -631,9 +631,330 @@ def population_item_probabilities(kernel, profile, action, previous_action, prev
     return probabilities, diagnostics
 
 
+_PLAIN_INTEGERS = frozenset({int})
+_CATALOG_RUNS, _CATEGORY_MEMBERS = {}, {}
+_FIRST, _LOWEST, _HIGHEST = np.array([0]), np.array([-np.inf]), np.array([np.inf])
+
+
+def _invalid_item_counts(values):
+    """Reference count contract; plain ints are checked without per-value ABC dispatch."""
+    if set(map(type, values.values())) <= _PLAIN_INTEGERS:
+        return bool(values) and min(values.values()) < 0
+    return any(isinstance(q, bool) or not isinstance(q, numbers.Integral) or q < 0 for q in values.values())
+
+
+def _catalog_positions(counts, positions):
+    """Catalog positions of the SKUs that have a nonzero count."""
+    if all(counts.values()):
+        try:
+            return set(map(positions.__getitem__, counts))
+        except KeyError:
+            pass
+    return {positions[pid] for pid, q in counts.items() if q and pid in positions}
+
+
+def _catalog_runs(log_prices, preferred):
+    """One customer's catalog log-price ratios and, for a price-ordered catalog, their equal-price runs.
+
+    Returns (ratio, unique, counts, group); the last three are None unless the ratios are
+    nondecreasing. Only immutable compiled catalogs are cached.
+    """
+    key = id(log_prices), preferred
+    cached = None if log_prices.flags.writeable else _CATALOG_RUNS.get(key)
+    if cached is None or cached[0] is not log_prices:
+        ratio = log_prices - np.log(preferred)
+        unique = counts = group = None
+        if len(ratio) and bool(np.all(ratio[:-1] <= ratio[1:])):
+            starts = np.concatenate(([0], np.flatnonzero(ratio[1:] != ratio[:-1]) + 1))
+            unique, counts = ratio[starts], np.diff(np.concatenate((starts, [len(ratio)])))
+            group = np.repeat(np.arange(len(starts)), counts)
+        cached = (log_prices, ratio, unique, counts, group)
+        if not log_prices.flags.writeable:
+            for values in cached[1:]:
+                if values is not None:
+                    values.setflags(write=False)
+            if len(_CATALOG_RUNS) >= 64:
+                _CATALOG_RUNS.clear()
+            _CATALOG_RUNS[key] = cached
+    return cached[1:]
+
+
+def _category_members(categories):
+    """Integer category codes and each category's ascending catalog positions (immutable catalogs only)."""
+    cached = _CATEGORY_MEMBERS.get(id(categories))
+    if cached is None or cached[0] is not categories:
+        if len(_CATEGORY_MEMBERS) >= 8:
+            _CATEGORY_MEMBERS.clear()
+        codes = np.unique(categories, return_inverse=True)[1]
+        order = np.argsort(codes, kind="stable")
+        members = np.split(order, np.cumsum(np.bincount(codes))[:-1])
+        cached = _CATEGORY_MEMBERS[id(categories)] = (categories, codes, members)
+    return cached[1:]
+
+
+def _run_price_weights(unique, counts, price):
+    """`_price_grid_weights` of an ordered support given as its distinct prices and their counts.
+
+    Returns the per-price weight whose `np.repeat(..., counts)` is the reference vector; every
+    element-wise value and reduction input equals the reference's.
+    """
+    from scipy.special import ndtr
+    if len(unique) == 1:
+        return np.array([1 / int(counts[0])])
+    if price["std"] == 0:
+        distance = np.abs(unique - price["mean"])
+        mass = np.isclose(distance, distance.min(), rtol=0, atol=1e-12).astype(float)
+    else:
+        z = (np.concatenate((_LOWEST, (unique[:-1] + unique[1:]) / 2, _HIGHEST)) - price["mean"]) / price["std"]
+        upper = z[:-1] >= 0
+        split = int(upper.argmax()) if upper.any() else len(upper)
+        if upper[split:].all():
+            # Ordered edges: intervals below the mean use lower tails, the rest complementary
+            # tails (no cancellation above the mean); each tail is evaluated only where it is used.
+            below, above = ndtr(z[:split + 1]), ndtr(-z[split:])
+            mass = np.concatenate((below[1:] - below[:-1], above[:-1] - above[1:]))
+        else:
+            below, above = ndtr(z), ndtr(-z)
+            mass = np.where(upper, above[:-1] - above[1:], below[1:] - below[:-1])
+    total = mass.sum()
+    if not total:
+        distance = np.abs(unique - price["mean"])
+        mass = np.isclose(distance, distance.min(), rtol=0, atol=1e-12).astype(float)
+        total = mass.sum()
+    return mass / total / counts
+
+
+def _ordered_price_weights(ratios, price):
+    """`_price_grid_weights` of nondecreasing ratios, without re-deriving their order."""
+    starts = np.flatnonzero(ratios[1:] != ratios[:-1]) + 1
+    if not len(starts):
+        return np.full(len(ratios), 1 / len(ratios))
+    starts = np.concatenate((_FIRST, starts))
+    counts = np.diff(np.concatenate((starts, [len(ratios)])))
+    return np.repeat(_run_price_weights(ratios[starts], counts, price), counts)
+
+
+def _relation_price(block, relation, pooled_price, pooled_category):
+    """The schema >= 2 price summary and same-category probability of one relation."""
+    price = block["price_log_ratio"].get(relation)
+    if price is None or price["std"] == 0:
+        price = pooled_price
+    category = block["same_category"].get(relation, {})
+    category_total = category.get("total", 0)
+    if pooled_category["total"]:
+        category_probability = (category.get("same", 0) + pooled_category["same"] / pooled_category["total"]) / (category_total + 1)
+    else:
+        category_probability = category.get("same", 0) / category_total if category_total else None
+    return price, category_probability
+
+
+def _modern_relation_weights(block, relation, candidates, log_ratio, categories, previous_index,
+                             pooled_price, pooled_category, ordered=False):
+    """Within-relation weights of `_population_item_parts_single` for schema >= 2, one relation only.
+
+    `ordered` declares ascending candidates of a price-ordered immutable catalog.
+    """
+    price, category_probability = _relation_price(block, relation, pooled_price, pooled_category)
+    if len(candidates) == 1 and (relation == "previous" or category_probability is None
+                                 or np.isfinite(category_probability)):
+        # One candidate takes its relation's whole mass under every finite category split.
+        return np.ones(1)
+    grid = _ordered_price_weights if ordered else _price_grid_weights
+    weights = None
+    if previous_index is not None and categories[previous_index] and category_probability is not None and relation != "previous":
+        if ordered:
+            codes = _category_members(categories)[0]
+            same = codes[candidates] == codes[previous_index]
+        else:
+            same = categories[candidates] == categories[previous_index]
+        category_weights = np.zeros(len(candidates))
+        for mask, amount in ((same, category_probability), (~same, 1-category_probability)):
+            if mask.any() and amount:
+                local = grid(log_ratio[candidates[mask]], price)
+                category_weights[mask] = amount * local / local.sum()
+        if category_weights.sum():
+            weights = category_weights
+    if weights is None:
+        # The reference computes this first and discards it whenever the category split has mass.
+        weights = grid(log_ratio[candidates], price)
+    return weights / weights.sum()
+
+
+def _unseen_relation_weights(block, runs, touched, categories, previous_index, pooled_price, pooled_category):
+    """`_modern_relation_weights` of the unseen relation on a price-ordered immutable catalog.
+
+    The support is the whole catalog minus the few `touched` positions (ascending), so per-run
+    counts replace catalog-sized comparisons and gathers. The same-category split, its sums and
+    the final normalization act on the same vectors as the reference.
+    """
+    _, unique, run_counts, group = runs
+    price, category_probability = _relation_price(block, "unseen", pooled_price, pooled_category)
+    counts = run_counts - np.bincount(group[touched], minlength=len(run_counts)) if len(touched) else run_counts
+
+    def run_weights(counts):
+        present = counts > 0
+        counts = counts[present]
+        return _run_price_weights(unique[present], counts, price), counts, present
+
+    weights = None
+    if previous_index is not None and categories[previous_index] and category_probability is not None:
+        codes, members = _category_members(categories)
+        same = members[codes[previous_index]]
+        at = same.searchsorted(touched)
+        at = at[same[np.minimum(at, len(same) - 1)] == touched]
+        if len(at):
+            same = np.delete(same, at)
+        same_counts = np.bincount(group[same], minlength=len(run_counts)) if len(same) else None
+        same_values = other_values = None
+        if len(same) and category_probability:
+            local = _ordered_price_weights(runs[0][same], price)
+            same_values = category_probability * local / local.sum()
+        if len(group) - len(touched) - len(same) and 1-category_probability:
+            per_price, present_counts, present = run_weights(counts if same_counts is None else counts - same_counts)
+            other_values = np.zeros(len(run_counts))
+            other_values[present] = (1-category_probability) * per_price / np.repeat(per_price, present_counts).sum()
+        if same_values is not None or other_values is not None:
+            category_weights = (np.repeat(other_values, counts) if other_values is not None
+                                else np.zeros(len(group) - len(touched)))
+            if len(same):
+                # A candidate's rank is its catalog position less the touched positions before it.
+                category_weights[same - np.searchsorted(touched, same)] = 0. if same_values is None else same_values
+            if category_weights.sum():
+                weights = category_weights
+    if weights is None:
+        per_price, present_counts, _ = run_weights(counts)
+        weights = np.repeat(per_price, present_counts)
+    return weights / weights.sum()
+
+
+def _draw_index(rng, probabilities):
+    """`int(rng.choice(len(probabilities), p=probabilities))`: one uniform against the normalized running sum.
+
+    A vector that is not plainly a float64 distribution goes to the generator itself, which
+    validates, raises or draws as before; no uniform has been consumed at that point.
+    """
+    cumulative = probabilities.cumsum()
+    if not abs(cumulative[-1] - 1.) < 1e-9 or probabilities.min() < 0:
+        return int(rng.choice(len(probabilities), p=probabilities))
+    cumulative /= cumulative[-1]
+    return int(cumulative.searchsorted(rng.random(), side="right"))
+
+
+def _sample_modern_item(kernel, profile, action, previous_action, previous_product, products_by_id, rng,
+                        held, exposures, catalog_index):
+    """Schema 2/3 draw with the reference masses, weights and RNG calls.
+
+    A relation's support depends only on inventory, exposure and the previous product, so the
+    relation is drawn before any catalog-sized price weights exist; only the drawn relation's
+    weights are then built. `_population_item_parts` builds every relation's weights (twice under
+    schema-3 shrinkage) and remains the reference used by `population_item_probabilities`.
+    Returns None when the reference fallback support is needed.
+    """
+    if kernel.get("type") != POPULATION_ITEM_TYPE or action not in ACTIONS:
+        raise ValueError("incompatible population item kernel or action")
+    ids, log_prices, categories, positions = catalog_index or compile_population_items(products_by_id, price_order=True)
+    held, exposures = held or {}, exposures or {}
+    for values in (held, exposures):
+        if _invalid_item_counts(values):
+            raise ValueError("item inventory and exposure counts must be nonnegative integers")
+    scope = kernel["global"]
+    group = kernel["home_groups"].get(profile["home_group"], scope)
+    head = _item_head(previous_action, previous_product, held)
+    block = (group["transitions"].get(head, {}).get(action) or group["actions"].get(action)
+             or scope["transitions"].get(head, {}).get(action) or scope["actions"].get(action))
+    if block is None:
+        raise ValueError("population item action has no source support")
+    pooled = scope["actions"][action]
+    pooled_price = _pooled_item_price(pooled)
+    pooled_category = {key: sum(row[key] for row in pooled["same_category"].values()) for key in ("same", "total")}
+    preferred = float(profile["preferred_price_minor"])
+    if not np.isfinite(preferred) or preferred <= 0:
+        raise ValueError("population item preference requires a positive finite price")
+    # Relation supports: previous overrides held, held overrides exposed, the rest is unseen;
+    # a removal is restricted to held SKUs. Only their sizes are needed to draw the relation.
+    removing = action == "remove"
+    exposed, holding = _catalog_positions(exposures, positions), _catalog_positions(held, positions)
+    previous_index = positions.get(previous_product)
+    previous_held, previous_exposed = previous_index in holding, previous_index in exposed
+    overlap = len(holding & exposed)
+    untouched = len(ids) - len(exposed) - len(holding) + overlap - (
+        previous_index is not None and not previous_held and not previous_exposed)
+    sizes = (int(previous_index is not None and (not removing or previous_held)), len(holding) - previous_held,
+             0 if removing else len(exposed) - overlap - (previous_exposed and not previous_held),
+             0 if removing else untouched)
+    blocks = (block, pooled) if kernel["schema_version"] == 3 else (block,)
+    entries, masses = [], []
+    for source in blocks:
+        local, local_masses = [], []
+        for index, relation in enumerate(ITEM_RELATIONS):
+            mass = source["relation_counts"][relation] + pooled["relation_counts"][relation] / pooled["count"]
+            if mass and sizes[index]:
+                local.append((source, index))
+                local_masses.append(mass)
+        if not local:
+            return None
+        local_masses = np.array(local_masses, float)
+        entries.append(local)
+        masses.append(local_masses / local_masses.sum())
+    diagnostics = {"head": head, "source_count": block["count"],
+        "observed_relation_probabilities": {r: n / block["count"] for r, n in block["relation_counts"].items()},
+        "posterior_relation_probabilities": {r: (n + pooled["relation_counts"][r] / pooled["count"]) / (block["count"] + 1)
+            for r, n in block["relation_counts"].items()},
+        "effective_relation_probabilities": {ITEM_RELATIONS[index]: float(m) for (_, index), m in zip(entries[0], masses[0])},
+        "support_size": sum(sizes[index] for _, index in entries[0]), "fallback_reason": None}
+    if len(blocks) == 2:
+        weight = block["count"] / (block["count"] + kernel["joint_shrinkage"]["concentration"])
+        combined = np.concatenate((weight*masses[0], (1-weight)*masses[1]))
+        effective = Counter()
+        for (_, index), mass in zip([*entries[0], *entries[1]], combined):
+            effective[ITEM_RELATIONS[index]] += float(mass)
+        diagnostics.update(context_weight=float(weight), global_action_weight=float(1-weight))
+        diagnostics["local_effective_relation_probabilities"] = diagnostics["effective_relation_probabilities"]
+        diagnostics["effective_relation_probabilities"] = dict(effective)
+        entries, masses = [*entries[0], *entries[1]], combined
+    else:
+        entries, masses = entries[0], masses[0]
+    source, index = entries[_draw_index(rng, masses)]
+    relation = ITEM_RELATIONS[index]
+    diagnostics["selected_relation"] = relation
+    runs = _catalog_runs(log_prices, preferred)
+    ordered = runs[1] is not None and not categories.flags.writeable
+    if index == 3:
+        exposed.update(holding)
+        if previous_index is not None:
+            exposed.add(previous_index)
+        touched = np.fromiter(exposed, dtype=np.intp, count=len(exposed))
+        touched.sort()
+        if ordered:
+            weights = _unseen_relation_weights(source, runs, touched, categories, previous_index,
+                                               pooled_price, pooled_category)
+            rank = position = _draw_index(rng, weights)
+            while True:
+                # The drawn rank counts untouched catalog positions only.
+                shifted = rank + int(touched.searchsorted(position, side="right"))
+                if shifted == position:
+                    return str(ids[position]), diagnostics
+                position = shifted
+        unseen = np.ones(len(ids), dtype=bool)
+        unseen[touched] = False
+        candidates = np.flatnonzero(unseen)
+    elif index == 2:
+        candidates = np.array(sorted(exposed - holding - {previous_index}), dtype=np.intp)
+    else:
+        candidates = np.array([previous_index] if index == 0 else sorted(holding - {previous_index}), dtype=np.intp)
+    weights = _modern_relation_weights(source, relation, candidates, runs[0], categories, previous_index,
+                                       pooled_price, pooled_category, ordered)
+    return str(ids[candidates[_draw_index(rng, weights)]]), diagnostics
+
+
 def sample_population_item(kernel, profile, action, previous_action, previous_product, products_by_id, rng,
                            *, held=None, exposures=None, catalog_index=None):
     """Draw the same mixture without constructing a full catalog-sized probability mapping."""
+    if type(kernel.get("schema_version")) is int and kernel["schema_version"] in (2, 3):
+        drawn = _sample_modern_item(kernel, profile, action, previous_action, previous_product, products_by_id, rng,
+                                    held, exposures, catalog_index)
+        if drawn is not None:
+            return drawn
     ids, parts, masses, diagnostics = _population_item_parts(kernel, profile, action, previous_action,
         previous_product, products_by_id, held, exposures, catalog_index)
     if not parts:

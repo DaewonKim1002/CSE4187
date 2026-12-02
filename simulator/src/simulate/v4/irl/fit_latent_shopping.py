@@ -8,10 +8,12 @@ marked reconstruction can supply source-observation traits for synthesis only.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +42,7 @@ FEATURE_NAMES = [*old.FEATURES, "log_previous_action_run_length",
     *[f"history_{i}_{part}" for i in range(5) for part in ("value", "observed")]]
 CONTEXT_KEYS = [*old.CONTEXT_KEYS, "previous_action_run_length", *SHOPPING_HISTORY_FEATURES]
 _RUNTIME = {}
+_PROGRESS_BUCKETS, _CART_BUCKETS = np.eye(10), np.eye(4)
 
 
 def digest(path):
@@ -58,21 +61,22 @@ def context_vector(context, *, available_actions=None):
     progress = float(context.get("session_decision_count", 0))
     if not np.isfinite(run) or run < 0 or not run.is_integer() or (progress == 0) != (run == 0):
         raise ValueError("previous_action_run_length must describe the observed current session")
-    bucket = int(np.searchsorted(PROGRESS_EDGES, progress, side="left"))
+    bucket = bisect_left(PROGRESS_EDGES, progress)
     quantity = float(context.get("cart_total_quantity", 0))
     history = []
     for index, name in enumerate(SHOPPING_HISTORY_FEATURES):
         value = (None if index < 2 and ("cart", "remove")[index] not in available
                  else context.get(name))
-        missing = value is None or pd.isna(value)
+        kind = type(value)
+        missing = value is None or (value != value if kind is float else kind is not int and pd.isna(value))
         if missing:
             history.extend([0.0, 0.0])
             continue
         number = float(value)
-        if not np.isfinite(number) or number < 0 or index == 3 and number > 1:
+        if not isfinite(number) or number < 0 or index == 3 and number > 1:
             raise ValueError(f"invalid observed completed-history feature: {name}")
         history.extend([number if index == 3 else np.log1p(number), 1.0])
-    return np.concatenate([core, [np.log1p(run)], np.eye(10)[bucket], np.eye(4)[cart_bucket(quantity)], history])
+    return np.concatenate([core, [np.log1p(run)], _PROGRESS_BUCKETS[bucket], _CART_BUCKETS[cart_bucket(quantity)], history])
 
 
 def cart_inventory_contract(cart_expiry_weeks):
@@ -881,15 +885,16 @@ def policy(model, context, component_id, probabilities=None):
     cache = _RUNTIME.get(id(b))
     if cache is None or cache[0] is not b:
         encoder = b["encoder"];tree = encoder["tree"];keys = np.asarray(encoder["state_keys"])
+        # The tree is walked one context at a time, so its arrays are kept as plain scalars.
         cache = (b, {tuple(k): i for i, k in enumerate(keys)}, keys,
             np.asarray(encoder["context_means"]), np.asarray(encoder["feature_scale"]),
             np.asarray(b["component_policies"]),
-            tuple(np.asarray(tree[name]) for name in ("left", "right", "feature", "threshold")),
-            np.asarray(b["action_mask"], dtype=bool))
+            tuple(np.asarray(tree[name]).tolist() for name in ("left", "right", "feature", "threshold")),
+            np.asarray(b["action_mask"], dtype=bool), {})
         if len(_RUNTIME) >= 4:_RUNTIME.clear()
         _RUNTIME[id(b)] = cache
-    _, mapping, keys, means, scale, component_policies, tree, mask = cache
-    x = context_vector(context, available_actions=b["encoder"].get("available_actions"));xf = x.astype(np.float32);left, right, feature, threshold = tree
+    _, mapping, keys, means, scale, component_policies, tree, mask, masked = cache
+    x = context_vector(context, available_actions=b["encoder"].get("available_actions"));xf = x.astype(np.float32).tolist();left, right, feature, threshold = tree
     node = 0
     while left[node] >= 0:node = left[node] if xf[feature[node]] <= threshold[node] else right[node]
     group = cart_bucket(context.get("cart_total_quantity", 0)) * 2 + int(context.get("session_decision_count", 0) == 0)
@@ -903,11 +908,16 @@ def policy(model, context, component_id, probabilities=None):
             candidates = candidates[keys[candidates, 2] == phase]
         if not len(candidates):raise ValueError("no source state supports runtime cart/START group in the requested phase")
         state = int(candidates[np.argmin(np.square((means[candidates] - x) / scale).sum(axis=1))])
+    first, empty = context.get("session_decision_count", 0) == 0, context.get("cart_total_quantity", 0) == 0
+    # A fitted component's masked, renormalized state policy depends only on these four values.
+    known = (int(component_id), state, bool(first), bool(empty)) if probabilities is None else None
+    if known in masked:return dict(zip(ACTIONS, masked[known]))
     values = (component_policies[int(component_id), state] if probabilities is None else probabilities[state]).copy()
     values[~mask[state]] = 0.
-    if context.get("session_decision_count", 0) == 0:values[4] = 0
-    if context.get("cart_total_quantity", 0) == 0:values[2] = 0
+    if first:values[4] = 0
+    if empty:values[2] = 0
     values /= values.sum()
+    if known is not None:masked[known] = values.tolist()
     return dict(zip(ACTIONS, values.tolist()))
 
 

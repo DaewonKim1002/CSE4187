@@ -69,19 +69,38 @@ def _utc(value) -> pd.Timestamp:
     return value.tz_convert("UTC")
 
 
+_SHOPPING_EVENTS = frozenset({"view", "cart", "remove_from_cart", "purchase"})
+_WEEKLY_WINDOWS = pd.Timedelta(days=28), pd.Timedelta(days=56)
+_DAILY_WINDOWS = pd.Timedelta(days=30), pd.Timedelta(days=60)
+
+
+def _aware(value) -> pd.Timestamp:
+    """A known timezone-aware clock; its instant is compared and differenced, never its zone."""
+    if type(value) is pd.Timestamp and value.tzinfo is not None:
+        return value
+    return _utc(value)
+
+
+def _median(values) -> float:
+    """`float(np.median(values))` of finite floats: the middle value, or the mean of the middle two."""
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
 def return_context(session_starts, events, as_of_at, purchase_item_units=None, *, model=None) -> dict:
     """Summarize strictly past session starts and event dictionaries; never reads a persona."""
     t0 = _utc(as_of_at)
     weekly = _weekly_model(model)
-    days = 28 if weekly else 30
     seconds_per_unit = (7 if weekly else 1) * 86400
-    since_recent, since_previous = t0 - pd.Timedelta(days=days), t0 - pd.Timedelta(days=2 * days)
-    starts = sorted(at for at in map(_utc, session_starts) if at < t0)
+    recent_window, previous_window = _WEEKLY_WINDOWS if weekly else _DAILY_WINDOWS
+    since_recent, since_previous = t0 - recent_window, t0 - previous_window
+    starts = sorted(at for at in map(_aware, session_starts) if at < t0)
     history = []
     for index, event in enumerate(events):
-        if event["event_type"] not in {"view", "cart", "remove_from_cart", "purchase"}:
+        if event["event_type"] not in _SHOPPING_EVENTS:
             continue  # Auxiliary events do not alter the fitted four-action context.
-        at = _utc(event["event_at"])
+        at = _aware(event["event_at"])
         if at < t0:
             history.append((at, index, event))
     history.sort(key=lambda record: (record[0], record[1]))
@@ -116,7 +135,7 @@ def return_context(session_starts, events, as_of_at, purchase_item_units=None, *
         counts["cart"], counts["remove_from_cart"],
         (t0 - starts[0]).total_seconds() / seconds_per_unit if starts else 0.0,
         (t0 - purchases[-1][0]).total_seconds() / seconds_per_unit if purchases else None,
-        float(np.median(viewed_prices)) if viewed_prices else None, last_session_units, bool(starts)]
+        _median(viewed_prices) if viewed_prices else None, last_session_units, bool(starts)]
     context = dict(zip(WEEKLY_CONTEXT_NAMES if weekly else CONTEXT_NAMES, values))
     if weekly:
         context.update(return_context_version=2, horizon_weeks=4)
