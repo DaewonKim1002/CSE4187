@@ -7,7 +7,7 @@
 ## 학습 완료 모델
 
 시드 42의 2만 명·104주 생성본으로 학습한 KIT36 T/X/H와 쇼핑 피처 v2 X-Learner는
-[모델 번들](models/population-104w-n20000-seed42-5bbc3f3/README.md)에서 사용할 수 있다.
+[모델 번들](models/population-104w-n20000-seed42-562b16e/README.md)에서 사용할 수 있다.
 
 ## 실행
 
