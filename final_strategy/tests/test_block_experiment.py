@@ -453,3 +453,93 @@ def test_approved_runtime_replaces_only_supervisor_pin(monkeypatch):
     actual["model.py"] = "altered"
     with pytest.raises(ValueError, match="runtime differs"):
         block_runner._load_run_declaration("fixture", "digest", {"runner_sha256": approved})
+
+
+@pytest.mark.parametrize("restored", [True, False])
+def test_resource_wait_does_not_reverify_completed_block(tmp_path, monkeypatch, restored):
+    pytest.importorskip("fcntl")
+    root = tmp_path / "run"
+    first = root / "B01/attempt-001"
+    first.mkdir(parents=True)
+    (first / "result.json").write_text('{"status":"completed_verified"}')
+    path = tmp_path / "declaration.json"
+    path.write_bytes(b"{}")
+    (root / "declaration.json").write_bytes(path.read_bytes())
+    digest = sha256(path.read_bytes()).hexdigest()
+    declaration = {"output_root": str(root), "blocks": blocks._blocks()[:2]}
+    calls, events, check_times, sleeps = [], [], [], []
+    now = 0
+
+    def preflight(_path):
+        if calls:
+            check_times.append(now)
+            assert not (root / "B02").exists()
+            if not restored or now < 90:
+                raise block_runner._ResourceShortage(["windows_ram"])
+
+    def sleep_for(seconds):
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def child(command, binding, checksum, block, attempt, lock, **kwargs):
+        calls.append((command, None if block is None else block["block_id"]))
+        if command == "_worker":
+            (attempt / "result.json").write_text('{"status":"completed_verified"}')
+        return 0
+
+    monkeypatch.setattr(block_runner, "_child", child)
+    monkeypatch.setattr(block_runner, "_preflight", preflight)
+    monkeypatch.setattr(block_runner, "_event", lambda block, stage, **details: events.append((block, stage, details)))
+    monkeypatch.setattr(block_runner, "monotonic", lambda: now)
+    monkeypatch.setattr(block_runner, "sleep", sleep_for)
+    assert block_runner._supervise(declaration, path, digest, None) == (0 if restored else 1)
+    end = 90 if restored else 1800
+    assert check_times == list(range(0, end + 1, 30))
+    assert sleeps == [30] * (end // 30)
+    assert calls == ([("_verify", "B01"), ("_worker", "B02"), ("_report", None)] if restored else [("_verify", "B01")])
+    expected = ("B02", "resources_restored", {"elapsed_seconds": 90}) if restored else (
+        "B02", "blocked", {"reason": "resource_wait_timeout", "elapsed_seconds": 1800, "resources": ["windows_ram"]}
+    )
+    assert expected in events
+    assert (first / "result.json").read_text() == '{"status":"completed_verified"}'
+
+
+def test_resource_wait_does_not_retry_environment_error(monkeypatch):
+    def reject(_):
+        raise ValueError("WSL memory or Swap differs from the prepared environment")
+
+    monkeypatch.setattr(block_runner, "_preflight", reject)
+    monkeypatch.setattr(block_runner, "sleep", lambda _: pytest.fail("environment error must fail immediately"))
+    with pytest.raises(ValueError, match="differs"):
+        block_runner._wait_for_resources("fixture", "B02")
+
+
+def test_resource_wait_approval_chains_to_original_recovery(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    runner = str(Path(block_runner.__file__).resolve())
+    recovery = (tmp_path / "original-recovery.json", "b" * 64)
+    digest = "c" * 64
+    original = {"runtime": {runner: "original", "model.py": "unchanged"}, "pins": {}, "environment": {}}
+    prior = {"runner_sha256": "d" * 64}
+    doc = dict(schema_version=1, authorization="bounded_resource_wait", declaration_sha256=digest,
+               recovery_approval_sha256=recovery[1], previous_runner_sha256=prior["runner_sha256"],
+               runner_sha256="e" * 64, interval_seconds=30, timeout_seconds=1800,
+               approved_by="fixture owner", approved_at="2026-12-05T20:00:00+09:00")
+    approval = tmp_path / "resources.json"
+    approval.write_text(json.dumps(doc))
+    checksum = sha256(approval.read_bytes()).hexdigest()
+    checked = block_runner._approved_resource_wait(approval, checksum, digest, recovery, prior)
+    monkeypatch.setattr(block_runner, "load_declaration", lambda path, sha, verify_inputs: original)
+    monkeypatch.setattr(block_runner, "_environment", lambda: {})
+    new_pins = {runner: doc["runner_sha256"], "model.py": "unchanged"}
+    monkeypatch.setattr(block_runner, "_runtime_pins", lambda: new_pins)
+    assert block_runner._load_run_declaration("fixture", digest, prior, checked) is original
+    with pytest.raises(ValueError, match="original recovery binding"):
+        block_runner._approved_resource_wait(approval, checksum, digest, recovery, {"runner_sha256": "a" * 64})
+    with pytest.raises(ValueError, match="runtime differs"):
+        block_runner._load_run_declaration("fixture", digest, prior)
+    new_pins["model.py"] = "altered"
+    with pytest.raises(ValueError, match="runtime differs"):
+        block_runner._load_run_declaration("fixture", digest, prior, checked)

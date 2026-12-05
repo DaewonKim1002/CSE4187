@@ -24,9 +24,18 @@ from .block_experiment_analysis import analyze_verified_blocks
 from .policy_execution import _publish, file_sha256, require
 from .run_spec import _read_json, resolve_stage_inputs
 from .run_workflow import run_workflow
+from .validation import InputValidationError
 
 _GIB = 1024**3
 _RETRYABLE = {errno.ENOSPC, errno.EIO, errno.ENOMEM, errno.EDQUOT, errno.EAGAIN}
+_RESOURCE_RECHECK_SECONDS = 30
+_RESOURCE_WAIT_SECONDS = 30 * 60
+
+
+class _ResourceShortage(InputValidationError):
+    def __init__(self, resources):
+        self.resources = resources
+        super().__init__("insufficient available resources: " + ", ".join(resources))
 
 
 def _event(block_id, stage, **details):
@@ -56,8 +65,42 @@ def _preflight(path):
     require(memory["MemTotal"] >= 9 * _GIB and memory["SwapTotal"] >= 7 * _GIB,
             "WSL memory or Swap differs from the prepared environment")
     # Run only with headroom for one 10,000-person world and its retained inputs.
-    require(memory["MemAvailable"] >= 6 * _GIB and memory["SwapFree"] >= 6 * _GIB and host >= 2 * _GIB
-            and disk.free >= 25 * _GIB, "insufficient available host/guest memory, Swap or disk")
+    shortfalls = [name for name, available, minimum in (
+        ("windows_ram", host, 2 * _GIB),
+        ("wsl_ram", memory["MemAvailable"], 6 * _GIB),
+        ("swap", memory["SwapFree"], 6 * _GIB),
+        ("disk", disk.free, 25 * _GIB),
+    ) if available < minimum]
+    if shortfalls:
+        raise _ResourceShortage(shortfalls)
+
+
+def _wait_for_resources(path, block_id):
+    started = monotonic()
+    deadline = started + _RESOURCE_WAIT_SECONDS
+    shortfalls = None
+    while True:
+        checked_at = monotonic()
+        try:
+            _preflight(path)
+        except _ResourceShortage as exc:
+            shortfalls = exc.resources
+        else:
+            now = monotonic()
+            if shortfalls is None or now <= deadline:
+                if shortfalls is not None:
+                    _event(block_id, "resources_restored", elapsed_seconds=round(now - started, 2))
+                return True
+        now = monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            _event(block_id, "blocked", reason="resource_wait_timeout",
+                   elapsed_seconds=round(now - started, 2), resources=shortfalls)
+            return False
+        delay = min(max(0, checked_at + _RESOURCE_RECHECK_SECONDS - now), remaining)
+        _event(block_id, "resource_wait", elapsed_seconds=round(now - started, 2),
+               retry_in_seconds=round(delay, 2), resources=shortfalls)
+        sleep(delay)
 
 
 def _sample(pid, root, initial_free):
@@ -142,13 +185,15 @@ def _worker(declaration, block, attempt):
         raise
 
 
-def _child(command, path, digest, block, attempt, lock, *, export=False, recovery=None):
+def _child(command, path, digest, block, attempt, lock, *, export=False, recovery=None, resource_wait=None):
     argv = [sys.executable, "-B", "-m", "final_strategy.block_runner", command,
             "--declaration", str(path), "--sha256", digest]
     if block:
         argv += ["--block", block["block_id"], "--attempt", str(attempt)]
     if recovery:
         argv += ["--recovery-approval", str(recovery[0]), "--recovery-approval-sha256", recovery[1]]
+    if resource_wait:
+        argv += ["--resource-wait-approval", str(resource_wait[0]), "--resource-wait-approval-sha256", resource_wait[1]]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (SOURCE, SOURCE / "simulator/src"))),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONUNBUFFERED="1")
     cwd = SOURCE
@@ -253,12 +298,30 @@ def _approved_recovery(path, digest, declaration_digest):
     return record
 
 
-def _load_run_declaration(path, digest, approval):
+def _approved_resource_wait(path, digest, declaration_digest, recovery, prior_approval):
+    require(path is not None and re.fullmatch(r"[0-9a-f]{64}", digest or "") and recovery is not None,
+            "resource wait update requires its approval file, SHA-256 and the original recovery approval")
+    payload = Path(path).read_bytes()
+    require(sha256(payload).hexdigest() == digest, "resource wait approval SHA-256 mismatch")
+    record = json.loads(payload)
+    require(record["schema_version"] == 1 and record["authorization"] == "bounded_resource_wait"
+            and record["declaration_sha256"] == declaration_digest
+            and record["recovery_approval_sha256"] == recovery[1]
+            and record["previous_runner_sha256"] == prior_approval["runner_sha256"]
+            and record["interval_seconds"] == _RESOURCE_RECHECK_SECONDS
+            and record["timeout_seconds"] == _RESOURCE_WAIT_SECONDS
+            and isinstance(record["approved_by"], str) and bool(record["approved_by"].strip())
+            and datetime.fromisoformat(record["approved_at"]).utcoffset() is not None,
+            "invalid resource wait approval or original recovery binding")
+    return record
+
+
+def _load_run_declaration(path, digest, approval, resource_approval=None):
     if approval is None:
         return load_declaration(path, digest)
     declaration = load_declaration(path, digest, verify_inputs=False)
     runner = str(Path(__file__).resolve())
-    replacement = approval["runner_sha256"]
+    replacement = (resource_approval or approval)["runner_sha256"]
     require(runner in declaration["runtime"] and re.fullmatch(r"[0-9a-f]{64}", replacement),
             "invalid approved supervisor fingerprint")
     require(_runtime_pins() == (declaration["runtime"] | {runner: replacement}),
@@ -337,7 +400,7 @@ def _report(declaration, digest):
         _publish(path, result)
 
 
-def _supervise(declaration, path, digest, retry, recovery=None):
+def _supervise(declaration, path, digest, retry, recovery=None, resource_wait=None):
     import fcntl
 
     root = Path(declaration["output_root"])
@@ -349,6 +412,8 @@ def _supervise(declaration, path, digest, retry, recovery=None):
         binding = root / "declaration.json"
         recover_block = None
         child_options = {"recovery": recovery} if recovery else {}
+        if resource_wait:
+            child_options["resource_wait"] = resource_wait
         if recovery:
             require(binding.is_file() and file_sha256(binding) == digest,
                     "interrupted run is not bound to the frozen declaration")
@@ -377,7 +442,8 @@ def _supervise(declaration, path, digest, retry, recovery=None):
                     status["status"] == "failed" and retry == block_id and len(attempts) == 1):
                 _event(block_id, "blocked", reason="failed_or_interrupted_block_requires_resolution")
                 return 1
-            _preflight(root)
+            if not _wait_for_resources(root, block_id):
+                return 1
             attempt = root / block_id / f"attempt-{len(attempts) + 1:03}"
             attempt.mkdir(mode=0o700, parents=True, exist_ok=False)
             if block_id == recover_block:
@@ -408,6 +474,8 @@ def main(argv=None):
         sub.add_argument("--sha256", required=True)
         sub.add_argument("--recovery-approval", type=Path)
         sub.add_argument("--recovery-approval-sha256")
+        sub.add_argument("--resource-wait-approval", type=Path)
+        sub.add_argument("--resource-wait-approval-sha256")
         if action == "run":
             sub.add_argument("--retry-technical", choices=[f"B{i:02}" for i in range(1, 6)])
         elif action in ("_worker", "_verify"):
@@ -422,14 +490,19 @@ def main(argv=None):
     if args.recovery_approval is not None or args.recovery_approval_sha256 is not None:
         approval = _approved_recovery(args.recovery_approval, args.recovery_approval_sha256, args.sha256)
         recovery = (args.recovery_approval.resolve(), args.recovery_approval_sha256)
-    declaration = _load_run_declaration(args.declaration, args.sha256, approval)
+    resource_wait = resource_approval = None
+    if args.resource_wait_approval is not None or args.resource_wait_approval_sha256 is not None:
+        resource_approval = _approved_resource_wait(args.resource_wait_approval, args.resource_wait_approval_sha256,
+                                                   args.sha256, recovery, approval)
+        resource_wait = (args.resource_wait_approval.resolve(), args.resource_wait_approval_sha256)
+    declaration = _load_run_declaration(args.declaration, args.sha256, approval, resource_approval)
     if args.action == "validate":
         for block in declaration["blocks"]:
             resolve_stage_inputs(block_spec(declaration, block, Path(declaration["output_root"])), "final_runner")
         _event(None, "declaration_verified", blocks=len(declaration["blocks"]), total_itt=50_000)
         return 0
     if args.action == "run":
-        return _supervise(declaration, args.declaration, args.sha256, args.retry_technical, recovery)
+        return _supervise(declaration, args.declaration, args.sha256, args.retry_technical, recovery, resource_wait)
     # Worker entry points must inherit the supervisor's exclusive lock.
     lock_path = Path(declaration["output_root"]) / ".execution.lock"
     expected = lock_path.stat()
