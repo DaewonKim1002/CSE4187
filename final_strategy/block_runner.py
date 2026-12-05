@@ -2,12 +2,14 @@
 """WSL supervisor for sequential, independently verified five-arm blocks."""
 
 import argparse
+from datetime import datetime
 import errno
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +18,7 @@ from time import monotonic, sleep
 
 from .block_experiment import (
     SOURCE, block_spec, load_declaration, prepare_block_planning, prepare_declaration,
-    validate_block_set, verify_block,
+    validate_block_set, verify_block, _check_pins, _environment, _runtime_pins,
 )
 from .block_experiment_analysis import analyze_verified_blocks
 from .policy_execution import _publish, file_sha256, require
@@ -140,11 +142,13 @@ def _worker(declaration, block, attempt):
         raise
 
 
-def _child(command, path, digest, block, attempt, lock, *, export=False):
+def _child(command, path, digest, block, attempt, lock, *, export=False, recovery=None):
     argv = [sys.executable, "-B", "-m", "final_strategy.block_runner", command,
             "--declaration", str(path), "--sha256", digest]
     if block:
         argv += ["--block", block["block_id"], "--attempt", str(attempt)]
+    if recovery:
+        argv += ["--recovery-approval", str(recovery[0]), "--recovery-approval-sha256", recovery[1]]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (SOURCE, SOURCE / "simulator/src"))),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONUNBUFFERED="1")
     cwd = SOURCE
@@ -233,6 +237,76 @@ def _attempt_result(attempt):
     return {"status": "blocked", "reason_type": "incomplete_attempt"}
 
 
+def _approved_recovery(path, digest, declaration_digest):
+    require(path is not None and re.fullmatch(r"[0-9a-f]{64}", digest or ""),
+            "recovery requires an approval file and its recorded SHA-256")
+    payload = Path(path).read_bytes()
+    require(sha256(payload).hexdigest() == digest, "recovery approval SHA-256 mismatch")
+    record = json.loads(payload)
+    require(record["schema_version"] == 1 and record["authorization"] == "restart_interrupted_once"
+            and record["declaration_sha256"] == declaration_digest
+            and record["attempt"] == "attempt-001"
+            and record["outcome_access"] == "not_accessed"
+            and isinstance(record["approved_by"], str) and bool(record["approved_by"].strip())
+            and datetime.fromisoformat(record["approved_at"]).utcoffset() is not None,
+            "invalid recovery approval, declaration binding or outcome attestation")
+    return record
+
+
+def _load_run_declaration(path, digest, approval):
+    if approval is None:
+        return load_declaration(path, digest)
+    declaration = load_declaration(path, digest, verify_inputs=False)
+    runner = str(Path(__file__).resolve())
+    replacement = approval["runner_sha256"]
+    require(runner in declaration["runtime"] and re.fullmatch(r"[0-9a-f]{64}", replacement),
+            "invalid approved supervisor fingerprint")
+    require(_runtime_pins() == (declaration["runtime"] | {runner: replacement}),
+            "runtime differs from frozen sources and the approved supervisor")
+    _check_pins(declaration["pins"])
+    require(_environment() == declaration["environment"], "frozen Python environment changed")
+    return declaration
+
+
+def _check_interrupted_attempt(attempt, approval):
+    # Call only under the execution lock inherited by every official worker.
+    require(_attempt_result(attempt).get("reason_type") == "incomplete_attempt"
+            and not (attempt / "resources.json").exists(),
+            "recovery applies only to an interruption without an exit record")
+    artifacts = {}
+    for path in sorted(attempt.rglob("*")):
+        require(not path.is_symlink(), "interrupted attempt contains a symbolic link")
+        require(path.name not in {"receipt.json", "failure.json", "blocked-experiment-report.json"},
+                "interrupted attempt has an existing receipt or failure record")
+        if not path.is_dir():
+            require(path.is_file(), "unexpected interrupted attempt artifact")
+            artifacts[path.relative_to(attempt).as_posix()] = file_sha256(path)
+    require(artifacts and artifacts == approval["attempt_files_sha256"], "interrupted attempt artifact SHA-256 mismatch")
+    prior = approval["previous_processes"]
+    pids = [prior["supervisor"], prior["worker"]]
+    require(len(set(pids)) == 2 and all(type(pid) is int and pid > 1 for pid in pids)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", prior["boot_id"]),
+            "invalid interrupted process identities")
+    if prior["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        require(not any(Path(f"/proc/{pid}").exists() for pid in pids), "interrupted process is still present")
+
+
+def _recoverable_attempt(root, declaration, approval, approval_digest):
+    block_id = approval["block_id"]
+    block_ids = [block["block_id"] for block in declaration["blocks"]]
+    require(block_id in block_ids, "recovery block is outside the frozen declaration")
+    block = declaration["blocks"][block_ids.index(block_id)]
+    attempts = _attempts(root, block)
+    require(1 <= len(attempts) <= 2, "recovery attempt limit or missing original attempt")
+    _check_interrupted_attempt(attempts[0], approval)
+    if len(attempts) == 2:
+        receipt = attempts[1] / "recovery-authorization.json"
+        require(receipt.is_file() and _read_json(receipt)["approval_sha256"] == approval_digest,
+                "recovery attempt limit or authorization already consumed")
+        return None
+    return block_id
+
+
 def _latest_verified(declaration, block):
     attempts = _attempts(Path(declaration["output_root"]), block)
     require(attempts and _attempt_result(attempts[-1])["status"] == "completed_verified",
@@ -263,7 +337,7 @@ def _report(declaration, digest):
         _publish(path, result)
 
 
-def _supervise(declaration, path, digest, retry):
+def _supervise(declaration, path, digest, retry, recovery=None):
     import fcntl
 
     root = Path(declaration["output_root"])
@@ -273,6 +347,14 @@ def _supervise(declaration, path, digest, retry):
     with (root / ".execution.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         binding = root / "declaration.json"
+        recover_block = None
+        child_options = {"recovery": recovery} if recovery else {}
+        if recovery:
+            require(binding.is_file() and file_sha256(binding) == digest,
+                    "interrupted run is not bound to the frozen declaration")
+            approval = _approved_recovery(*recovery, digest)
+            recover_block = _recoverable_attempt(root, declaration, approval, recovery[1])
+            require(recover_block is None or retry is None, "interruption recovery and technical retry are separate")
         if binding.exists():
             require(file_sha256(binding) == digest, "existing output belongs to a different declaration")
         else:
@@ -287,26 +369,29 @@ def _supervise(declaration, path, digest, retry):
             status = _attempt_result(attempts[-1]) if attempts else {"status": "pending"}
             _event(block_id, status["status"], reason=status.get("reason_type"))
             if status["status"] == "completed_verified":
-                if _child("_verify", binding, digest, block, attempts[-1], lock, export=True):
+                if _child("_verify", binding, digest, block, attempts[-1], lock, export=True, **child_options):
                     _event(block_id, "blocked", reason="completed_receipt_no_longer_valid")
                     return 1
                 continue
-            if status["status"] != "pending" and not (
+            if status["status"] != "pending" and block_id != recover_block and not (
                     status["status"] == "failed" and retry == block_id and len(attempts) == 1):
                 _event(block_id, "blocked", reason="failed_or_interrupted_block_requires_resolution")
                 return 1
             _preflight(root)
             attempt = root / block_id / f"attempt-{len(attempts) + 1:03}"
             attempt.mkdir(mode=0o700, parents=True, exist_ok=False)
+            if block_id == recover_block:
+                _publish(attempt / "recovery-authorization.json",
+                         {"approval_sha256": recovery[1], "authorization": approval})
             _event(block_id, "running")
-            code = _child("_worker", binding, digest, block, attempt, lock)
+            code = _child("_worker", binding, digest, block, attempt, lock, **child_options)
             result = _attempt_result(attempt)
             if code or result["status"] != "completed_verified":
                 _event(block_id, result["status"], runner_stage=result.get("runner_stage"),
                        reason=result.get("reason_type"), resources=str(attempt / "resources.json"))
                 return 1
             _event(block_id, "completed_verified", solver_approved=True, receipt_verified=True)
-        return _child("_report", binding, digest, None, None, lock, export=True)
+        return _child("_report", binding, digest, None, None, lock, export=True, **child_options)
 
 
 def main(argv=None):
@@ -321,6 +406,8 @@ def main(argv=None):
         sub = commands.add_parser(action)
         sub.add_argument("--declaration", required=True, type=Path)
         sub.add_argument("--sha256", required=True)
+        sub.add_argument("--recovery-approval", type=Path)
+        sub.add_argument("--recovery-approval-sha256")
         if action == "run":
             sub.add_argument("--retry-technical", choices=[f"B{i:02}" for i in range(1, 6)])
         elif action in ("_worker", "_verify"):
@@ -331,14 +418,18 @@ def main(argv=None):
         digest = prepare_declaration(args.previous, args.preflight_sha256, args.declaration, args.output_root)
         _event(None, "declaration_prepared", sha256=digest, path=str(args.declaration))
         return 0
-    declaration = load_declaration(args.declaration, args.sha256)
+    recovery = approval = None
+    if args.recovery_approval is not None or args.recovery_approval_sha256 is not None:
+        approval = _approved_recovery(args.recovery_approval, args.recovery_approval_sha256, args.sha256)
+        recovery = (args.recovery_approval.resolve(), args.recovery_approval_sha256)
+    declaration = _load_run_declaration(args.declaration, args.sha256, approval)
     if args.action == "validate":
         for block in declaration["blocks"]:
             resolve_stage_inputs(block_spec(declaration, block, Path(declaration["output_root"])), "final_runner")
         _event(None, "declaration_verified", blocks=len(declaration["blocks"]), total_itt=50_000)
         return 0
     if args.action == "run":
-        return _supervise(declaration, args.declaration, args.sha256, args.retry_technical)
+        return _supervise(declaration, args.declaration, args.sha256, args.retry_technical, recovery)
     # Worker entry points must inherit the supervisor's exclusive lock.
     lock_path = Path(declaration["output_root"]) / ".execution.lock"
     expected = lock_path.stat()

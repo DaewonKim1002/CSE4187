@@ -336,3 +336,120 @@ def test_supervisor_reuses_and_retries_only_same_technical_block(tmp_path, monke
     launched.clear()
     assert block_runner._supervise(declaration, request, digest, None) == 0
     assert [call[0] for call in launched] == ["_verify"] * 5 + ["_report"]
+
+
+@pytest.fixture
+def interrupted_block(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    root = tmp_path / "out"
+    attempt = root / "B01/attempt-001"
+    attempt.mkdir(parents=True)
+    preserved = attempt / "worker.log"
+    preserved.write_bytes(b"interrupted")
+    request = root / "declaration.json"
+    request.write_bytes(b"{}")
+    digest = sha256(request.read_bytes()).hexdigest()
+    declaration = {"output_root": str(root), "blocks": blocks._blocks()}
+    approval = dict(
+        schema_version=1, authorization="restart_interrupted_once", declaration_sha256=digest,
+        block_id="B01", attempt="attempt-001", outcome_access="not_accessed",
+        approved_by="fixture custodian", approved_at="2026-12-05T16:00:00+09:00", runner_sha256="a" * 64,
+        previous_processes={"boot_id": "00000000-0000-0000-0000-000000000000", "supervisor": 402, "worker": 615},
+        attempt_files_sha256={preserved.name: sha256(preserved.read_bytes()).hexdigest()},
+    )
+    monkeypatch.setattr(block_runner, "_preflight", lambda path: None)
+    return declaration, request, digest, attempt, approval
+
+
+def _write_recovery(request, approval):
+    path = request.parent / "approval.json"
+    path.write_text(json.dumps(approval))
+    return path, sha256(path.read_bytes()).hexdigest()
+
+
+def test_interrupted_recovery_preserves_attempt_and_reuses_completed_blocks(interrupted_block, monkeypatch):
+    declaration, request, digest, interrupted, approval = interrupted_block
+    recovery = _write_recovery(request, approval)
+    calls = []
+
+    def child(command, path, checksum, block, attempt, lock, **kwargs):
+        calls.append((command, block["simulator_seed"] if block else None))
+        assert checksum == digest
+        assert kwargs["recovery"] == recovery
+        if command == "_worker":
+            if block["block_id"] == "B01":
+                assert attempt.name == "attempt-002"
+                assert json.loads((attempt / "recovery-authorization.json").read_text())["authorization"] == approval
+            (attempt / "result.json").write_text('{"status":"completed_verified"}')
+        return 0
+
+    monkeypatch.setattr(block_runner, "_child", child)
+    assert block_runner._supervise(declaration, request, digest, None) == 1
+    assert not calls
+    assert block_runner._supervise(declaration, request, digest, None, recovery) == 0
+    assert calls == [("_worker", seed) for seed in range(17104, 17109)] + [("_report", None)]
+    assert list(interrupted.iterdir()) == [interrupted / "worker.log"]
+    assert (interrupted / "worker.log").read_bytes() == b"interrupted"
+    assert request.read_bytes() == b"{}"
+    calls.clear()
+    assert block_runner._supervise(declaration, request, digest, None, recovery) == 0
+    assert [kind for kind, _ in calls] == ["_verify"] * 5 + ["_report"]
+
+
+@pytest.mark.parametrize(("defect", "message"), [
+    ("declaration", "declaration binding"), ("artifact", "artifact SHA-256"),
+    ("receipt", "existing receipt"), ("limit", "attempt limit"),
+    ("active", "process is still present"), ("attestation", "outcome attestation"),
+    ("exit", "without an exit record"),
+])
+def test_recovery_rejects_invalid_or_consumed_evidence(interrupted_block, defect, message):
+    import os
+    from pathlib import Path
+
+    declaration, request, digest, interrupted, approval = interrupted_block
+    if defect == "declaration":
+        approval["declaration_sha256"] = "0" * 64
+    elif defect == "artifact":
+        (interrupted / "worker.log").write_bytes(b"changed")
+    elif defect == "receipt":
+        (interrupted / "receipt.json").touch()
+    elif defect == "limit":
+        interrupted.with_name("attempt-002").mkdir()
+    elif defect == "active":
+        approval["previous_processes"].update(
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(), worker=os.getpid())
+    elif defect == "exit":
+        (interrupted / "resources.json").write_text('{"exit_status":1}')
+    else:
+        approval["outcome_access"] = "unknown"
+    with pytest.raises(ValueError, match=message):
+        block_runner._supervise(declaration, request, digest, None, _write_recovery(request, approval))
+    assert not (interrupted.with_name("attempt-002") / "recovery-authorization.json").exists()
+
+
+def test_recovery_refuses_another_lock_holder(interrupted_block):
+    import fcntl
+
+    declaration, request, digest, interrupted, approval = interrupted_block
+    with (request.parent / ".execution.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            block_runner._supervise(declaration, request, digest, None, _write_recovery(request, approval))
+    assert not interrupted.with_name("attempt-002").exists()
+
+
+def test_approved_runtime_replaces_only_supervisor_pin(monkeypatch):
+    from pathlib import Path
+
+    runner = str(Path(block_runner.__file__).resolve())
+    original = {"runtime": {runner: "old", "model.py": "unchanged"}, "pins": {}, "environment": {}}
+    monkeypatch.setattr(block_runner, "load_declaration", lambda path, sha, verify_inputs: original)
+    monkeypatch.setattr(block_runner, "_environment", lambda: {})
+    approved = "a" * 64
+    actual = {runner: approved, "model.py": "unchanged"}
+    monkeypatch.setattr(block_runner, "_runtime_pins", lambda: actual)
+    assert block_runner._load_run_declaration("fixture", "digest", {"runner_sha256": approved}) is original
+    assert original["runtime"][runner] == "old"
+    actual["model.py"] = "altered"
+    with pytest.raises(ValueError, match="runtime differs"):
+        block_runner._load_run_declaration("fixture", "digest", {"runner_sha256": approved})
