@@ -78,7 +78,8 @@ def prepare_net_value(handoff, retention):
         index=pd.MultiIndex.from_frame(gross[list(JOIN_KEYS)]), dtype=object,
     )
     evidence = {
-        "id": NET_VALUE, "version": 1, "gross_model": asdict(meta),
+        "id": NET_VALUE, "version": 2, "score_arithmetic": "exact_decimal_net_value",
+        "gross_model": asdict(meta),
         "gross_inputs_sha256": _fingerprint(gross.sort_values(list(JOIN_KEYS)).to_dict("records")),
         "cost_inputs_sha256": _fingerprint(retention.cost_estimates.sort_values(list(JOIN_KEYS)).to_dict("records")),
         "cost_metadata": asdict(retention.cost_metadata),

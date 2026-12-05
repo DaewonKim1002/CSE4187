@@ -1,8 +1,8 @@
 """Exact, opt-in quality certificates for the existing single-cohort budget model.
 
-This does not change optimize_budget, solver status, or planning approval. Scores
-mean the actual binary64 values accepted by budget._prepare, not unknown original
-decimal/model values. Fraction fields, never display floats, certify inequalities.
+This does not change solver status or planning approval. Certificates use the
+original Decimal net values or the legacy binary64 priority proxy. Fraction
+fields, never display floats, certify inequalities.
 """
 from __future__ import annotations
 
@@ -70,7 +70,9 @@ class QualityCertificate:
         def exact(value):
             return {"numerator": str(value.numerator), "denominator": str(value.denominator)}
 
-        return {"score_semantics": f"exact_binary64_{self.objective_column}", "certificate_version": "fractional-v1",
+        semantics = ("exact_decimal_expected_net_value" if self.objective_column == "expected_net_value"
+                     else f"exact_binary64_{self.objective_column}")
+        return {"score_semantics": semantics, "certificate_version": "fractional-v1",
                 "input_sha256": self.input_sha256,
                 "lower_bound": exact(self.lower_bound), "upper_bound": exact(self.upper_bound),
                 "relative_error_bound": exact(self.relative_error_bound),
@@ -87,13 +89,16 @@ def _from_prepared(prepared):
     metadata = json.dumps(prepared["metadata"], sort_keys=True, default=str)
     # Include every preserved row identifier, including snapshot/week/raw source,
     # plus model/cost/segmentation declarations. Bind certificates to this input.
+    exact_net_value = prepared["objective_column"] == "expected_net_value"
+    values = [str(s) if exact_net_value else float(s).hex() for s in prepared["scores"]]
     payload = json.dumps({"metadata": metadata, "rows": prepared["rows"].to_dict(orient="records"),
                           "excluded": prepared["excluded"].to_dict(orient="records"),
-                          "scores": [float(s).hex() for s in prepared["scores"]],
+                          "scores": values,
                           "budget": str(prepared["budget"])}, sort_keys=True, default=str)
     fingerprint = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return QualityProblem(tuple(prepared["customer_ids"]),
-                          tuple(Fraction(*float(s).as_integer_ratio()) for s in prepared["scores"]),
+                          tuple(Fraction(s) for s in values) if exact_net_value
+                          else tuple(Fraction(*float(s).as_integer_ratio()) for s in prepared["scores"]),
                           tuple(prepared["costs"]), tuple(prepared["ticks"]), prepared["budget"],
                           prepared["budget_ticks"], tuple(prepared["active"]), tuple(prepared["free"]),
                           tuple(prepared["scaled_costs"]), prepared["scaled_budget"], metadata, fingerprint,
@@ -176,7 +181,7 @@ def exact_integer_objective(problem, max_integer=2**63 - 1):
             or not 1 <= max_integer <= 2**63 - 1):
         raise InputValidationError("quality.max_integer: positive int64 bound required")
     values = [problem.scores[i] for i in problem.active]
-    denominator = max((value.denominator for value in values), default=1)
+    denominator = reduce(math.lcm, (value.denominator for value in values), 1)
     numerators = [value.numerator * (denominator // value.denominator) for value in values]
     divisor = reduce(math.gcd, numerators, 0) or 1
     coefficients = tuple(value // divisor for value in numerators)

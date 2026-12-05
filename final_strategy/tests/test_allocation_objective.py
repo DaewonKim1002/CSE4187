@@ -1,11 +1,15 @@
 """Integration checks for the four-week allocation declaration."""
 from dataclasses import replace
 from decimal import Decimal, localcontext
+from fractions import Fraction
+from itertools import combinations
 
 import pandas as pd
 import pytest
 
+from final_strategy import budget as engine
 from final_strategy.allocation_objective import GROSS, NET_VALUE
+from final_strategy.budget_quality import _from_prepared, certify_selection
 from final_strategy.policy_execution import _frozen_plan
 from final_strategy.policy_search import run_policy_search
 from final_strategy.tests.test_weekly_planning import options, weekly
@@ -41,7 +45,7 @@ def test_net_value_reuses_solver_and_audit(weekly, algorithm):
     assert plan.what_if.expected_net_value.tolist() == [0, Decimal("2.5"), Decimal("2.5")]
     if algorithm == "hybrid":
         assert not plan.budget_summary["accepted_for_planning"]
-        assert plan.budget_summary["allocation_metadata"]["hybrid"]["quality"]["certificate"]["score_semantics"] == "exact_binary64_expected_net_value"
+        assert plan.budget_summary["allocation_metadata"]["hybrid"]["quality"]["certificate"]["score_semantics"] == "exact_decimal_expected_net_value"
     else:
         assert _frozen_plan(plan, plan.identity, args | {"objective": NET_VALUE}) == ["002"]
         with pytest.raises(InputValidationError, match="unexpected plan allocation objective"):
@@ -59,12 +63,16 @@ def test_zero_net_and_positive_free_customer(weekly):
     assert plan.budget_summary["total_expected_cost"] == 0
 
 
-def test_positive_score_that_underflows_is_rejected(weekly):
+def test_greedy_keeps_positive_free_score_that_underflows(weekly):
     handoff = _with_gross(weekly, [5e-324, 40, 10])
     args = options(handoff)
     args["cost_inputs"] = args["cost_inputs"].assign(send_cost=0, redemption_probability=0)
-    with pytest.raises(InputValidationError, match="unsupported binary64 score"):
-        build_strategy_decisions(handoff, **args, objective=NET_VALUE)
+    plan = build_strategy_decisions(handoff, **args, objective=NET_VALUE)
+    assert plan.decision_audit.send.tolist() == [1, 1, 0]
+    assert plan.decision_audit.iloc[0].expected_net_value == Decimal("1.5E-324")
+    with localcontext() as ctx:
+        ctx.prec = 350
+        assert plan.budget_summary["objective_value_exact"] == Decimal(8) + Decimal("1.5E-324")
 
 
 @pytest.mark.parametrize("problem", ["missing", "unit"])
@@ -142,3 +150,63 @@ def test_uplift_precomputed_handoff_checks_generation_seed(cases, seed):
             adapt_weekly_predictions(source, **batches)
     else:
         assert len(adapt_weekly_predictions(source, **batches).roster) == len(source)
+
+
+def _prepared(scores, costs, budget):
+    rows = pd.DataFrame({"customer_id": list("abcde")[:len(scores)],
+                         "expected_net_value": list(map(Decimal, scores)),
+                         "expected_cost": list(map(Decimal, costs))})
+    return engine._prepare_allocation(rows, pd.DataFrame(columns=["customer_id", "exclusion_reason"]),
+        Decimal(budget), 0, int(budget), engine.CostMetadata("test", "1", 0, "asof"),
+        pd.Timestamp("2027-01-04", tz="UTC"), "d", pd.Timestamp("2027-01-04", tz="UTC"),
+        "TEST", Decimal(1), {}, 0, 0, objective_column="expected_net_value")
+
+
+def test_exact_greedy_collision_and_quality_in_real_score_pair():
+    smaller = "640.56344471237000504857421875"
+    larger = "640.5634447123700725277343750"
+    assert float(smaller) == float(larger)
+    prepared = _prepared([smaller, larger, larger, "1e-400", "-7"], ["1", "1", "1", "0", "0"], "1")
+    with localcontext() as ctx:
+        ctx.prec = 2
+        result = engine._execute(prepared, "greedy", engine.SolverConfig())
+    assert result.decisions.selected.tolist() == [0, 1, 0, 1, 0]
+    exact = Fraction(Decimal(larger)) + Fraction(Decimal("1e-400"))
+    assert Fraction(result.summary["objective_value_exact"]) == exact
+    problem = _from_prepared(prepared)
+    certificate = certify_selection(problem, ["b", "d"])
+    possible = [sum((problem.scores[i] for i in subset), Fraction())
+                for n in range(3) for subset in combinations([0, 1, 2, 3], n)
+                if sum(problem.ticks[i] for i in subset) <= 1]
+    assert certificate.lower_bound == max(possible) == certificate.upper_bound == exact
+
+
+def test_exact_density_then_score_then_id():
+    prepared = _prepared(["5", "10", "10", "0", "-1"], ["1", "2", "2", "0", "0"], "2")
+    result = engine._execute(prepared, "greedy", engine.SolverConfig())
+    assert result.decisions.selected.tolist() == [0, 1, 0, 0, 0]
+
+
+def test_milp_numeric_proof_has_distinct_scope():
+    prepared = _prepared(["1.00000000000000000000", "1.00000000000000000001"],
+                         ["1", "1"], "1")
+    result = engine._execute(prepared, "milp", engine.SolverConfig())
+    summary = result.summary
+    assert summary["status"] == "optimal_numeric" and summary["accepted_for_planning"]
+    assert not summary["decimal_optimality_proven"] and summary["objective_upper_bound"] is None
+    numeric = summary["solver_coefficient_evidence"]
+    assert numeric["distinct_exact_coefficients"] == 2 and numeric["distinct_binary64_coefficients"] == 1
+    assert Fraction(numeric["max_absolute_coefficient_error"]) > 0
+    selected = result.decisions.loc[result.decisions.selected.eq(1), "expected_net_value"].item()
+    assert summary["objective_value_exact"] == selected
+
+
+def test_milp_normalizes_before_underflow_and_preserves_range_guard():
+    tiny = _prepared(["1e-400", "2e-400"], ["1", "1"], "1")
+    result = engine._execute(tiny, "milp", engine.SolverConfig())
+    assert result.summary["objective_value_exact"] == Decimal("2e-400")
+    wide = _prepared(["1e-400", "1"], ["1", "1"], "1")
+    result = engine._execute(wide, "milp", engine.SolverConfig())
+    assert not result.summary["has_valid_solution"] and not result.summary["accepted_for_planning"]
+    assert "dynamic range" in result.summary["solver_message"]
+    assert result.decisions.selected.isna().all()

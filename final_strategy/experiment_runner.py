@@ -21,7 +21,7 @@ from simulate.v4.simulator.engine import EcommerceSimulator
 
 from .allocation_objective import GROSS, LEGACY, NET_VALUE, incremental_revenue, net_after_cost, validate_objective
 from .budget import (MAX_DECIMAL_PLACES, Budget, CostMetadata, SolverConfig, _clock, _decimal, _decimal_sum,
-                     _execute, _prepare_allocation, _score_sum, _ticks)
+                     _execute, _prepare_allocation, _score_sum, _net_value_sum, _ticks)
 from .experiment_analysis import analyze_experiment
 from .experiment_power import PowerPlan, PowerScenario
 from .experiment_spec import ARMS, ExperimentSpec
@@ -493,6 +493,9 @@ def _read_arm_decisions(root, spec, manifest, assignments, planning, costs, refe
                         f"{label}/{arm}: objective scores differ from frozen inputs")
                 require(_score_sum(actual.expected_net_value) == solver["objective_value"],
                         f"{label}/{arm}: objective total differs")
+                if solver["objective_evidence"].get("version") == 2:
+                    require(_net_value_sum(map(Decimal, actual.expected_net_value)) ==
+                            Decimal(solver["objective_value_exact"]), f"{label}/{arm}: exact objective total differs")
             else:
                 require("objective_evidence" not in solver, f"{label}/{arm}: unexpected objective evidence")
         else:

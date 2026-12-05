@@ -93,10 +93,21 @@ def _run_backend(problem, best, config, certify, binary_tolerance):
             ids = [problem.customer_ids[i] for i in indices]
             order_hash = hashlib.sha256(json.dumps(ids, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
             selected = set(best.selected_customer_ids)
+            worker_scores = [float(problem.scores[i]) for i in indices]
+            if problem.objective_column == "expected_net_value":
+                try:
+                    coefficients, scale, numeric = engine._normalized_net_coefficients(
+                        [problem.scores[i] for i in indices])
+                except InputValidationError as exc:
+                    evidence.update(reason=str(exc), elapsed_seconds=perf_counter()-started)
+                    return best, evidence
+                # The worker normalizes by its largest input, which is now 1.
+                worker_scores = coefficients
+                evidence["solver_coefficient_evidence"] = dict(numeric, original_scale=str(scale))
             request = {"protocol_version": VERSION, "request_id": uuid.uuid4().hex,
                 "input_fingerprint": problem.input_sha256, "variable_order_fingerprint": order_hash,
                 "n": len(indices), "customer_ids": ids,
-                "scores_hex": [float(problem.scores[i]).hex() for i in indices],
+                "scores_hex": [float(score).hex() for score in worker_scores],
                 "weights": list(problem.scaled_costs), "capacity": problem.scaled_budget,
                 "initial": [int(uid in selected) for uid in ids],
                 "options": {"time_limit": float(config.solver_time_limit), "presolve": config.presolve,
@@ -123,7 +134,7 @@ def _run_backend(problem, best, config, certify, binary_tolerance):
                         evidence[key] = response[key]
                     evidence["solver"] = {k: v for k, v in response.items() if k not in ("vector",)}
                     evidence["solver"]["objective_semantics"] = "normalized_negative_active_scores; excludes free customers"
-                    evidence["solver"]["objective_scale_hex"] = float(max(problem.scores[i] for i in indices)).hex()
+                    evidence["solver"]["objective_scale_hex"] = float(max(worker_scores)).hex()
                     tick = perf_counter()
                     try:
                         if response["vector"] is None:
@@ -136,7 +147,7 @@ def _run_backend(problem, best, config, certify, binary_tolerance):
                             bits.append(bit)
                         selected_ids = [problem.customer_ids[i] for i in problem.free]
                         selected_ids.extend(uid for uid, bit in zip(ids, bits) if bit)
-                        # Original Decimal spending and exact binary64 sum, cached exact U.
+                        # Recheck spending and original objective before adopting the worker proposal.
                         candidate = certify(selected_ids)
                         evidence.update(candidate_valid=True, candidate_exact_score=_exact(candidate.lower_bound),
                                         candidate_expected_cost=str(candidate.total_expected_cost))
@@ -185,6 +196,10 @@ def _verify_decisions(prepared, allocation, certify):
             or summary["remaining_budget"] != prepared["budget"] - certificate.total_expected_cost
             or summary["objective_value"] != engine._score_sum(selected[prepared["objective_column"]])):
         raise InputValidationError("hybrid: output summary differs from verified selection")
+    if prepared["objective_column"] == "expected_net_value":
+        exact = engine._net_value_sum(selected[prepared["objective_column"]])
+        if summary.get("objective_value_exact") != exact or Fraction(exact) != certificate.lower_bound:
+            raise InputValidationError("hybrid: exact net objective differs from verified selection")
     return certificate
 
 
@@ -284,6 +299,9 @@ def _run_hybrid(prepared, solver_config, config):
         total_expected_cost=best.total_expected_cost, remaining_budget=problem.budget-best.total_expected_cost,
         optimality_gap=None, gap_within_tolerance=None, solver_dual_bound=None, objective_upper_bound=None,
         solver_node_count=None, solver_time=0.0)
+    if prepared["objective_column"] == "expected_net_value":
+        summary.update(objective_value_exact=engine._net_value_sum(selected_rows[prepared["objective_column"]]),
+                       decimal_optimality_proven=best.optimality_proven)
     allocation = engine.AllocationResult(decisions, summary)
     if backend is not None:
         summary["solver_message"] = "Optional backend diagnostics in metadata.hybrid.backend; summary quality is exact certification"
@@ -298,7 +316,8 @@ def _run_hybrid(prepared, solver_config, config):
     metadata = {"config": declaration,
         "quality": {"status": status, "certificate": final.to_dict(), "epsilon": _exact(epsilon),
                     "proven_optimal": final.optimality_proven, "epsilon_certified": final.meets(epsilon),
-                    "method": "exact_binary64_fractional_bound"},
+                    "method": ("exact_decimal_fractional_bound" if prepared["objective_column"] == "expected_net_value"
+                               else "exact_binary64_fractional_bound")},
         "selection": {"initial_greedy_score": _exact(initial.lower_bound), "final_score": _exact(final.lower_bound),
                       "initial_greedy_customer_ids": list(initial.selected_customer_ids),
                       "source": source, "selected_count": len(final.selected_customer_ids),

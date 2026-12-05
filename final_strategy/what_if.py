@@ -73,6 +73,8 @@ def _reconcile(allocation):
     selected = rows.loc[rows.selected.eq(1)]
     cost = engine._decimal_sum(selected.expected_cost)
     score = engine._score_sum(selected["expected_net_value"] if "expected_net_value" in rows else selected.priority_score)
+    if "objective_value_exact" in summary and engine._net_value_sum(selected.expected_net_value) != summary["objective_value_exact"]:
+        raise RuntimeError("what_if: exact net objective differs from selected decisions")
     if (len(selected) != summary["selected_customer_count"] or cost != summary["total_expected_cost"]
             or score != summary["objective_value"] or cost > summary["budget"]):
         raise RuntimeError("what_if: customer decisions disagree with allocation totals")
@@ -147,6 +149,8 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
                       **{key: allocation.summary[key] for key in SUMMARY_FIELDS},
                       "objective_difference": comparison["objective_difference"],
                       "relative_improvement": comparison["relative_improvement"]}
+            if "objective_value_exact" in allocation.summary:
+                record["objective_value_exact"] = allocation.summary["objective_value_exact"]
             if algorithm == "hybrid":
                 hybrid = result.metadata["hybrid"]
                 evidence, selection = hybrid["quality"], hybrid["selection"]

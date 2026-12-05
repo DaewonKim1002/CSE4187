@@ -142,6 +142,17 @@ def _decimal_sum(values):
         return sum(values, Decimal(0))
 
 
+def _net_value_sum(values):
+    values = list(values)
+    if not values:
+        return Decimal(0)
+    places = min(value.as_tuple().exponent for value in values)
+    leading = max(value.adjusted() for value in values)
+    with localcontext() as context:
+        context.prec = max(1, leading - places + 1) + len(str(len(values)))
+        return sum(values, Decimal(0))
+
+
 def _score_sum(values):
     try:
         result = math.fsum(float(value) for value in values)
@@ -283,13 +294,12 @@ def _prepare_allocation(joined, excluded, amount, places, budget_ticks, cost_met
     declared_costs = [_decimal(value, "expected_cost") for value in joined.expected_cost]
     ticks = [_ticks(value, places, "expected_cost") for value in declared_costs]
     joined["expected_cost"] = declared_costs
-    scores = joined[objective_column].to_numpy(dtype=float, copy=True)
-    if not np.isfinite(scores).all() or any(value > 0 and score == 0 for value, score in zip(joined[objective_column], scores)):
+    exact_net_value = objective_column == "expected_net_value"
+    scores = joined[objective_column].to_numpy(dtype=object if exact_net_value else float, copy=True)
+    if exact_net_value and any(not isinstance(value, Decimal) or not value.is_finite() for value in scores):
+        raise InputValidationError("budget.expected_net_value: finite exact Decimal scores required")
+    if not exact_net_value and not np.isfinite(scores).all():
         raise InputValidationError(f"budget.{objective_column}: unsupported binary64 score")
-    if objective_column == "expected_net_value":
-        positive = joined.loc[joined[objective_column].gt(0), objective_column]
-        if len(set(positive)) != len(set(map(float, positive))):
-            raise InputValidationError("budget.expected_net_value: distinct positive scores collapse in binary64")
     customer_ids = joined.customer_id.to_numpy(copy=True)
     active = [i for i, (value, tick) in enumerate(zip(scores, ticks)) if value > 0 and 0 < tick <= budget_ticks]
     free = [i for i, (value, tick) in enumerate(zip(scores, ticks)) if value > 0 and tick == 0]
@@ -304,11 +314,13 @@ def _prepare_allocation(joined, excluded, amount, places, budget_ticks, cost_met
             or any(tick > MAX_MATRIX_COEFFICIENT for tick in scaled_costs)):
         raise InputValidationError("budget: integer scale exceeds supported safe coefficient range")
     active_scores = scores[active]
-    scale = float(active_scores.max()) if len(active_scores) else 1.0
-    objectives = active_scores / scale
-    if len(objectives) and min(objectives) < MIN_OBJECTIVE_COEFFICIENT:
-        raise InputValidationError(f"budget.{objective_column}: unsupported objective coefficient dynamic range")
-    _score_sum(scores[scores > 0])
+    scale, objectives = None, None
+    if not exact_net_value:
+        scale = float(active_scores.max()) if len(active_scores) else 1.0
+        objectives = active_scores / scale
+        if len(objectives) and min(objectives) < MIN_OBJECTIVE_COEFFICIENT:
+            raise InputValidationError(f"budget.{objective_column}: unsupported objective coefficient dynamic range")
+        _score_sum(scores[scores > 0])
     return {"rows": joined, "excluded": excluded.sort_values("customer_id", kind="stable").reset_index(drop=True),
             "preparation_timings": {"input_validation_seconds": validated_at-preparation_started,
                                     "numeric_preparation_seconds": perf_counter()-validated_at},
@@ -364,6 +376,24 @@ def _raw_number(result, field):
         return None
 
 
+def _normalized_net_coefficients(scores):
+    """Round only the exact normalized MILP coefficients to binary64."""
+    scale = max(scores)
+    ratios = [Fraction(value) / Fraction(scale) for value in scores]
+    coefficients = np.array(ratios, dtype=float)
+    if not np.isfinite(coefficients).all() or coefficients.min() < MIN_OBJECTIVE_COEFFICIENT:
+        raise InputValidationError("budget.expected_net_value: unsupported objective coefficient dynamic range")
+    errors = [abs(Fraction(float(coefficient)) - ratio)
+              for coefficient, ratio in zip(coefficients, ratios)]
+    return coefficients, scale, {
+        "scope": "normalized_binary64_coefficients",
+        "max_absolute_coefficient_error": str(max(errors)),
+        "total_absolute_coefficient_error": str(sum(errors)),
+        "distinct_exact_coefficients": len(set(ratios)),
+        "distinct_binary64_coefficients": len(set(coefficients)),
+    }
+
+
 def _solve_milp(prepared, config):
     solver = getattr(optimize, "milp", None)
     if solver is None:
@@ -381,6 +411,8 @@ def _execute(prepared, algorithm, config):
     start, memory_before = perf_counter(), _memory()
     rows = prepared["rows"]
     scores, customer_ids = prepared["scores"], prepared["customer_ids"]
+    exact_net_value = prepared["objective_column"] == "expected_net_value"
+    numeric_evidence = None
     selected = np.zeros(len(rows), dtype=int)
     selected[prepared["free"]] = 1
     reasons = np.array(["non_positive_score" if score <= 0 else "cost_exceeds_budget" for score in scores], dtype=object)
@@ -389,9 +421,11 @@ def _execute(prepared, algorithm, config):
     solver_time = 0.0
     if algorithm == "greedy":
         status, message = "baseline_feasible", "Greedy baseline; global optimality is not guaranteed"
-        order = sorted(prepared["active"], key=lambda i: (
-            -Fraction(Decimal(str(scores[i]))) / Fraction(prepared["costs"][i]),
-            -scores[i], customer_ids[i]))
+        def order_key(i):
+            score = Fraction(scores[i]) if exact_net_value else Fraction(Decimal(str(scores[i])))
+            return (-score / Fraction(prepared["costs"][i]), -score, customer_ids[i])
+
+        order = sorted(prepared["active"], key=order_key)
         remaining = prepared["budget_ticks"]
         for index in order:
             if prepared["ticks"][index] <= remaining:
@@ -403,6 +437,10 @@ def _execute(prepared, algorithm, config):
     elif prepared["active"]:
         try:
             solver_start = perf_counter()
+            if exact_net_value:
+                coefficients, scale, numeric_evidence = _normalized_net_coefficients(scores[prepared["active"]])
+                numeric_evidence["original_scale"] = str(scale)
+                prepared = dict(prepared, objective_coefficients=coefficients, objective_scale=scale)
             raw = _solve_milp(prepared, config)
             solver_time = perf_counter() - solver_start
             raw_status = getattr(raw, "status", None)
@@ -440,7 +478,9 @@ def _execute(prepared, algorithm, config):
     if valid and total > prepared["budget"]:
         status, valid, accepted = "invalid_budget_solution", False, False
         message = f"Exact Decimal cost {total} exceeds budget {prepared['budget']}; no repair applied"
-    objective = _score_sum(score for score, choice in zip(scores, selected) if choice) if valid else None
+    selected_scores = [score for score, choice in zip(scores, selected) if choice]
+    objective_exact = _net_value_sum(selected_scores) if valid and exact_net_value else None
+    objective = _score_sum(selected_scores) if valid else None
     decisions = rows.copy(deep=True)
     decisions["exclusion_reason"] = pd.NA
     decisions["selected"] = pd.array(selected if valid else [pd.NA] * len(rows), dtype="Int64")
@@ -450,8 +490,8 @@ def _execute(prepared, algorithm, config):
     decisions = pd.concat([decisions, excluded], ignore_index=True)
     decisions["algorithm"] = algorithm
     gap, bound = (_raw_number(raw, field) if raw is not None else None for field in ("mip_gap", "mip_dual_bound"))
-    free_score = _score_sum(scores[i] for i in prepared["free"])
-    upper_bound = None if bound is None or not math.isfinite(bound) else free_score - bound * prepared["objective_scale"]
+    upper_bound = (None if exact_net_value or bound is None or not math.isfinite(bound)
+                   else _score_sum(scores[i] for i in prepared["free"]) - bound * prepared["objective_scale"])
     summary = {"algorithm": algorithm, "algorithm_version": VERSIONS[algorithm], "status": status,
                "solver_status": getattr(raw, "status", None), "solver_success": getattr(raw, "success", None),
                "solver_message": message, "has_valid_solution": valid, "accepted_for_planning": accepted,
@@ -466,6 +506,12 @@ def _execute(prepared, algorithm, config):
                "optimality_gap": gap, "solver_dual_bound": bound, "objective_upper_bound": upper_bound,
                "solver_node_count": getattr(raw, "mip_node_count", None), "solver_time": solver_time,
                "execution_time": perf_counter() - start, "memory_before": memory_before, "memory_after": _memory()}
+    if exact_net_value:
+        summary.update(objective_value_exact=objective_exact,
+                       objective_score_semantics="exact_decimal_net_value",
+                       decimal_optimality_proven=valid and status == "optimal_preprocessed")
+        if numeric_evidence is not None:
+            summary["solver_coefficient_evidence"] = numeric_evidence
     return AllocationResult(decisions, summary)
 
 

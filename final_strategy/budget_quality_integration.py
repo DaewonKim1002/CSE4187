@@ -126,6 +126,10 @@ def certify_budget_result(segmentation, costs, budget, cost_metadata, comparison
         if problem.objective_column not in candidates or list(candidates[problem.objective_column]) != net_value.scores(candidates):
             _fail("decision net values differ from input")
     selected_scores = candidates.loc[candidates.selected.eq(1), problem.objective_column]
+    if net_value is not None:
+        exact = engine._net_value_sum(selected_scores)
+        if summary.get("objective_value_exact") != exact or Fraction(exact) != certificate.lower_bound:
+            _fail("exact net objective disagrees with verified selection")
     if (summary.get("selected_customer_count") != len(selected)
             or summary.get("total_expected_cost") != certificate.total_expected_cost
             or summary.get("objective_value") != engine._score_sum(selected_scores)

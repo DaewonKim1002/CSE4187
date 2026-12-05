@@ -8,7 +8,7 @@ from simulate.v4.storage import FEATURE_KEYS
 
 from .allocation_objective import (LEGACY, NET_VALUE, DelayedAllocation, incremental_revenue,
                                    net_after_cost, prepare_net_value, validate_objective)
-from .budget import Budget, CostMetadata, _decimal, _require_planning_cost_source, _score_sum
+from .budget import Budget, CostMetadata, _decimal, _require_planning_cost_source, _score_sum, _net_value_sum
 from .coupon_cost_estimation import CostEstimate
 from .pipeline import CUSTOMER_COLUMNS, SEGMENTS, DecisionOutputs, _response_group, _segments
 from .policy_search import PolicyCandidate, _decision_fingerprint, _execution_fingerprint, _project_policy_run
@@ -73,8 +73,8 @@ def _finance(frame, summary):
     elif chosen.expected_incremental_revenue.isna().any():
         reason = "four-week economics require aligned same-cutoff requests, gross and monetary units"
     else:
-        revenue = sum(chosen.expected_incremental_revenue, Decimal(0))
-        net = (sum(chosen.expected_net_value, Decimal(0)) if "objective_evidence" in summary
+        revenue = _net_value_sum(chosen.expected_incremental_revenue)
+        net = (_net_value_sum(chosen.expected_net_value) if "objective_evidence" in summary
                else revenue - cost)
         roi = net / cost if cost else None
         reason = None if cost else "zero expected cost"
@@ -108,6 +108,9 @@ def validate_planning_output(result):
             require(all(value == net_after_cost(revenue, cost) and value > 0 for value, revenue, cost in
                         zip(net, chosen.expected_incremental_revenue, chosen.expected_cost))
                     and _score_sum(net) == summary["objective_value"], "selected net values differ from objective")
+            if summary["objective_evidence"].get("version") == 2:
+                require(_net_value_sum(net) == summary["objective_value_exact"],
+                        "selected net values differ from exact objective")
     for field, value in _finance(audit, summary).items():
         require(value == summary[field], f"customer economics differ from budget summary: {field}")
 

@@ -74,7 +74,19 @@ development and final evaluation. Continue to verify source and cohort separatio
 
 The four-week objective is purchase uplift × conditional gross purchase amount
 less expected coupon cost. The 52-week CLV still supplies the value segment.
-The calculation assumes equal conditional gross under each action. The report
+The calculation assumes equal conditional gross under each action. Greedy ranks
+exact score-to-cost ratios, then breaks ties by exact score and customer ID.
+The net-value execution evidence uses version 2. The selected exact Decimal
+total is stored as `objective_value_exact` alongside the compatibility display
+value. MILP runs on normalized binary64 coefficients and reports their exact
+rational conversion errors. Its numerical optimality and approval use the
+existing solver checks. A numerical dual bound does not certify the original
+Decimal objective. Hybrid certifies the original Decimal scores with exact
+rational bounds. An optional numerical worker can propose a selection, which
+Hybrid checks against the same exact objective. Hybrid planning approval and
+the legacy binary64 priority-score contract are unchanged.
+
+The report
 separates planned economics from factual results and keeps realized ROI withheld.
 The C arm optimizes uplift. D1 and D2 apply the same four-week objective with
 Greedy and MILP respectively. The C–D2 comparison evaluates the full strategy.

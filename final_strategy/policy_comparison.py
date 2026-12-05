@@ -251,6 +251,8 @@ def _segments(frame, s):
                          candidate_selection_rate=_ratio(count, candidates),
                          total_expected_cost=budget._decimal_sum(selected.expected_cost) if valid else None,
                          objective_value=budget._score_sum(selected["expected_net_value"] if "expected_net_value" in frame else selected.priority_score) if valid else None))
+        if "objective_value_exact" in s:
+            rows[-1]["objective_value_exact"] = budget._net_value_sum(selected.expected_net_value) if valid else None
     for key in ("population_count", "candidate_count"):
         _require(sum(r[key] for r in rows) == s[key], "segment reconciliation: " + key)
     if s["has_valid_solution"]:
@@ -258,6 +260,9 @@ def _segments(frame, s):
                  and budget._decimal_sum(r["total_expected_cost"] for r in rows) == s["total_expected_cost"]
                  and math.isclose(budget._score_sum(r["objective_value"] for r in rows), s["objective_value"],
                                   rel_tol=1e-15), "selected segment totals differ")
+        if "objective_value_exact" in s:
+            _require(budget._net_value_sum(row["objective_value_exact"] for row in rows) == s["objective_value_exact"],
+                     "exact net objective segment totals differ")
     return rows
 
 
