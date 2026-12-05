@@ -1,0 +1,368 @@
+
+"""WSL supervisor for sequential, independently verified five-arm blocks."""
+
+import argparse
+import errno
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+from time import monotonic, sleep
+
+from .block_experiment import (
+    SOURCE, block_spec, load_declaration, prepare_block_planning, prepare_declaration,
+    validate_block_set, verify_block,
+)
+from .block_experiment_analysis import analyze_verified_blocks
+from .policy_execution import _publish, file_sha256, require
+from .run_spec import _read_json, resolve_stage_inputs
+from .run_workflow import run_workflow
+
+_GIB = 1024**3
+_RETRYABLE = {errno.ENOSPC, errno.EIO, errno.ENOMEM, errno.EDQUOT, errno.EAGAIN}
+
+
+def _event(block_id, stage, **details):
+    print(json.dumps(dict(block_id=block_id, stage=stage, **details), allow_nan=False), flush=True)
+
+
+def _memory_info():
+    rows = Path("/proc/meminfo").read_text().splitlines()
+    return {key.removesuffix(":"): int(value) * 1024 for key, value, *_ in map(str.split, rows)}
+
+
+def _host_available():
+    query = "[int64]((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).FreePhysicalMemory) * 1024"
+    return int(subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query],
+                                       timeout=20, text=True).strip())
+
+
+def _preflight(path):
+    require(platform.system() == "Linux" and "microsoft" in platform.release().lower()
+            and platform.python_version() == "3.12.3", "execution requires WSL Python 3.12.3")
+    memory = _memory_info()
+    disk = shutil.disk_usage(path)
+    host = _host_available()
+    _event(None, "resource_preflight", guest_available_bytes=memory["MemAvailable"],
+           guest_total_bytes=memory["MemTotal"], swap_free_bytes=memory["SwapFree"],
+           swap_total_bytes=memory["SwapTotal"], windows_available_bytes=host, disk_free_bytes=disk.free)
+    require(memory["MemTotal"] >= 9 * _GIB and memory["SwapTotal"] >= 7 * _GIB,
+            "WSL memory or Swap differs from the prepared environment")
+    # Run only with headroom for one 10,000-person world and its retained inputs.
+    require(memory["MemAvailable"] >= 6 * _GIB and memory["SwapFree"] >= 6 * _GIB and host >= 2 * _GIB
+            and disk.free >= 25 * _GIB, "insufficient available host/guest memory, Swap or disk")
+
+
+def _sample(pid, root, initial_free):
+    # Sample the entire process tree, including external solver processes.
+    queue, seen, rss, swap = [pid], set(), 0, 0
+    for process in queue:
+        if process in seen:
+            continue
+        seen.add(process)
+        proc = Path(f"/proc/{process}")
+        try:
+            status = proc.joinpath("status").read_text().splitlines()
+            values = {k: int(parts[0]) * 1024 for line in status
+                      for k, *parts in [line.split()] if k in ("VmRSS:", "VmSwap:")}
+            rss += values.get("VmRSS:", 0)
+            swap += values.get("VmSwap:", 0)
+            for task in proc.joinpath("task").iterdir():
+                queue.extend(map(int, task.joinpath("children").read_text().split()))
+        except (FileNotFoundError, ProcessLookupError):
+            # Worker threads and children may exit during sampling.
+            continue
+    memory = _memory_info()
+    io = {key: int(value) for key, value in (line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+          if key in ("pswpin", "pswpout")}
+    stage_path = root / "progress.jsonl"
+    try:
+        with stage_path.open(encoding="utf-8") as stream:
+            stage = next(reversed(list(stream)), "")
+        phase = json.loads(stage)["stage"] if stage else "starting"
+    except (FileNotFoundError, json.JSONDecodeError):
+        phase = "starting"
+    return dict(process_tree_rss_bytes=rss, process_tree_swap_bytes=swap, stage=phase,
+                guest_swap_used_bytes=memory["SwapTotal"] - memory["SwapFree"],
+                disk_growth_bytes=max(0, initial_free - shutil.disk_usage(root).free), **io)
+
+
+def _progress(attempt, stage):
+    with (attempt / "progress.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"stage": stage}) + "\n")
+
+
+def _failure_reason(exc):
+    message = str(exc)
+    for fragment, reason in (
+        ("pre-assignment eligible customer", "eligible_count_mismatch"),
+        ("invalid or unapproved plan", "solver_not_approved"),
+        ("unproven MILP plan", "solver_not_approved"),
+        ("source", "source_or_provenance_validation_error"),
+    ):
+        if fragment in message:
+            return reason
+    return type(exc).__name__
+
+
+def _worker(declaration, block, attempt):
+    output = attempt / "experiment"
+    spec = block_spec(declaration, block, output)
+    _progress(attempt, "baseline")
+
+    def prepare(features, _history):
+        _progress(attempt, "eligibility")
+        result = prepare_block_planning(features, output / "bundle/baseline/dataset")
+        _progress(attempt, "eligibility_verified")
+        return result
+
+    try:
+        run_workflow(spec, "experiment", output=output, cost_source=declaration["cost_directory"],
+                     prepare_planning=prepare)
+        _progress(attempt, "runner_receipt_published")
+        verify_block(declaration, block, output)
+        receipt_sha = file_sha256(output / "bundle/receipt.json")
+        _publish(attempt / "result.json", {"status": "completed_verified", "receipt_sha256": receipt_sha})
+        _progress(attempt, "completed_verified")
+    except Exception as exc:
+        failure = output / "bundle/failure.json"
+        runner_stage = _read_json(failure).get("stage") if failure.is_file() else None
+        technical = isinstance(exc, MemoryError) or isinstance(exc, OSError) and exc.errno in _RETRYABLE
+        _publish(attempt / "result.json",
+                 {"status": "failed" if technical else "blocked", "runner_stage": runner_stage,
+                  "reason_type": _failure_reason(exc)})
+        # Detailed Runner exceptions remain in the private attempt artifacts.
+        raise
+
+
+def _child(command, path, digest, block, attempt, lock, *, export=False):
+    argv = [sys.executable, "-B", "-m", "final_strategy.block_runner", command,
+            "--declaration", str(path), "--sha256", digest]
+    if block:
+        argv += ["--block", block["block_id"], "--attempt", str(attempt)]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (SOURCE, SOURCE / "simulator/src"))),
+               OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONUNBUFFERED="1")
+    cwd = SOURCE
+    if export:
+        root = Path(path).parent
+        with NamedTemporaryFile(dir=root, prefix=command.removeprefix("_") + "-", suffix=".log",
+                                delete=False) as log:
+            result = subprocess.run(argv, cwd=cwd, env=env, pass_fds=(lock.fileno(),),
+                                    stdout=log, stderr=subprocess.STDOUT, check=False)
+            if result.returncode:
+                _event(None if block is None else block["block_id"], "blocked",
+                       reason="report_or_receipt_verification_failed", private_log=log.name)
+            elif command == "_report":
+                _event(None, "all_blocks_verified", report=str(root / "blocked-experiment-report.json"))
+            else:
+                _event(block["block_id"], "reused_verified", receipt_verified=True, solver_approved=True)
+            return result.returncode
+    initial_free = shutil.disk_usage(attempt).free
+    started = monotonic()
+    peaks = dict(process_tree_rss_bytes=0, process_tree_swap_bytes=0, guest_swap_used_bytes=0,
+                 disk_growth_bytes=0)
+    first = None
+    last_stage, last_notice = None, -60
+    with (attempt / "worker.log").open("xb") as log, (attempt / "resources.jsonl").open("x", encoding="utf-8") as samples:
+        with subprocess.Popen(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                              pass_fds=(lock.fileno(),)) as process:
+            while process.poll() is None:
+                sample = _sample(process.pid, attempt, initial_free)
+                if first is None:
+                    first = sample
+                for key in peaks:
+                    peaks[key] = max(peaks[key], sample[key])
+                if sample["stage"] == "eligibility_verified":
+                    bundle = attempt / "experiment/bundle"
+                    if (bundle / "replay").is_dir():
+                        sample["stage"] = "replay_and_runner_verification"
+                    elif (bundle / "ledgers/assignments.parquet").is_file():
+                        sample["stage"] = "solver_planning"
+                elapsed = round(monotonic() - started, 2)
+                record = sample | {"elapsed_seconds": elapsed}
+                samples.write(json.dumps(record) + "\n")
+                samples.flush()
+                if sample["stage"] != last_stage or elapsed - last_notice >= 60:
+                    _event(block["block_id"], sample["stage"], pid=process.pid, elapsed_seconds=elapsed,
+                           process_tree_rss_bytes=sample["process_tree_rss_bytes"],
+                           guest_swap_used_bytes=sample["guest_swap_used_bytes"],
+                           disk_growth_bytes=sample["disk_growth_bytes"])
+                    last_stage, last_notice = sample["stage"], elapsed
+                sleep(2)
+    elapsed = round(monotonic() - started, 2)
+    _publish(attempt / "resources.json", dict(
+        elapsed_seconds=elapsed, exit_status=process.returncode, sampled_peaks=peaks,
+        worker_max_rss_bytes=_worker_rss(attempt),
+        **{key + "_delta_pages": max(0, value - first[key])
+           for key, value in _swap_counters().items() if first is not None},
+    ))
+    return process.returncode
+
+
+def _swap_counters():
+    return {key: int(value) for key, value in (line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+            if key in ("pswpin", "pswpout")}
+
+
+def _worker_rss(attempt):
+    path = attempt / "worker-rss.json"
+    return _read_json(path)["max_rss_bytes"] if path.is_file() else None
+
+
+def _attempts(root, block):
+    parent = root / block["block_id"]
+    attempts = sorted(parent.glob("attempt-*")) if parent.exists() else []
+    require(not parent.is_symlink() and all(path.is_dir() and not path.is_symlink()
+            and path.name == f"attempt-{i:03}" for i, path in enumerate(attempts, 1)),
+            "unexpected attempt directory")
+    return attempts
+
+
+def _attempt_result(attempt):
+    path = attempt / "result.json"
+    if path.is_file():
+        return _read_json(path)
+    resources = attempt / "resources.json"
+    if resources.is_file() and _read_json(resources)["exit_status"] == -9:
+        return {"status": "failed", "reason_type": "worker_killed"}
+    return {"status": "blocked", "reason_type": "incomplete_attempt"}
+
+
+def _latest_verified(declaration, block):
+    attempts = _attempts(Path(declaration["output_root"]), block)
+    require(attempts and _attempt_result(attempts[-1])["status"] == "completed_verified",
+            f'{block["block_id"]}: missing verified block')
+    attempt = attempts[-1]
+    row = verify_block(declaration, block, attempt / "experiment")
+    require(row["receipt_sha256"] == _attempt_result(attempt)["receipt_sha256"], "saved receipt digest mismatch")
+    return row
+
+
+def _report(declaration, digest):
+    root = Path(declaration["output_root"])
+    rows = [_latest_verified(declaration, block) for block in declaration["blocks"]]
+    validate_block_set(declaration, rows)
+    # Source receipts keep the full individual ledgers, including censor/exclusion reasons.
+    for row in rows:
+        del row["customers"]
+    result = analyze_verified_blocks(rows, family_alpha=.05)
+    result.update(declaration_sha256=digest, design_status="planning_unapproved",
+                  source_revision=declaration["source_revision"], simulator_tree=declaration["simulator_tree"],
+                  frozen_cost_seal=declaration["frozen_cost_seal"], model_versions=declaration["model_versions"],
+                  power_reference=declaration["power_reference"])
+    path = root / "blocked-experiment-report.json"
+    if path.exists():
+        require(_read_json(path) == json.loads(json.dumps(result, allow_nan=False)),
+                "existing report differs from reverified results")
+    else:
+        _publish(path, result)
+
+
+def _supervise(declaration, path, digest, retry):
+    import fcntl
+
+    root = Path(declaration["output_root"])
+    os.umask(0o077)
+    _preflight(root if root.exists() else root.parent)
+    root.mkdir(mode=0o700, exist_ok=True)
+    with (root / ".execution.lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        binding = root / "declaration.json"
+        if binding.exists():
+            require(file_sha256(binding) == digest, "existing output belongs to a different declaration")
+        else:
+            require(not any(p.name != ".execution.lock" for p in root.iterdir()), "existing output is not claimable")
+            contents = path.read_bytes()
+            require(sha256(contents).hexdigest() == digest, "declaration changed before execution")
+            with binding.open("xb") as stream:
+                stream.write(contents)
+        for block in declaration["blocks"]:
+            block_id = block["block_id"]
+            attempts = _attempts(root, block)
+            status = _attempt_result(attempts[-1]) if attempts else {"status": "pending"}
+            _event(block_id, status["status"], reason=status.get("reason_type"))
+            if status["status"] == "completed_verified":
+                if _child("_verify", binding, digest, block, attempts[-1], lock, export=True):
+                    _event(block_id, "blocked", reason="completed_receipt_no_longer_valid")
+                    return 1
+                continue
+            if status["status"] != "pending" and not (
+                    status["status"] == "failed" and retry == block_id and len(attempts) == 1):
+                _event(block_id, "blocked", reason="failed_or_interrupted_block_requires_resolution")
+                return 1
+            _preflight(root)
+            attempt = root / block_id / f"attempt-{len(attempts) + 1:03}"
+            attempt.mkdir(mode=0o700, parents=True, exist_ok=False)
+            _event(block_id, "running")
+            code = _child("_worker", binding, digest, block, attempt, lock)
+            result = _attempt_result(attempt)
+            if code or result["status"] != "completed_verified":
+                _event(block_id, result["status"], runner_stage=result.get("runner_stage"),
+                       reason=result.get("reason_type"), resources=str(attempt / "resources.json"))
+                return 1
+            _event(block_id, "completed_verified", solver_approved=True, receipt_verified=True)
+        return _child("_report", binding, digest, None, None, lock, export=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    prepare = commands.add_parser("prepare")
+    prepare.add_argument("--previous", required=True, type=Path)
+    prepare.add_argument("--preflight-sha256", required=True)
+    prepare.add_argument("--declaration", required=True, type=Path)
+    prepare.add_argument("--output-root", required=True, type=Path)
+    for action in ("validate", "run", "_worker", "_verify", "_report"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--declaration", required=True, type=Path)
+        sub.add_argument("--sha256", required=True)
+        if action == "run":
+            sub.add_argument("--retry-technical", choices=[f"B{i:02}" for i in range(1, 6)])
+        elif action in ("_worker", "_verify"):
+            sub.add_argument("--block", required=True)
+            sub.add_argument("--attempt", required=True, type=Path)
+    args = parser.parse_args(argv)
+    if args.action == "prepare":
+        digest = prepare_declaration(args.previous, args.preflight_sha256, args.declaration, args.output_root)
+        _event(None, "declaration_prepared", sha256=digest, path=str(args.declaration))
+        return 0
+    declaration = load_declaration(args.declaration, args.sha256)
+    if args.action == "validate":
+        for block in declaration["blocks"]:
+            resolve_stage_inputs(block_spec(declaration, block, Path(declaration["output_root"])), "final_runner")
+        _event(None, "declaration_verified", blocks=len(declaration["blocks"]), total_itt=50_000)
+        return 0
+    if args.action == "run":
+        return _supervise(declaration, args.declaration, args.sha256, args.retry_technical)
+    # Worker entry points must inherit the supervisor's exclusive lock.
+    lock_path = Path(declaration["output_root"]) / ".execution.lock"
+    expected = lock_path.stat()
+    require(any(Path(f"/proc/self/fd/{fd}").resolve() == lock_path and
+                Path(f"/proc/self/fd/{fd}").stat().st_ino == expected.st_ino
+                for fd in os.listdir("/proc/self/fd") if int(fd) > 2
+                and Path(f"/proc/self/fd/{fd}").exists()), "missing supervisor lock")
+    if args.action == "_report":
+        _report(declaration, args.sha256)
+    else:
+        block = next(b for b in declaration["blocks"] if b["block_id"] == args.block)
+        require(args.attempt.resolve() in _attempts(Path(declaration["output_root"]), block),
+                "attempt outside the declared block")
+        if args.action == "_worker":
+            import resource
+            try:
+                _worker(declaration, block, args.attempt)
+            finally:
+                _publish(args.attempt / "worker-rss.json",
+                         {"max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024})
+        else:
+            _latest_verified(declaration, block)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
