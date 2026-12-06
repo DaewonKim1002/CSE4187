@@ -78,6 +78,35 @@ def test_final_model_rule_breaks_validation_error_ties_by_rank():
         select_final_model(frame, [], "rmse")
 
 
+def test_model_comparison_differences_and_training_data_guard(tmp_path):
+    """compare_models: 지표는 pandas 계산과 같고, 차이 구간은 기준 모델과의 차이이며, 학습 데이터는 거절한다."""
+    from clv.api import HANDOFF_BUNDLE
+    from clv.scripts.compare_models import compare, main as compare_main
+
+    rng = np.random.default_rng(0)
+    actual = np.where(rng.random(500) < 0.8, 0.0, rng.gamma(2.0, 500.0, 500))
+    close = actual + rng.normal(0, 50, 500)
+    report = compare(actual, {"close": close, "noisy": actual + rng.normal(0, 800, 500), "flat": np.full(500, 100.0)},
+                     reference="close")
+    models = report["models"]
+    assert report["customers"] == 500 and report["reference"] == "close"
+    assert models["close"]["rmse"] == pytest.approx(regression_metrics(actual, close)["rmse"])
+    assert models["close"]["spearman"] == pytest.approx(pd.Series(actual).corr(pd.Series(close), method="spearman"))
+    assert "rmse_minus_reference" not in models["close"]
+    low, high = models["noisy"]["rmse_minus_reference_ci95"]
+    assert 0 < low <= models["noisy"]["rmse_minus_reference"] <= high
+    # 예측이 모두 같으면 순위 상관이 정의되지 않는다.
+    assert models["flat"]["spearman"] is None and models["flat"]["spearman_minus_reference_ci95"] is None
+
+    card = json.loads((HANDOFF_BUNDLE / "model_card.json").read_text())
+    features = tmp_path / "features"
+    features.mkdir()
+    (features / "manifest.json").write_text(json.dumps(
+        {"dataset_id": "regenerated", "raw_database_sha256": card["training_data"]["raw_database_sha256"]}))
+    with pytest.raises(SystemExit, match="training data"):
+        compare_main(features, tmp_path / "dataset", HANDOFF_BUNDLE, tmp_path / "out.json")
+
+
 def test_top_20_percent_count_ties_and_overlap():
     """상위 20%는 ceil(0.2·N)명이고 동점은 customer_id 오름차순으로 정한다.
     일치율은 같은 k에서 |예측 ∩ 실제| / k다."""

@@ -1,7 +1,8 @@
 # CLV 전달 문서
 
 전략·예산 최적화(`final_strategy`)와 대시보드에서 CLV 예측을 만들 때 필요한 내용을 모았다. 모델 구조와 학습 방법은
-[readme.md](readme.md), Uplift 담당과 합의한 예측 대상은 [model_spec.md](model_spec.md)에 있다.
+[readme.md](readme.md), Uplift 담당과 합의한 예측 대상은 [model_spec.md](model_spec.md)에 있다. 전체 흐름 그림은
+[pipeline.md](pipeline.md), 모델 비교와 선택 근거는 [model_comparison.md](model_comparison.md)에 있다.
 
 ## 0. 요약
 

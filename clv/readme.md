@@ -9,6 +9,7 @@
 
 > **CLV 예측을 가져다 쓰는 사람은 [api.md](api.md)부터 본다.** 전달 번들, `predict_for_strategy`, 평가 고객 규칙,
 > 출력 형식, 데이터 재현, 성능이 있다. 예측 대상과 Uplift 담당과의 합의는 [model_spec.md](model_spec.md)에 있다.
+> 전체 흐름 그림은 [pipeline.md](pipeline.md), 모델 비교와 선택 근거는 [model_comparison.md](model_comparison.md)에 있다.
 >
 > 기간은 52주(364일)다. `predicted_clv_12m`은 기존 계약의 열 이름이라 그대로 두었을 뿐 달력 12개월이 아니다(팀 합의).
 > 전달 번들은 [`artifacts/population-104w-n20000-seed42-none-5bbc3f3`](artifacts/population-104w-n20000-seed42-none-5bbc3f3/README.md)다(최종 시뮬레이터 `main` 5bbc3f3,
@@ -26,7 +27,7 @@
 | `evaluation.py` | 지표, 상위 20% 일치율, 52주 최종 모델 선택 (WBS 4.6) |
 | `pipeline.py`, `inference.py`, `bundle.py`, `api.py`, `cli.py` | 학습·평가·추론, 모델 카드·체크섬, 외부 API, 명령행 (WBS 4.7) |
 | `config.py`, `configs/` | 설정(`CLVConfig`)과 미리 만든 설정 파일 |
-| `scripts/` | 재학습 스크립트, 번들 패키징·비교 |
+| `scripts/` | 재학습 스크립트, 번들 패키징, 번들 간 비교(`compare_bundles.py`)와 번들 안 모델 간 비교(`compare_models.py`) |
 | `artifacts/` | 저장소에 넣은 학습 번들 |
 
 ## 설치
@@ -180,7 +181,9 @@ python -m clv run      --weekly $D/features --ledger $D/dataset --output results
 - 4주: Control Validation·Test 중 실제로 구매한 고객으로 후보마다 MAE, RMSE, 실제·예측 평균, bootstrap 95% 구간을 낸다.
 - 배정군 진단(`gross_4w.assignment_diagnostic`): 쿠폰을 보낸 데이터에서 Treatment와 Control의 구매자당 4주 총구매액을
   비교한다. `uplift_4w × 4주 금액` 결합식의 가정을 확인하는 용도이고, Treatment는 여기에만 쓴다.
-- 학습에 쓰지 않은 데이터셋(seed 43) 평가는 `python -m clv evaluate --population all`과 `scripts/compare_bundles.py`로 한다.
+- 학습에 쓰지 않은 데이터셋(seed 43) 평가는 `python -m clv evaluate --population all`로 하고, 번들끼리 비교는
+  `scripts/compare_bundles.py`, 한 번들 안의 모델끼리 차이 구간은 `scripts/compare_models.py`로 낸다
+  ([model_comparison.md](model_comparison.md)).
 
 ## 출력
 
