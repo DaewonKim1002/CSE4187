@@ -41,6 +41,18 @@ PYTHONPATH=simulator/src:. python -m cli v4 features \
 주간 데이터에는 적용하지 않는다. 입력 생략 시 합성 예제는 구현 점검용이며 새 모형 성능의
 증거가 아니다. 학습·평가 분할 시드는 `--seed`로 지정한다(기본0).
 
+### 설정 파일
+
+공용 설정 파일 [config/config.yaml](../config/config.yaml)의 `uplift` 섹션에 피처 묶음, 분할 시드와 평가 비율,
+출력 폴더, base model과 H-learner 하이퍼파라미터가 있다([설명](../config/readme.md)). 값은 코드 기본값과 같다.
+
+```bash
+PYTHONPATH=simulator/src:. python -m uplift.train --config config/config.yaml
+```
+
+`--data`, `--ledger`를 생략하면 `data`의 `feature_dir`, `dataset_dir`를 읽는다. 명령행 인자가 설정 파일보다
+우선하고, `--config` 없이 실행하면 지금까지와 같다.
+
 ### 구매·장바구니 행동 피처
 
 `shopping-funnel-v2`는 KIT36에서 제거 실험으로 확인한 피처 5개를 빼고
