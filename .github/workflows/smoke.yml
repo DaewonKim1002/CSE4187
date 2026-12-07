@@ -55,9 +55,8 @@ jobs:
           # The same command as in the README. Every version comes from requirements-lock.txt;
           # its numpy (2.5.5) is the one in the shipped CLV bundle's model card, so the smoke
           # data is generated with the same numpy as the trained models.
-          # The extra index gives the CPU-only torch build; the default Linux wheel pulls CUDA.
-          python -m pip install -r requirements.txt -c requirements-lock.txt \
-            --extra-index-url https://download.pytorch.org/whl/cpu
+          # requirements.txt names the PyTorch CPU index, so torch is the CPU build.
+          python -m pip install -r requirements.txt -c requirements-lock.txt
           python -m pip check
 
       - name: Simulator - generate, validate, features

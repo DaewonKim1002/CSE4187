@@ -18,7 +18,7 @@ python -m pip install -r requirements.txt -c requirements-lock.txt
 
 - [requirements.txt](requirements.txt)는 프로젝트가 직접 쓰는 라이브러리와 허용 범위다.
 - [requirements-lock.txt](requirements-lock.txt)는 정확한 버전이다. Retention, Uplift, CLV, 최종 전략을 함께 실행해 확인한 환경(Ubuntu 22.04 WSL2, Python 3.12.3)의 버전에, 시뮬레이터 패키지와 pytest가 더 설치하는 패키지를 더했다. `-c`로 주면 이 버전으로 설치된다.
-- GPU가 없는 Linux에서는 명령 끝에 `--extra-index-url https://download.pytorch.org/whl/cpu`를 붙이면 PyTorch를 CPU 버전으로 받아 설치가 가볍다. CI도 이렇게 설치한다.
+- PyTorch는 확인한 환경과 같은 CPU 버전으로 설치된다. `requirements.txt`가 PyTorch의 CPU 패키지 주소를 지정하므로 옵션을 따로 붙이지 않는다. CI도 같은 명령으로 설치한다.
 - 최종 전략의 선택적 HiGHS backend만 [final_strategy/requirements-highspy.txt](final_strategy/requirements-highspy.txt)로 따로 설치한다.
 
 ### 시뮬레이터
