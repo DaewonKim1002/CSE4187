@@ -1,0 +1,84 @@
+# Docker build context: the tracked source only (README "Docker").
+# Patterns start at the repository root; **/ matches in any folder. A # starts a comment
+# only at the beginning of a line.
+
+# Git, local environments and caches
+.git
+**/.venv*
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.ipynb_checkpoints
+**/*.egg-info
+**/.DS_Store
+**/.idea
+**/.vscode
+
+# Credentials (simulator/.gitignore)
+**/.env
+**/.env.*
+**/kaggle.json
+**/*credentials*.json
+**/*service-account*.json
+**/*.pem
+**/*.key
+**/.netrc
+**/.pypirc
+**/.git-credentials
+
+# Generated data, models and results (src/main.py, CI). docker-compose.yml mounts them from the host.
+data/dataset
+data/features
+data/monitor
+models
+results
+retention/**/artifacts
+uplift/artifacts
+smoke-run
+smoke-summary.md
+
+# Other local files that the .gitignore files keep out of Git
+retention/**/input
+retention/no-upload
+retention/*.pdf
+retention/*.pptx
+retention/*.txt
+final_strategy/**/artifacts
+simulator/output
+simulator/notebooks
+simulator/docs
+simulator/paper
+simulator/img
+simulator/visualizations
+simulator/data
+simulator/models
+simulator/artifacts
+simulator/results
+simulator/kaggle
+simulator/external
+simulator/build
+simulator/dist
+simulator/tmp
+simulator/_workspace
+simulator/.integration
+simulator/**/*.sqlite
+simulator/**/*.sqlite-*
+simulator/**/*.db
+simulator/**/*.parquet
+simulator/**/*.jsonl
+simulator/**/*.jsonl.gz
+simulator/**/*.pkl
+simulator/**/*.pickle
+simulator/**/*.joblib
+simulator/**/*.pt
+simulator/**/*.pth
+simulator/**/*.safetensors
+simulator/**/*.ckpt
+simulator/**/*.onnx
+simulator/**/*.npy
+simulator/**/*.npz
+simulator/**/*.whl
+simulator/**/*.log
