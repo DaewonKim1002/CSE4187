@@ -65,8 +65,8 @@ python -m clv run      --weekly $D/features --ledger $D/dataset --output results
 
 - `train --cutoff`로 기준 시각, `--config`로 JSON/YAML 설정(`clv:` 절 허용)을 정한다.
 - 공용 설정 파일은 [config/config.yaml](../config/config.yaml)이다([설명](../config/readme.md)). `train`, `run`에
-  `--config config/config.yaml`을 주면 `clv` 섹션의 설정을 쓰고, 생략한 `--weekly`, `--ledger`는 `data`의 `feature_dir`,
-  `dataset_dir`에서 읽는다(명령행이 우선).
+  `--config config/config.yaml`을 주면 `clv` 섹션의 설정을 쓰고, `--weekly`를 생략하면 `data`의 `feature_dir`를,
+  이때 `--ledger`도 생략하면 `dataset_dir`를 읽는다. `--weekly`를 명령행에 주면 원장은 `--ledger`로만 받는다.
 - 미리 만든 설정: `configs/base_features.json`(기본 17개 피처), `configs/observed_experiment_mix.json`(배정군을 섞어
   학습한 예전 방식), `configs/complete_history_only.json`(13주를 모두 관측한 고객만 학습).
 - 번들이 이미 있는 `--output`에는 쓰지 않는다. 바꾸려면 `--overwrite`.

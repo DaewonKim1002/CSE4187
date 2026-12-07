@@ -50,8 +50,8 @@ PYTHONPATH=simulator/src:. python -m cli v4 features \
 PYTHONPATH=simulator/src:. python -m uplift.train --config config/config.yaml
 ```
 
-`--data`, `--ledger`를 생략하면 `data`의 `feature_dir`, `dataset_dir`를 읽는다. 명령행 인자가 설정 파일보다
-우선하고, `--config` 없이 실행하면 지금까지와 같다.
+`--data`를 생략하면 `data`의 `feature_dir`를, 이때 `--ledger`도 생략하면 `dataset_dir`를 읽는다. `--data`를 명령행에
+주면 원장은 `--ledger`로만 받는다. 명령행 인자가 설정 파일보다 우선하고, `--config` 없이 실행하면 지금까지와 같다.
 
 ### 구매·장바구니 행동 피처
 
