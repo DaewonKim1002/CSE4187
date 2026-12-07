@@ -16,7 +16,7 @@
 시뮬레이터의 공식 Feature Store를 읽으며 39개 특징을 주간 집계로 다시 만들지 않는다.
 
 ```bash
-python -m pip install -e "./simulator[dev]" -r uplift/requirements.txt
+python -m pip install -r requirements.txt -c requirements-lock.txt   # 프로젝트 공통 환경
 PYTHONPATH=simulator/src:. python -m uplift.train \
   --data simulator/artifacts/features --ledger simulator/artifacts/small \
   --out uplift/artifacts/run1
