@@ -59,13 +59,18 @@ python src/main.py --mode all         # 위 다섯 단계를 순서대로
 | `monitor` | `python -m cli v4 generate`, `validate`, `features`(다른 seed), `python -m retention evaluate` | `data/monitor/`, `results/monitoring_report.json`(피처별 PSI·KS와 임계값 초과 알림), `results/retention_independent_evaluation.json`, `results/ab_test_report.json`, `results/ab_test_report.md` |
 
 - 값은 `config/config.yaml`에서 바꾼다. 고객 수와 seed는 `simulator`, 결과 폴더는 `outputs`, 모델 설정은 각 모듈의 섹션이다. `--customers`, `--seed`, `--models-dir`, `--results-dir`를 주면 파일의 값보다 우선하고, `--config`로 다른 설정 파일을 쓸 수 있다.
-- 기본값은 팀 표준 실행(20,000명, 104주, seed 42)이다. 이 크기의 생성은 99분, 검증과 피처 생성은 16분이 걸린 [기록](uplift/models/population-104w-n20000-seed42-562b16e/README.md)이 있다. 연결만 확인하려면 `--customers 300`처럼 줄인다. CI가 이 크기로 실행한다.
-- `train`, `uplift`, `clv`는 `data`의 데이터가 있어야 한다. `simulate`로 만들거나 이미 있는 데이터의 위치를 `data`에 적는다.
-- `monitor`는 `train`이 만든 Retention 모델을, 학습에 쓰지 않은 새 실행(`monitor` 섹션: seed 43, 10,000명)으로 평가한다. `monitor.seed`는 `simulator.seed`와 달라야 한다.
-- 이미 결과가 있으면 아무것도 실행하지 않고 멈춘다. `--resume`을 붙이면 끝난 단계는 건너뛰고, 끝나지 않은 단계부터 뒤 단계까지 다시 만든다. 중간에 멈춘 `all`을 이어서 할 때 쓴다. `--overwrite`를 붙이면 그 모드의 이전 결과(모듈의 작업 폴더, `models/<모듈>/`, `results/`의 해당 파일)를 지우고 다시 만든다. 이전 결과로 보이지 않는 폴더는 지우지 않는다. 이전 결과를 남기려면 설정의 경로를 바꾼다.
+- 기본값은 팀 표준 실행(20,000명, 104주, seed 42)이다. 이 크기의 생성은 99분, 검증과 피처 생성은 16분이 걸린 [기록](uplift/models/population-104w-n20000-seed42-562b16e/README.md)이 있다. `--customers`는 학습 데이터의 고객 수만 줄이고, monitor 실행(10,000명)과 Retention의 모델 탐색은 그대로다. 연결만 빨리 확인하려면 `config/config.yaml`을 복사해 `simulator.customers`, `monitor.customers`를 줄이고 `retention`의 `trials`, `iterations`, `epochs`, `bootstrap_repeats`를 낮추고 `ablation: false`로 둔 파일을 `--config`로 준다. CI는 이렇게 줄인 자체 설정(300명, Retention 탐색 1회)으로 실행한다([smoke.yml](.github/workflows/smoke.yml)).
+- `train`, `uplift`, `clv`는 `data`의 데이터가 있어야 한다. `simulate`로 만들거나 이미 있는 데이터의 위치를 `data`에 적는다. `train`과 `monitor`는 설정 파일에 `retention` 섹션, `clv`는 `clv` 섹션이 있어야 한다.
+- `monitor`는 `train`이 만든 Retention 모델을, 학습에 쓰지 않은 새 실행(`monitor` 섹션: seed 43, 10,000명)으로 평가한다. `monitor.seed`는 학습 데이터의 생성 seed와 달라야 한다. 같은 실행에서 데이터를 만들면 `simulator.seed`와, 아니면 `data.dataset_dir`의 `raw.manifest.json`에 적힌 seed와 비교한다.
+- 이미 결과가 있으면 아무것도 실행하지 않고 멈춘다. `--resume`을 붙이면 끝난 단계는 건너뛰고, 끝나지 않은 단계부터 뒤 단계까지 다시 만든다. 중간에 멈춘 `all`을 이어서 할 때 쓴다. 끝나지 않은 첫 단계에서도 끝난 데이터셋과 피처, 학습이 끝난 Retention 작업 폴더(`run_status.json`이 `complete`)는 그대로 둔다. 데이터셋만 있으면 `validate`와 `features`부터, Retention 학습이 끝났으면 복사만 한다. Uplift, CLV, Retention 평가는 마지막 파일을 끝까지 썼는지 파일로 알 수 없어 다시 만든다.
+- `--overwrite`를 붙이면 그 모드의 이전 결과(모듈의 작업 폴더, `models/<모듈>/`, `results/`의 해당 파일)를 지우고 다시 만든다. 이전 결과로 보이지 않는 폴더, 링크, 소스 코드나 `.git`이 있는 폴더는 지우지 않는다. 폴더 자체를 지울 수 없는 마운트 지점(Docker의 bind mount)은 안만 비우고 그대로 쓴다. 이전 결과를 남기려면 설정의 경로를 바꾼다.
+- 단계가 끝날 때마다 그 단계를 무엇으로 만들었는지 `results/pipeline_state.json`에 적는다. `simulate`는 `simulator` 설정, `train`, `uplift`, `clv`는 학습 데이터(`raw.manifest.json`의 `database_sha256`)와 `data`, 자기 섹션, `monitor`는 `monitor` 설정, seed와 고객 수를 뺀 `simulator` 설정, 평가한 Retention 모델 버전이다. `--resume`은 끝난 단계의 이 값이 지금과 다르면 그 단계를 다시 만들지 않고, 아무것도 실행하기 전에 바뀐 단계와 항목(simulator 설정, 학습 데이터 등)을 보여 주고 멈춘다. 그 모드를 `--overwrite`로 다시 만들거나 설정을 되돌린다. 기록이 없는 결과(이 파일이 생기기 전의 결과, 직접 넣은 데이터, 따로 학습한 Retention 결과)는 그대로 쓴다.
+- `main.py`가 쓰는 폴더(`data`와 `monitor`의 폴더, `retention.output_dir`, `uplift.output_dir`, `outputs`의 두 폴더)는 서로 같거나 한 폴더가 다른 폴더 안에 있으면 안 되고, 저장소 루트나 소스 폴더(`src`, `config`, 모듈 폴더 등)와 그 상위 폴더도 안 된다. `retention.output_dir`와 `monitor.output_dir`는 `retention/` 안이어야 한다. 설정을 읽을 때 확인한다.
+- Retention 학습이 중간에 멈추면 잠금 파일 `<retention.output_dir>.lock`이 남는다. 이 파일이 있으면 `train`은 실행하지 않고 멈춘다. 다른 학습이 실행 중이 아니면 이 파일을 지운다.
 - 모델 폴더의 이름은 모듈이 자기 결과에 적은 모델 버전이다. `models/`와 `results/`에는 마지막 실행의 결과만 있다.
-- `--dry-run`은 실행할 명령과 결과 위치만 보여 준다. 모듈 명령이 실패하면 그 명령을 보여 주고 멈춘다.
-- 모듈의 명령은 지금처럼 따로 실행해도 된다. `main.py`는 같은 명령을 `PYTHONPATH`(`simulator/src`와 저장소 루트)를 맞춰 실행하고 파일을 복사하므로 결과가 같다. 모듈은 자기 작업 폴더(`retention.output_dir`, `uplift.output_dir`, `results/clv`)에 쓴다.
+- `--dry-run`은 설정만 검사하고(폴더 배치, 모드에 필요한 섹션, monitor seed) 실행할 명령과 결과 위치를 보여 준다. 입력 데이터가 있는지, 이미 결과가 있는지는 확인하지 않는다. 모듈 명령이 실패하면 그 명령을 보여 주고 멈춘다.
+- 종료 코드는 0 완료, 1 `main.py`가 멈춤(설정 오류, 이미 있는 결과, 없는 입력, 설정이 바뀐 결과), 2 명령행 사용 오류(`--resume`과 `--overwrite`를 함께 준 경우 등), 3 연결되지 않은 모드다. 모듈 명령이 실패하면 그 명령의 종료 코드로 끝난다.
+- 모듈의 명령은 지금처럼 따로 실행해도 된다. `main.py`는 같은 명령을 `PYTHONPATH`(`simulator/src`와 저장소 루트)를 맞춰 실행하고 파일을 복사하므로 결과가 같다. 모듈은 자기 작업 폴더(`retention.output_dir`, `monitor.output_dir`, `uplift.output_dir`, `results/clv`)에 쓴다.
 - `data/`, `models/`, `results/`는 Git에 올리지 않는다.
 
 `--mode optimize --budget 50000000`은 아직 연결하지 않았다. [최종 전략](final_strategy/readme.md)의 공식 실행은 공식 모델 파일의 해시를 코드에 고정해 두었고, 학습에 쓰지 않은 새 고객 집단과 팀에서 받는 비용 모형, 정책, 이력 표가 있어야 한다. 새로 학습한 모델만으로는 실행할 수 없어서 이 모드는 이유를 출력하고 종료 코드 3으로 끝난다. `all`에도 들어 있지 않다. 공식 자료가 있으면 `python -m final_strategy weekly-v2`를 쓴다.
