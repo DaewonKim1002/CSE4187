@@ -467,3 +467,14 @@ python -m final_strategy --features features --predictions batches.json --config
 설치, 모델·데이터 준비, JSON 예시, 명령과 결과 파일은 [Run Spec과 실행 가이드](../docs/run_spec.md)를 참고한다. 기존 WBS, Solver 품질·성능 실측, Retention·Uplift Adapter 검증과 개발 기록은 [개발 기록 원문](../docs/final_strategy_development_history.md)에 보존했다. 원문의 성능 수치와 테스트 상태는 각 기록의 코드 버전과 실행 환경에 해당한다.
 
 공식 세 모델과 Simulator 원장을 연결한 V2 고정 Baseline 비교는 50,000명과 다섯 블록 영수증을 검증했다. 블록별 실현 예산과 5군 비교 결과는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에 정리했다. 독립 모집단 재현과 상품 원가 기반 실현 ROI는 후속 검증 범위다.
+
+별도 [동일 입력 전역 최적성 검증](../docs/final_strategy_exact_optimality.md)에서
+V2의 30개 계획 문제와 Greedy·MILP 품질·실행 시간을 비교했다. 검증 도구는 저장된
+계획 입력에서 원본 Decimal 최적값을 증명하며 기존 Solver 승인을 변경하지 않는다.
+
+최종 설계는 제한된 예산에서 예상 순가치를 최대화하기 위해 MILP를 기본으로
+선정했다. 2,000명 단위 30개 문제에서 기존 MILP는 정확 최적값과 29건에서
+일치했고, 실행 시간 중앙값은 1.395초였다. Greedy는 정확 최적값의 평균
+99.89952%, 최소 99.62750%를 달성해 고속 대안으로 유지한다. 정확 분기 한정법은
+독립 검증용이며, Greedy를 초기 해로 사용하는 결합 방식은 후속 과제다.
+현재 optimize_budget()의 기본값 both와 공식 5군의 D1·D2 설정은 유지한다.
