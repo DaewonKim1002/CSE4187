@@ -114,7 +114,19 @@ def validate_config(config):
 
 
 def read_config(path):
-    return validate_config(yaml.safe_load(Path(path).read_text(encoding="utf-8-sig")))
+    """Read a flat retention config, or the `retention` section of the shared config/config.yaml.
+
+    In the shared file the simulator run comes from `data` (dataset_dir, feature_dir) unless the
+    section names its own input_dir or feature_dir.
+    """
+    config = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
+    if isinstance(config, dict) and isinstance(config.get("retention"), dict):
+        data = config.get("data") or {}
+        config = dict(config["retention"])
+        for key, shared in (("input_dir", "dataset_dir"), ("feature_dir", "feature_dir")):
+            if key not in config and data.get(shared):
+                config[key] = data[shared]
+    return validate_config(config)
 
 
 def selected_columns(x):
