@@ -37,6 +37,9 @@ def read_config(path):
 
     document = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     data, section = document.get("data") or {}, document.get("uplift") or {}
+    unknown_data = set(data) - {"dataset_dir", "feature_dir"}
+    if unknown_data:
+        raise ValueError(f"알 수 없는 data 설정: {sorted(unknown_data)}")
     unknown = (set(section) - {*DEFAULTS, "base_model", "hlearner"}
                | set(section.get("base_model") or {}) - set(_GBM)
                | set(section.get("hlearner") or {}) - set(HLEARNER_SETTINGS))
@@ -181,8 +184,15 @@ def resolve_settings(args):
     if settings["feature_set"] not in FEATURE_SETS:
         raise ValueError(f"feature_set은 {FEATURE_SETS} 중 하나여야 한다")
     settings["output_dir"] = Path(settings["output_dir"])
-    settings["data"] = args.data if args.data is not None or not data.get("feature_dir") else Path(data["feature_dir"])
-    settings["ledger"] = args.ledger if args.ledger is not None or not data.get("dataset_dir") else Path(data["dataset_dir"])
+    # data 섹션은 한 쌍으로 쓴다: --data를 명령행에 주면 원장은 --ledger로만 받는다.
+    settings["data"], settings["ledger"] = args.data, args.ledger
+    if args.data is None and args.config is not None:
+        if not data.get("feature_dir"):
+            raise ValueError(f"{args.config}에 data.feature_dir가 없다. --data로 입력을 주거나, "
+                             "합성 예제로 학습하려면 --config 없이 실행한다")
+        settings["data"] = Path(data["feature_dir"])
+        if args.ledger is None and data.get("dataset_dir"):
+            settings["ledger"] = Path(data["dataset_dir"])
     settings["learner_params"] = learner_params(section)
     return settings
 
