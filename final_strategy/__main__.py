@@ -146,6 +146,9 @@ def _workflow_cli(argv):
 
 
 def main():
+    if sys.argv[1:2] == ["weekly-v2"]:
+        from .weekly_v2 import main as weekly_v2
+        return weekly_v2(sys.argv[2:])
     if sys.argv[1:2] == ["run"]:
         return _workflow_cli(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)

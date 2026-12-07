@@ -64,6 +64,20 @@ def build_budget_scenarios(base_budget: Budget, cost_metadata: CostMetadata) -> 
     return budgets
 
 
+def _reserved_budget_scenarios(base_budget, cost_metadata, reserve_percentage):
+    from .experiment_budget import planning_budget
+
+    amount = engine._decimal(base_budget.amount, "official_budget.amount")
+    # The base is on a tick. A 50% scenario can have a half tick, so apply the
+    # multiplier and reserve together before flooring the spendable amount.
+    with localcontext(Context(prec=64)):
+        return {
+            key: (amount * ratio, replace(base_budget, amount=planning_budget(
+                amount, cost_metadata.decimal_places, reserve_percentage, scenario_ratio=ratio)))
+            for key, ratio in SCENARIOS
+        }
+
+
 def build_reserve_budgets(official_budget, cost_metadata, percentages=RESERVE_PERCENTAGES):
     """Compute spendable budgets in integer ticks, independently of Decimal context."""
     if not isinstance(official_budget, Budget) or not isinstance(cost_metadata, CostMetadata):
@@ -105,7 +119,7 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
                 cost_metadata: CostMetadata, *, dataset_id: str, as_of_at,
                 config: SolverConfig | None = None, algorithm: str = "both", scenarios=None,
                 hybrid_config=None, backend_time_budget=None, net_value=None,
-                reserve_percentages=None) -> WhatIfResult:
+                reserve_percentages=None, official_reserve_percentage=None) -> WhatIfResult:
     """Preflight every defined budget, then independently execute selected IDs.
 
     Input/preflight errors abort before allocation. Returned solver failures are
@@ -128,7 +142,13 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
         definitions = {f"reserve_{p:03}": Decimal(f"{100-p}e-2") for p in reserve_percentages}
     else:
         definitions = dict(SCENARIOS)
-        budgets = build_budget_scenarios(base_budget, cost_metadata)
+        if official_reserve_percentage is None:
+            budgets = build_budget_scenarios(base_budget, cost_metadata)
+        else:
+            reserved = _reserved_budget_scenarios(base_budget, cost_metadata, official_reserve_percentage)
+            budgets = {key: pair[1] for key, pair in reserved.items()}
+    if reserve_mode and official_reserve_percentage is not None:
+        raise InputValidationError("what_if: choose one reserve scenario mode")
     if scenarios is None:
         selected_ids = tuple(definitions)
     else:

@@ -17,7 +17,7 @@ from .retention_strategy import (COST_INPUT_COLUMNS, ELIGIBILITY_COLUMNS, _align
 from .segmentation import segment_customers
 from .validation import CONTEXT_COLUMNS, JOIN_KEYS
 from .weekly_validation import finite_number, require
-from .what_if import SCENARIOS, run_what_if
+from .what_if import SCENARIOS, _reserved_budget_scenarios, run_what_if
 
 
 @dataclass(frozen=True)
@@ -152,7 +152,8 @@ def build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm, 
 def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm, eligibility,
                              coupons, redemptions, history_context, history_policy,
                              cost_estimate=None, cost_inputs=None, cost_metadata=None,
-                             solver_config=None, hybrid_config=None, segmentation=None, objective=LEGACY):
+                             solver_config=None, hybrid_config=None, segmentation=None, objective=LEGACY,
+                             official_reserve_percentage=None):
     """Plan one declared profile; costs are per request over the planning window."""
     validate_objective(objective)
     with localcontext(Context(prec=200)):
@@ -170,6 +171,8 @@ def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm,
                     for unit in roster.amount_unit), "budget units differ from roster")
         cost_inputs, cost_metadata, evidence = _cost_declarations(
             first, cost_estimate, cost_inputs, cost_metadata)
+        reserved = (None if official_reserve_percentage is None else
+                    _reserved_budget_scenarios(budget, cost_metadata, official_reserve_percentage))
         runs = {}
         prices = None
         reason, net_value = None, None
@@ -194,24 +197,31 @@ def _build_strategy_decisions(handoff, profile, reporting, budget, *, algorithm,
                                ignore_index=True).set_index("customer_id")
             try:
                 if objective == NET_VALUE:
-                    net_value = prepare_net_value(handoff, strategy)
+                    if reserved is not None and ("gross_4w" not in handoff.prediction_metadata
+                            or (handoff.evidence.get("feature_store") or {}).get("source_monetary_values_observed") is False):
+                        reason = "objective_unavailable"
+                    else:
+                        net_value = prepare_net_value(handoff, strategy)
             except DelayedAllocation as exc:
                 reason = str(exc)
             if reason is None:
                 scenarios = run_what_if(strategy.budget_inputs, strategy.costs, budget, cost_metadata,
                                         dataset_id=first.dataset_id, as_of_at=first.as_of_at, config=solver_config,
                                         algorithm=algorithm, hybrid_config=hybrid_config,
-                                        scenarios=None if amount else ["budget_100"],
+                                        scenarios=None if amount or reserved is not None else ["budget_100"],
+                                        official_reserve_percentage=official_reserve_percentage,
                                         **({"net_value": net_value} if net_value is not None else {}))
                 for key, allocation in scenarios.results.items():
                     runs[key] = _project_policy_run(profile, strategy, allocation, algorithm, first.dataset_id,
                                                     first.as_of_at, allocation.metadata["total_execution_time"],
                                                     net_value=net_value)
         return _outputs(roster, reporting, budget, profile, algorithm, runs, reason, handoff,
-                        cost_metadata, evidence, prices, objective, net_value)
+                        cost_metadata, evidence, prices, objective, net_value, reserved,
+                        official_reserve_percentage, segmentation)
 
 
-def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff, cost_metadata, evidence, prices, objective, net_value):
+def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff, cost_metadata, evidence, prices,
+             objective, net_value, reserved, reserve_percentage, segmentation):
     model_fields = [*FEATURE_KEYS, "observed_tenure_weeks", "status", "churn_probability", "p0", "p1",
                     "uplift_score", "clv_training_role", "predicted_clv_12m", "predicted_gross_4w_if_purchase",
                     "model_exclusion_stage", "model_exclusion_reason"]
@@ -240,6 +250,10 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
             for column in ("segment_id", "priority_score", "budget_candidate", "selected", "expected_cost",
                            "planned_sent_at", "eligibility_reason", "policy_exclusion_reason"):
                 frame[column] = pd.NA
+            if reserved is not None and segmentation is not None:
+                lookup = segmentation.customers.set_index("customer_id")
+                for column in ("segment_id", "priority_score"):
+                    frame[column] = frame.customer_id.map(lookup[column])
             summary = dict(status=hold, budget=Decimal(str(budget.amount))*ratio, has_valid_solution=False,
                            accepted_for_planning=False, total_expected_cost=None, selected_customer_count=None,
                            solver_status=None, decision_fingerprint=None)
@@ -262,6 +276,25 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
                         and sum(chosen.expected_cost, Decimal(0)) == summary["total_expected_cost"]
                         and _decision_fingerprint(frame.loc[frame.status.eq("scored")]) == summary["decision_fingerprint"],
                         "exported decisions disagree with the allocation")
+        if reserved is not None:
+            official, limit = reserved[key]
+            require(run is None or summary["budget"] == limit.amount, "V2 planned budget differs from reserve")
+            summary.update(official_budget=official, planning_budget=limit.amount,
+                           reserved_amount=official - limit.amount, reserve_percentage=reserve_percentage)
+            if run is None:
+                summary["budget"] = limit.amount
+            elif not summary["accepted_for_planning"]:
+                summary.update(solver_has_valid_solution=summary["has_valid_solution"],
+                               solver_decision_fingerprint=summary["decision_fingerprint"],
+                               solver_execution_fingerprint=summary.get("execution_fingerprint"),
+                               has_valid_solution=False, total_expected_cost=None, selected_customer_count=None,
+                               remaining_budget=None, decision_fingerprint=None)
+                if "execution_fingerprint" in summary:
+                    summary["execution_fingerprint"] = _execution_fingerprint(summary)
+                frame["selected"] = pd.array([pd.NA] * len(frame), dtype="Int64")
+                frame.loc[frame.budget_candidate.eq(True).fillna(False), "selection_reason"] = summary["status"]
+                frame["planned_sent_at"] = pd.NaT
+                frame["requires_eligibility_recheck"] = False
         missing = frame.status.ne("scored")
         frame["send"] = frame.selected.astype("Int64").mask(missing, 0)
         delayed = frame.planned_sent_at.notna() & frame.planned_sent_at.ne(frame.as_of_at)
@@ -276,12 +309,27 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
                             has_valid_solution=summary["has_valid_solution"],
                             accepted_for_planning=summary["accepted_for_planning"],
                             decision_fingerprint=summary["decision_fingerprint"]))
+        if reserved is not None:
+            record = records[-1]
+            record.update({name: summary[name] for name in
+                           ("official_budget", "planning_budget", "reserved_amount", "reserve_percentage")})
+            record.update(remaining_planning_budget=summary.get("remaining_budget"),
+                          solver_status=summary.get("solver_status"), optimality_gap=summary.get("optimality_gap"))
+            previous = records[-2] if len(records) > 1 else None
+            marginal = None
+            if previous and record["accepted_for_planning"] and previous["accepted_for_planning"]:
+                additional_cost = record["expected_cost"] - previous["expected_cost"]
+                if additional_cost > 0:
+                    marginal = (record["expected_net_value"] - previous["expected_net_value"]) / additional_cost
+            record["marginal_net_value_per_additional_expected_cost"] = marginal
         if key == "budget_100":
             audit = frame
             budget_summary = dict(deepcopy(summary), **economics)
     audit["plan_state"] = hold or ("invalid_solver_result" if not budget_summary["has_valid_solution"]
                                    else "valid_unapproved" if not budget_summary["accepted_for_planning"]
                                    else "valid_approved_for_planning")
+    if reserved is not None and not budget_summary["accepted_for_planning"]:
+        audit["plan_state"] = hold or budget_summary["status"]
     audit["row_state"] = "not_selected"
     audit.loc[audit.send.eq(1).fillna(False), "row_state"] = "selected"
     audit.loc[audit.policy_exclusion_reason.notna(), "row_state"] = "policy_excluded"
@@ -289,6 +337,13 @@ def _outputs(roster, reporting, budget, profile, algorithm, runs, hold, handoff,
         audit.loc[audit.exclusion_reason.eq("non_positive_net_value"), "row_state"] = "non_positive_net_value"
     audit.loc[audit.eligibility_reason.notna(), "row_state"] = "eligibility_excluded"
     audit.loc[audit.send.isna(), "row_state"] = hold or "invalid_solver_result"
+    if reserved is not None and not budget_summary["accepted_for_planning"]:
+        unresolved = audit.send.isna() & audit.policy_exclusion_reason.isna() & audit.eligibility_reason.isna()
+        audit.loc[unresolved, "row_state"] = hold or budget_summary["status"]
+    if reserved is not None:
+        audit["optimality_gap"] = budget_summary.get("optimality_gap")
+        audit["official_budget"] = budget_summary["official_budget"]
+        audit["planning_budget"] = budget_summary["planning_budget"]
     audit.loc[audit.status.ne("scored"), "row_state"] = "model_unavailable"
     audit["policy_id"], audit["policy_version"] = profile.policy_id, profile.version
     audit["configuration_fingerprint"], audit["algorithm"] = fingerprint, algorithm
