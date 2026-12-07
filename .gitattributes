@@ -1,0 +1,4 @@
+# Assets identified by their exact SHA-256 bytes.
+simulator/src/simulate/v4/config/population_shopping.json text eol=lf
+simulator/src/simulate/v4/config/population_gmm.json text eol=lf
+simulator/src/simulate/v4/config/population_return.json text eol=lf
