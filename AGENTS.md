@@ -11,6 +11,11 @@
 - Declare every third-party library in the root `requirements.txt` only, and record the verified version in `requirements-lock.txt`. Do not add requirements files inside module directories. `simulator/pyproject.toml` remains the simulator package's own declaration, and `final_strategy/requirements-highspy.txt` is the one optional backend.
 - Install from the repository root with `python -m pip install -r requirements.txt -c requirements-lock.txt`. Change a locked version only after reinstalling into a clean virtual environment and running the tests.
 
+# Configuration
+
+- Keep tunable settings (paths, hyperparameters, thresholds) in the module's own section of `config/config.yaml`, read with `--config config/config.yaml`. Do not add per-module config files. Every key in the file must be read by code, and command-line arguments override it.
+- The simulator's packaged configuration and the Final Strategy run declarations stay where `config/readme.md` lists them.
+
 # Simulator validation gate
 
 - Use one fixed seed and 1,000 customers for every generated simulator validation; reuse that dataset across checks. Do not increase customers or seed count without an explicit user request. This budget does not truncate source training data or require enlarging small unit-test fixtures.
