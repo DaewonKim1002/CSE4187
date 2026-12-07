@@ -543,3 +543,45 @@ def test_resource_wait_approval_chains_to_original_recovery(tmp_path, monkeypatc
     new_pins["model.py"] = "altered"
     with pytest.raises(ValueError, match="runtime differs"):
         block_runner._load_run_declaration("fixture", digest, prior, checked)
+
+
+def test_v2_block_spec_carries_common_reserve_and_baseline_reference(tmp_path):
+    from final_strategy.block_experiment import _blocks, _check_v2, block_spec
+    from final_strategy.experiment_sources import CALIBRATED_COST, FIXED_BASELINE, INDEPENDENT_COHORT
+
+    common = dict(version=CALIBRATED_COST, family="extended_linear", model_path=str(tmp_path / "model.json"),
+                  calibration_path=str(tmp_path / "calibration.json"), model_file_sha256="a"*64,
+                  calibration_file_sha256="b"*64, model_sha256="c"*64, calibration_sha256="d"*64)
+    block = _blocks()[0]
+    sources = {entry["block_id"]: dict(bundle=str(tmp_path / entry["block_id"]), receipt_sha256="e"*64)
+               for entry in _blocks()}
+    doc = dict(schema_version=2, base={"stages": {"final_runner": {"experiment": {}}}},
+               experiment="v2-fixture", output_root=str(tmp_path / "out"), evaluation_scope=FIXED_BASELINE,
+               calibrated_cost=common, reserve_percentage=45, baseline_sources=sources, frozen_cost_seal="d"*64,
+               block_budget_by_arm={arm: "0" if arm == "A" else "55204.760000"
+                                    for arm in ("A", "B", "C", "D1", "D2")})
+    assert _check_v2(doc, verify_inputs=False) == _blocks()
+    stage = block_spec(doc, block, tmp_path).to_dict()["stages"]["final_runner"]
+    assert stage["reserve_percentage"] == 45
+    assert stage["calibrated_cost"] == common and stage["baseline_source"] == sources["B01"]
+    with pytest.raises(ValueError, match="cannot reuse a Baseline"):
+        _check_v2(doc | {"evaluation_scope": INDEPENDENT_COHORT}, verify_inputs=False)
+
+
+def test_solver_recovery_runtime_allows_only_the_approved_diff(monkeypatch, tmp_path):
+    from final_strategy import solver_recovery
+
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    shared = "final_strategy/frozen.py"
+    previous = {"final_strategy/budget.py": "old-budget", "final_strategy/block_runner.py": "old-runner",
+                shared: "shared"}
+    approved = {name: f"new:{name}" for name in solver_recovery.CHANGES}
+    declaration = {"runtime": {str(old / name): digest for name, digest in previous.items()}}
+    actual = {str(new / name): digest for name, digest in (previous | approved).items()}
+    monkeypatch.setattr(solver_recovery, "SOURCE", new)
+    monkeypatch.setattr(solver_recovery, "_runtime_pins", lambda: actual)
+    solver_recovery._runtime(declaration, old, approved)
+    actual[str(new / shared)] = "changed"
+    with pytest.raises(ValueError, match="differs from approved"):
+        solver_recovery._runtime(declaration, old, approved)

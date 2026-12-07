@@ -13,6 +13,8 @@ from .allocation_objective import NET_VALUE, validate_objective
 from .budget import Budget, CostMetadata, SolverConfig, _clock, _decimal
 from .coupon_cost_estimation import EstimationConfig
 from .experiment_power import PowerScenario, plan_sample_size
+from .experiment_budget import validate_reserve_percentage
+from .experiment_sources import baseline_reference, cost_reference
 from .experiment_spec import ExperimentSpec
 from .hybrid import HybridConfig
 from .policy_model import ResidualConfig, SplitEvidence
@@ -40,7 +42,8 @@ _STAGE_FIELDS = {
     "policy_search": ({"planning", "method", "seed", "max_evaluations"}, {"comparison"}),
     "final_evaluation": ({"planning"}, set()),
     "final_runner": ({"n_customers", "budget_per_customer", "experiment", "planning"} | _SEEDS,
-                     {"simulator_config", "power_scenarios", "training_customer_ids", "customer_id_prefix"}),
+                     {"simulator_config", "power_scenarios", "training_customer_ids", "customer_id_prefix",
+                      "reserve_percentage", "calibrated_cost", "baseline_source"}),
 }
 
 
@@ -182,6 +185,14 @@ def load_run_spec(path: str | Path) -> RunSpec:
             for name, kind in (_PLANNING | _DECLARATIONS | {"hybrid_config": HybridConfig}).items():
                 if name in plan:
                     _construct(kind, plan[name])
+        if stage == "final_runner":
+            if "calibrated_cost" in options:
+                _require(document.get("objective") == NET_VALUE and "reserve_percentage" in options,
+                         "calibrated costs require an explicit four-week net value objective and reserve")
+                options["calibrated_cost"] = cost_reference(options["calibrated_cost"], path.parent)
+            if "baseline_source" in options:
+                _require("calibrated_cost" in options, "Baseline reuse requires calibrated costs")
+                options["baseline_source"] = baseline_reference(options["baseline_source"], path.parent)
         _validate_options(stage, options)
         if stage in ("phase_c", "policy_search"):
             plan = options.get("planning", {})
@@ -279,6 +290,9 @@ def _validate_options(stage, options):
         _require(isinstance(options["experiment"], dict), "experiment must be an object")
         _experiment_inputs(options)
         _integers(options, _SEEDS)
+        if "reserve_percentage" in options:
+            validate_reserve_percentage(options["reserve_percentage"])
+            _require(options["reserve_percentage"] is not None, "explicit reserve_percentage cannot be null")
         if "customer_id_prefix" in options:
             try:
                 validate_customer_id_prefix(_text(options["customer_id_prefix"], "customer_id_prefix"))
@@ -395,6 +409,7 @@ def _runner_stage(document, options, models, profile):
     spec = _experiment_inputs(options)
     runner = {name: options[name] for name in _SEEDS | {"n_customers", "budget_per_customer"}}
     runner.update(spec=spec, output=Path(document["output_directory"]), mode="simulation_verification")
+    runner.update({key: options[key] for key in ("reserve_percentage", "calibrated_cost", "baseline_source") if key in options})
     prefix = options.get("customer_id_prefix")
     if prefix is not None or document.get("objective") == NET_VALUE:
         for role, ref in document.get("cohorts", {}).items():

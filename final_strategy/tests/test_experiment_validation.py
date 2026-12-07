@@ -87,6 +87,20 @@ def validate(run, **kwargs):
     return validate_experiment_run(spec, manifest, **tables, **kwargs)
 
 
+def test_reserve_is_distinct_from_realized_budget(run):
+    _, manifest, _ = run
+    manifest["reserve_percentage"] = 19
+    manifest["cost_provenance"] = {"metadata": {"decimal_places": 9}}
+    for arm, plan in manifest["arms"].items():
+        plan["planning_budget"] = "0" if arm == "A" else "8.1"
+    verified = validate(run)
+    assert verified.by_arm["D2"]["budget"] == "10"
+    assert verified.by_arm["D2"]["realized_budget_status"] == "over_budget"
+    manifest["arms"]["D2"]["planning_budget"] = "9"
+    with pytest.raises(InputValidationError, match="common reserve"):
+        validate(run)
+
+
 def test_itt_counts_budget_censoring_and_json(run):
     result = validate(run)
     assert result.evaluation_population == 6

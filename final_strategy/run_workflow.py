@@ -10,6 +10,7 @@ from clv.bundle import file_sha256
 from .coupon_cost_validation import evaluate_coupon_costs, freeze_coupon_costs
 from .experiment_report import export_experiment_report
 from .allocation_objective import NET_VALUE
+from .experiment_sources import baseline_directory
 from .experiment_runner import run_experiment, verify_experiment_receipt
 from .pipeline import _jsonable
 from .policy_candidates import CandidateSet, generate_candidates
@@ -327,19 +328,22 @@ def _experiment(spec, output, cost_source, prepare_planning):
         _require(required <= planning.keys(), "final_runner requires explicit cohort eligibility and history")
     elif required & planning.keys():
         raise InputValidationError("workflow: supply cohort tables or a planning callback")
-    _artifact(cost_source, spec.to_dict(), "cost")
+    calibrated = data["runner"].get("calibrated_cost")
+    if calibrated is None:
+        _artifact(cost_source, spec.to_dict(), "cost")
     bundle = output / "bundle"
+    baseline = baseline_directory(bundle, data["runner"].get("baseline_source"))
 
     def prepare(features, clv_history):
-        baseline = bundle / "baseline"
         options = dict(planning)
         if prepare_planning is not None:
             supplied = prepare_planning(features.copy(deep=True), clv_history.copy(deep=True))
             _require(isinstance(supplied, dict) and supplied.keys() == required,
                      "planning callback must supply only eligibility, coupons, redemptions and history_context")
             options.update(supplied)
-        verified = load_simulator_cost_inputs(baseline / "dataset", baseline / "features", diagnostic=True)
-        options["cost_estimate"] = _cost_for_target(spec, cost_source, verified, features=features)
+        if calibrated is None:
+            verified = load_simulator_cost_inputs(baseline / "dataset", baseline / "features", diagnostic=True)
+            options["cost_estimate"] = _cost_for_target(spec, cost_source, verified, features=features)
         batches = _predict_weekly_batches(features, baseline / "features", raw_dataset=baseline / "dataset",
                                           **data["models"])
         metadata = {role: batch.metadata for role, batch in batches.items()}
@@ -353,8 +357,12 @@ def _experiment(spec, output, cost_source, prepare_planning):
 
     receipt = run_experiment(**(data["runner"] | {"output": bundle}), prepare_inputs=prepare)
     _require(verify_experiment_receipt(bundle) == receipt, "Runner receipt changed before consumption")
-    return {"files": ["bundle/receipt.json"], "evidence": receipt["baseline"], "bundle": str(bundle),
-            "cost_source_manifest_sha256": file_sha256(cost_source / _MANIFEST)}
+    result = {"files": ["bundle/receipt.json"], "evidence": receipt["baseline"], "bundle": str(bundle)}
+    if calibrated is None:
+        result["cost_source_manifest_sha256"] = file_sha256(cost_source / _MANIFEST)
+    else:
+        result["calibrated_cost"] = calibrated
+    return result
 
 
 def run_workflow(spec: RunSpec, stage: str, *, output=None, source=None, cost_source=None,

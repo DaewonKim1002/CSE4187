@@ -407,12 +407,29 @@ def _solve_milp(prepared, config):
                            "presolve": config.presolve})
 
 
+def _numeric_optimality(gap, bound, incumbent, actual, coefficients, binary):
+    """Recognize exact reported agreement or the adjacent binary64 bound."""
+    if not all(value is not None and math.isfinite(value) for value in (gap, bound, incumbent)):
+        return None
+    if (gap == 0 and math.isclose(incumbent, actual, rel_tol=1e-9, abs_tol=1e-9)
+            and math.isclose(bound, actual, rel_tol=1e-9, abs_tol=1e-9)):
+        return "reported_zero_gap"
+    if incumbent >= 0 or gap <= 0 or bound != math.nextafter(incumbent, -math.inf):
+        return None
+    if gap != (incumbent - bound) / abs(incumbent):
+        return None
+    rounded_sum = -math.fsum(float(value) for value, picked in zip(coefficients, binary) if picked)
+    if rounded_sum == incumbent:
+        return "adjacent_binary64_bound"
+    return None
+
+
 def _execute(prepared, algorithm, config):
     start, memory_before = perf_counter(), _memory()
     rows = prepared["rows"]
     scores, customer_ids = prepared["scores"], prepared["customer_ids"]
     exact_net_value = prepared["objective_column"] == "expected_net_value"
-    numeric_evidence = None
+    numeric_evidence = numerical_certificate = None
     selected = np.zeros(len(rows), dtype=int)
     selected[prepared["free"]] = 1
     reasons = np.array(["non_positive_score" if score <= 0 else "cost_exceeds_budget" for score in scores], dtype=object)
@@ -462,11 +479,10 @@ def _execute(prepared, algorithm, config):
                     reasons[prepared["active"]] = np.where(binary == 1, "selected_milp", "not_selected_in_returned_solution")
                     gap, bound, fun = (_raw_number(raw, field) for field in ("mip_gap", "mip_dual_bound", "fun"))
                     actual_fun = -float(prepared["objective_coefficients"] @ binary)
-                    certified = (raw_status == 0 and getattr(raw, "success", False) is True
-                                 and gap == 0 and bound is not None and fun is not None
-                                 and math.isfinite(bound) and math.isfinite(fun)
-                                 and math.isclose(fun, actual_fun, rel_tol=1e-9, abs_tol=1e-9)
-                                 and math.isclose(bound, actual_fun, rel_tol=1e-9, abs_tol=1e-9))
+                    if raw_status == 0 and getattr(raw, "success", False) is True:
+                        numerical_certificate = _numeric_optimality(
+                            gap, bound, fun, actual_fun, prepared["objective_coefficients"], binary)
+                    certified = numerical_certificate is not None
                     status = ("optimal_numeric" if certified else "limit_feasible" if raw_status == 1
                               else "gap_feasible" if gap is not None and math.isfinite(gap) and gap > 0
                               else "feasible_uncertified")
@@ -506,6 +522,9 @@ def _execute(prepared, algorithm, config):
                "optimality_gap": gap, "solver_dual_bound": bound, "objective_upper_bound": upper_bound,
                "solver_node_count": getattr(raw, "mip_node_count", None), "solver_time": solver_time,
                "execution_time": perf_counter() - start, "memory_before": memory_before, "memory_after": _memory()}
+    if valid and numerical_certificate == "adjacent_binary64_bound":
+        summary.update(numeric_optimality_check=numerical_certificate,
+                       solver_incumbent_objective=_raw_number(raw, "fun"))
     if exact_net_value:
         summary.update(objective_value_exact=objective_exact,
                        objective_score_semantics="exact_decimal_net_value",

@@ -2,7 +2,7 @@
 """Frozen declaration and official-receipt checks for the 50,000-person experiment."""
 
 from dataclasses import asdict
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from io import BytesIO
 from hashlib import sha256
 from importlib.metadata import version
@@ -16,9 +16,12 @@ from contextlib import closing
 import pandas as pd
 import yaml
 
-from .allocation_objective import NET_VALUE
+from .allocation_objective import GROSS, NET_VALUE, incremental_revenue, net_after_cost
 from .coupon_cost_estimation import EstimationConfig
+from .experiment_budget import planning_budget, validate_reserve_percentage
 from .experiment_runner import verify_experiment_receipt
+from .experiment_sources import (FIXED_BASELINE, INDEPENDENT_COHORT, archived_receipt,
+                                 baseline_directory, baseline_reference, cost_reference, load_calibrated_cost)
 from .experiment_spec import ARMS
 from .experiment_power import approximate_power
 from .final_runner_preparation import _prepare_final_planning
@@ -48,12 +51,17 @@ def _blocks():
             for i in range(1, 6)]
 
 
-def _check_blocks(blocks, excluded_seeds):
+def _v2_independent_blocks():
+    return [dict(block_id=f"B{i:02}", simulator_seed=17203 + i, assignment_seed=27203 + i,
+                 random_seed=37203 + i, customer_id_prefix=f"FINAL-V2-B{i:02}") for i in range(1, 6)]
+
+
+def _check_blocks(blocks, excluded_seeds, expected=None):
     for field in ("block_id", "simulator_seed", "assignment_seed", "random_seed", "customer_id_prefix"):
         require(len({block[field] for block in blocks}) == len(blocks), f"duplicate {field}")
     require(not {b["simulator_seed"] for b in blocks}.intersection(excluded_seeds),
             "Simulator seed overlaps a model or development cohort")
-    require(blocks == _blocks(), "unexpected block schedule")
+    require(blocks == (expected or _blocks()), "unexpected block schedule")
 
 
 def _training_seeds(preflight):
@@ -209,16 +217,120 @@ def prepare_declaration(previous, preflight_sha256, destination, output_root):
     return file_sha256(destination)
 
 
+def prepare_v2_declaration(template, template_digest, cost, reserve, scope, destination, output_root, *,
+                           source_revision, simulator_tree, prior_report=None, prior_report_sha256=None):
+    """Pin a new V2 run using the V1 design and, optionally, its verified Baselines."""
+    template, destination, output_root = (Path(path).resolve() for path in (template, destination, output_root))
+    declaration = load_declaration(template, template_digest, verify_inputs=False)
+    require(declaration["schema_version"] == 1, "V2 needs an original V1 design template")
+    require(scope in (FIXED_BASELINE, INDEPENDENT_COHORT), "invalid V2 evaluation scope")
+    validate_reserve_percentage(reserve)
+    require(reserve is not None, "V2 requires an explicit common reserve")
+    cost = cost_reference(cost, Path.cwd())
+    model, _ = load_calibrated_cost(cost)
+    training = declaration["upstream_cohorts"]["cost_training"]
+    trained = model.document["training"]
+    require(trained["dataset_id"] == training["dataset_id"]
+            and trained["raw_sha256"] == training["raw_database_sha256"], "unexpected V2 cost training source")
+    require(simulator_tree == declaration["simulator_tree"], "V2 template Simulator Tree differs")
+    require(not output_root.exists() and not destination.exists() and not destination.is_relative_to(output_root),
+            "V2 declarations and outputs require fresh paths")
+    simulator_runtime = {name.split("/simulator/src/", 1)[1]: digest
+                         for name, digest in declaration["runtime"].items() if "/simulator/src/" in name}
+    runtime = _runtime_pins()
+    require(simulator_runtime and simulator_runtime == {
+        name.split("/simulator/src/", 1)[1]: digest for name, digest in runtime.items() if "/simulator/src/" in name
+    }, "V2 Simulator runtime bytes differ from the V1 execution template")
+    pins = declaration["pins"] | {str(template): template_digest, cost["model_path"]: cost["model_file_sha256"],
+                                   cost["calibration_path"]: cost["calibration_file_sha256"]}
+    sources = {}
+    if scope == FIXED_BASELINE:
+        report = Path(prior_report).resolve()
+        pins[str(report)] = prior_report_sha256
+        _check_pins({str(report): prior_report_sha256})
+        archived = _read_json(report)
+        require(archived["declaration_sha256"] == template_digest and archived["n_itt"] == 50_000
+                and [item["block_id"] for item in archived["blocks"]] == [b["block_id"] for b in _blocks()]
+                and file_sha256(report) == prior_report_sha256, "V1 report does not match the template")
+        for item in archived["blocks"]:
+            ref = baseline_reference({key: item[key] for key in ("bundle", "receipt_sha256")}, report.parent)
+            old = archived_receipt(output_root, ref)
+            require(old["baseline"]["raw_database_sha256"] == item["baseline"]["raw_database_sha256"]
+                    and old["seeds"] == item["seeds"], "V1 report and Baseline receipt differ")
+            sources[item["block_id"]] = ref
+        blocks = _blocks()
+    else:
+        require(prior_report is None and prior_report_sha256 is None, "independent mode cannot reuse a V1 report")
+        blocks = _v2_independent_blocks()
+        declaration["excluded_simulator_seeds"] = sorted(set(declaration["excluded_simulator_seeds"]) |
+                                                        {block["simulator_seed"] for block in _blocks()})
+    protected = [Path(declaration["output_root"]), SOURCE]
+    protected.extend(Path(ref[key]) for ref in declaration["base"]["cohorts"].values()
+                     for key in ("dataset_directory", "feature_directory"))
+    protected.extend(Path(ref["path"]) for ref in declaration["base"]["models"].values() if "path" in ref)
+    require(not any(path.is_relative_to(parent) for path in (output_root, destination) for parent in protected),
+            "V2 declaration or output overlaps a protected root")
+    _check_pins(pins)
+    require(declaration["environment"] == _environment(), "V2 standard Python environment differs")
+    declaration.update(schema_version=2, evaluation_scope=scope, blocks=blocks, baseline_sources=sources,
+                       experiment=f'kit-five-arm-104w-p0-50000-v2-{scope}', output_root=str(output_root),
+                       calibrated_cost=cost, reserve_percentage=reserve, pins=pins, runtime=runtime,
+                       source_revision=source_revision, frozen_cost_seal=cost["calibration_sha256"])
+    declaration["base"]["output_directory"] = str(output_root)
+    declaration.pop("request_cost")
+    declaration.pop("cost_directory")
+    limit = str(planning_budget(Decimal("55204.760000"), model.document["config"]["decimal_places"], reserve))
+    declaration["block_planning_budget_by_arm"] = {arm: "0" if arm == "A" else limit for arm in ARM_IDS}
+    _check_v2(declaration, verify_inputs=True)
+    for block in blocks:
+        resolve_stage_inputs(block_spec(declaration, block, output_root), "final_runner")
+    _publish(destination, declaration)
+    return file_sha256(destination)
+
+
+def _check_v2(declaration, *, verify_inputs):
+    ref = cost_reference(declaration["calibrated_cost"], Path.cwd())
+    reserve = declaration["reserve_percentage"]
+    validate_reserve_percentage(reserve)
+    require(reserve is not None and declaration["frozen_cost_seal"] == ref["calibration_sha256"],
+            "invalid V2 reserve or cost seal")
+    scope = declaration["evaluation_scope"]
+    sources = declaration["baseline_sources"]
+    root = Path(declaration["output_root"]).resolve()
+    require(scope in (FIXED_BASELINE, INDEPENDENT_COHORT) and isinstance(sources, dict),
+            "invalid V2 evaluation scope")
+    if scope == FIXED_BASELINE:
+        require(sources.keys() == {b["block_id"] for b in _blocks()}, "incomplete V1 Baseline references")
+        for block in _blocks():
+            source = baseline_reference(sources[block["block_id"]], Path.cwd())
+            if verify_inputs:
+                old = archived_receipt(root, source)
+                require(old["seeds"] == dict(simulator=block["simulator_seed"],
+                                             strategy_assignment=block["assignment_seed"],
+                                             random_policy=block["random_seed"]), "archived block seeds differ")
+    else:
+        require(not sources, "independent evaluation cannot reuse a Baseline")
+    require(declaration["block_budget_by_arm"] == {
+        arm: "0" if arm == "A" else "55204.760000" for arm in ARM_IDS}, "unexpected official budget")
+    if verify_inputs:
+        model, _ = load_calibrated_cost(ref)
+        limit = str(planning_budget(Decimal("55204.760000"), model.document["config"]["decimal_places"], reserve))
+        require(declaration["block_planning_budget_by_arm"] ==
+                {arm: "0" if arm == "A" else limit for arm in ARM_IDS}, "V2 plan limits differ from declared reserve")
+    return _blocks() if scope == FIXED_BASELINE else _v2_independent_blocks()
+
+
 def load_declaration(path, digest, *, verify_inputs=True):
     """Consume a previously prepared declaration using an independently recorded checksum."""
     path = Path(path).resolve()
     require(file_sha256(path) == digest, "frozen block declaration SHA-256 mismatch")
     declaration = _read_json(path)
     require(file_sha256(path) == digest, "block declaration changed while reading")
-    require(declaration["schema_version"] == 1 and declaration["dates"] == DATES
+    require(declaration["schema_version"] in (1, 2) and declaration["dates"] == DATES
             and declaration["weeks"] == 104 and declaration["block_customers"] == BLOCK_CUSTOMERS
             and declaration["arm_customers"] == ARM_CUSTOMERS, "unsupported block declaration")
-    _check_blocks(declaration["blocks"], declaration["excluded_simulator_seeds"])
+    expected = _check_v2(declaration, verify_inputs=verify_inputs) if declaration.get("schema_version", 1) == 2 else None
+    _check_blocks(declaration["blocks"], declaration["excluded_simulator_seeds"], expected)
     if verify_inputs:
         _check_pins(declaration["pins"])
         require(_runtime_pins() == declaration["runtime"], "frozen runtime source changed")
@@ -233,6 +345,11 @@ def block_spec(declaration, block, output):
     }
     stage.update(n_customers=BLOCK_CUSTOMERS, experiment=stage["experiment"] |
                  {"experiment_id": f'{declaration["experiment"]}-{block["block_id"]}'})
+    if declaration.get("schema_version", 1) == 2:
+        stage.update(calibrated_cost=declaration["calibrated_cost"], reserve_percentage=declaration["reserve_percentage"])
+        source = declaration["baseline_sources"].get(block["block_id"])
+        if source is not None:
+            stage["baseline_source"] = source
     return RunSpec(json.dumps(base | {"output_directory": str(output),
                    "stages": base["stages"] | {"final_runner": stage}}, allow_nan=False))
 
@@ -285,6 +402,16 @@ def _verify_contract(declaration, block, spec, receipt, manifest, generation):
             require(plan["solver_summary"]["allocation_metadata"]["solver_config"] == SOLVER,
                     f"{arm}: Solver configuration mismatch")
     require(arms["D1"]["solver_kind"] == "greedy", "D1: unexpected Solver")
+    if declaration.get("schema_version", 1) == 2:
+        stage = spec["stages"]["final_runner"]
+        for key in ("calibrated_cost", "reserve_percentage", "baseline_source"):
+            require(receipt.get(key) == stage.get(key) == manifest.get(key), f"block {key} mismatch")
+        for arm in ARM_IDS:
+            require(Decimal(arms[arm]["planning_budget"]) ==
+                    Decimal(declaration["block_planning_budget_by_arm"][arm]), f"{arm}: V2 planning limit mismatch")
+        return
+    require("calibrated_cost" not in receipt and "baseline_source" not in receipt
+            and receipt.get("reserve_percentage") is None, "V1 blocks require their original uniform cost contract")
     cost = manifest["cost_provenance"]
     training = declaration["upstream_cohorts"]["cost_training"]
     evidence = cost["evidence"]
@@ -311,16 +438,20 @@ def verify_block(declaration, block, output):
     manifest = json.loads(_verified_file(bundle, receipt, "manifest.json"))
     generation = receipt["generation_inputs"]
     _verify_contract(declaration, block, spec, receipt, manifest, generation)
+    calibrated = declaration.get("schema_version", 1) == 2
+    if calibrated:
+        require(workflow.get("calibrated_cost") == declaration["calibrated_cost"], "Workflow V2 cost source differs")
     publications = {}
     for world in ("baseline", "replay"):
         origin = receipt[world]
-        path = bundle / world / "dataset/manifest.json"
+        world_root = baseline_directory(bundle, receipt.get("baseline_source")) if world == "baseline" else bundle / world
+        path = world_root / "dataset/manifest.json"
         contents = path.read_bytes()
         require(sha256(contents).hexdigest() == origin["dataset_manifest_sha256"],
                 f"{world}: verified dataset manifest changed")
         publications[world] = origin | {"generation_fingerprint": json.loads(contents)["generation_fingerprint"]}
     costs = pd.read_parquet(BytesIO(_verified_file(bundle, receipt, "common_costs.parquet")), columns=["expected_cost"])
-    require(len(costs) == BLOCK_CUSTOMERS and all(Decimal(str(cost)) == REQUEST_COST for cost in costs.expected_cost),
+    require(len(costs) == BLOCK_CUSTOMERS and (calibrated or all(Decimal(str(cost)) == REQUEST_COST for cost in costs.expected_cost)),
             "block expected request cost differs from the frozen declaration")
     assignments = pd.read_parquet(BytesIO(_verified_file(bundle, receipt, "ledgers/assignments.parquet")))
     outcomes = pd.read_parquet(BytesIO(_verified_file(bundle, receipt, "ledgers/outcomes.parquet")))
@@ -358,6 +489,22 @@ def verify_block(declaration, block, output):
             decision_fingerprint=plan["decision_fingerprint"],
             accepted_for_planning=plan["accepted_for_planning"],
         )
+    if calibrated:
+        planning = pd.read_parquet(BytesIO(_verified_file(bundle, receipt, "planning_inputs.parquet")),
+                                   columns=["customer_id", "uplift_score", GROSS]).set_index("customer_id")
+        for arm, row in arms.items():
+            plan = manifest["arms"][arm]
+            decisions = pd.read_parquet(BytesIO(_verified_file(bundle, receipt, plan["decision_artifact_id"])),
+                                        columns=["customer_id", "send", "expected_cost"])
+            chosen = decisions.loc[decisions.send].join(planning, on="customer_id", validate="one_to_one")
+            estimate = None
+            if not chosen[["uplift_score", GROSS]].isna().any().any():
+                with localcontext(Context(prec=200)):
+                    estimate = str(sum((net_after_cost(incremental_revenue(u, g), Decimal(str(cost)))
+                                        for u, g, cost in zip(chosen.uplift_score, chosen[GROSS],
+                                                              chosen.expected_cost)), Decimal(0)))
+            row["planned_expected_net_value"] = estimate
+            row["planning_budget_minor"] = plan["planning_budget"]
     return dict(block_id=block["block_id"], n_itt=BLOCK_CUSTOMERS, arms=arms,
                 customers=sorted(assignments.customer_id), seeds=receipt["seeds"],
                 currency=manifest["currency"], amount_unit=manifest["amount_unit"],

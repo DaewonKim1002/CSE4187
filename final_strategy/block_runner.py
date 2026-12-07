@@ -17,12 +17,13 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 
 from .block_experiment import (
-    SOURCE, block_spec, load_declaration, prepare_block_planning, prepare_declaration,
+    SOURCE, block_spec, load_declaration, prepare_block_planning, prepare_declaration, prepare_v2_declaration,
     validate_block_set, verify_block, _check_pins, _environment, _runtime_pins,
 )
 from .block_experiment_analysis import analyze_verified_blocks
 from .policy_execution import _publish, file_sha256, require
 from .run_spec import _read_json, resolve_stage_inputs
+from .experiment_sources import baseline_directory
 from .run_workflow import run_workflow
 from .validation import InputValidationError
 
@@ -158,16 +159,17 @@ def _failure_reason(exc):
 def _worker(declaration, block, attempt):
     output = attempt / "experiment"
     spec = block_spec(declaration, block, output)
+    baseline = baseline_directory(output / "bundle", spec.to_dict()["stages"]["final_runner"].get("baseline_source"))
     _progress(attempt, "baseline")
 
     def prepare(features, _history):
         _progress(attempt, "eligibility")
-        result = prepare_block_planning(features, output / "bundle/baseline/dataset")
+        result = prepare_block_planning(features, baseline / "dataset")
         _progress(attempt, "eligibility_verified")
         return result
 
     try:
-        run_workflow(spec, "experiment", output=output, cost_source=declaration["cost_directory"],
+        run_workflow(spec, "experiment", output=output, cost_source=declaration.get("cost_directory"),
                      prepare_planning=prepare)
         _progress(attempt, "runner_receipt_published")
         verify_block(declaration, block, output)
@@ -185,9 +187,12 @@ def _worker(declaration, block, attempt):
         raise
 
 
-def _child(command, path, digest, block, attempt, lock, *, export=False, recovery=None, resource_wait=None):
+def _child(command, path, digest, block, attempt, lock, *, export=False, recovery=None, resource_wait=None, solver_recovery=None):
     argv = [sys.executable, "-B", "-m", "final_strategy.block_runner", command,
             "--declaration", str(path), "--sha256", digest]
+    if solver_recovery:
+        argv[3] = "final_strategy.solver_recovery"
+        argv += ["--approval", str(solver_recovery[0]), "--approval-sha256", solver_recovery[1]]
     if block:
         argv += ["--block", block["block_id"], "--attempt", str(attempt)]
     if recovery:
@@ -320,6 +325,7 @@ def _load_run_declaration(path, digest, approval, resource_approval=None):
     if approval is None:
         return load_declaration(path, digest)
     declaration = load_declaration(path, digest, verify_inputs=False)
+    require(declaration.get("schema_version", 1) == 1, "V2 requires a newly pinned runtime without legacy recovery approvals")
     runner = str(Path(__file__).resolve())
     replacement = (resource_approval or approval)["runner_sha256"]
     require(runner in declaration["runtime"] and re.fullmatch(r"[0-9a-f]{64}", replacement),
@@ -380,7 +386,7 @@ def _latest_verified(declaration, block):
     return row
 
 
-def _report(declaration, digest):
+def _report(declaration, digest, *, solver_recovery=None):
     root = Path(declaration["output_root"])
     rows = [_latest_verified(declaration, block) for block in declaration["blocks"]]
     validate_block_set(declaration, rows)
@@ -392,9 +398,18 @@ def _report(declaration, digest):
                   source_revision=declaration["source_revision"], simulator_tree=declaration["simulator_tree"],
                   frozen_cost_seal=declaration["frozen_cost_seal"], model_versions=declaration["model_versions"],
                   power_reference=declaration["power_reference"])
+    if declaration.get("schema_version", 1) == 2:
+        result.update(evaluation_scope=declaration["evaluation_scope"], calibrated_cost=declaration["calibrated_cost"],
+                      reserve_percentage=declaration["reserve_percentage"],
+                      block_planning_budget_by_arm=declaration["block_planning_budget_by_arm"])
+    if solver_recovery is not None:
+        result["solver_recovery"] = solver_recovery
     path = root / "blocked-experiment-report.json"
     if path.exists():
-        require(_read_json(path) == json.loads(json.dumps(result, allow_nan=False)),
+        previous = _read_json(path)
+        if declaration.get("schema_version", 1) == 1 and "economic_metrics" not in previous:
+            result.pop("economic_metrics", None)
+        require(previous == json.loads(json.dumps(result, allow_nan=False)),
                 "existing report differs from reverified results")
     else:
         _publish(path, result)
@@ -468,6 +483,18 @@ def main(argv=None):
     prepare.add_argument("--preflight-sha256", required=True)
     prepare.add_argument("--declaration", required=True, type=Path)
     prepare.add_argument("--output-root", required=True, type=Path)
+    v2 = commands.add_parser("prepare-v2")
+    v2.add_argument("--template", required=True, type=Path)
+    v2.add_argument("--template-sha256", required=True)
+    v2.add_argument("--calibrated-cost", required=True, type=Path)
+    v2.add_argument("--reserve", required=True, type=int)
+    v2.add_argument("--scope", required=True, choices=["fixed_baseline_comparison", "independent_simulator_cohort"])
+    v2.add_argument("--declaration", required=True, type=Path)
+    v2.add_argument("--output-root", required=True, type=Path)
+    v2.add_argument("--source-revision", required=True)
+    v2.add_argument("--simulator-tree", required=True)
+    v2.add_argument("--prior-report", type=Path)
+    v2.add_argument("--prior-report-sha256")
     for action in ("validate", "run", "_worker", "_verify", "_report"):
         sub = commands.add_parser(action)
         sub.add_argument("--declaration", required=True, type=Path)
@@ -484,6 +511,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "prepare":
         digest = prepare_declaration(args.previous, args.preflight_sha256, args.declaration, args.output_root)
+        _event(None, "declaration_prepared", sha256=digest, path=str(args.declaration))
+        return 0
+    if args.action == "prepare-v2":
+        digest = prepare_v2_declaration(
+            args.template, args.template_sha256, _read_json(args.calibrated_cost), args.reserve, args.scope,
+            args.declaration, args.output_root, source_revision=args.source_revision, simulator_tree=args.simulator_tree,
+            prior_report=args.prior_report, prior_report_sha256=args.prior_report_sha256)
         _event(None, "declaration_prepared", sha256=digest, path=str(args.declaration))
         return 0
     recovery = approval = None

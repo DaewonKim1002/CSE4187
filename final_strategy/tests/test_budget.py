@@ -584,3 +584,45 @@ def benchmark_main():
 
 if __name__ == "__main__":
     benchmark_main()
+
+
+@pytest.mark.parametrize(("kind", "accepted"), [
+    ("zero", True), ("zero_rounded_bound", True), ("zero_wrong_bound", False),
+    ("adjacent", True), ("two_ulps", False), ("inconsistent_gap", False),
+    ("reversed_bound", False), ("nonfinite_bound", False), ("nonfinite_incumbent", False),
+    ("wrong_objective", False), ("timeout", False), ("solver_failure", False),
+])
+def test_milp_numeric_certificate_bounds(monkeypatch, kind, accepted):
+    import math
+
+    def solve(prepared, config):
+        choices = np.zeros(len(prepared["active"]))
+        choices[0] = 1
+        objective = -math.fsum(float(v) for v, selected in zip(prepared["objective_coefficients"], choices) if selected)
+        incumbent = objective if kind != "wrong_objective" else math.nextafter(objective, -math.inf)
+        bound = math.nextafter(incumbent, -math.inf) if kind != "zero" else incumbent
+        if kind == "two_ulps":
+            bound = math.nextafter(bound, -math.inf)
+        elif kind == "reversed_bound":
+            bound = math.nextafter(incumbent, math.inf)
+        elif kind == "nonfinite_bound":
+            bound = -math.inf
+        gap = abs(incumbent - bound) / abs(incumbent)
+        if kind == "zero_rounded_bound":
+            bound, gap = incumbent + 6 * math.ulp(incumbent), 0.0
+        elif kind == "zero_wrong_bound":
+            bound, gap = incumbent + .01, 0.0
+        if kind == "inconsistent_gap":
+            gap *= 2
+        if kind == "nonfinite_incumbent":
+            incumbent = -math.inf
+        return fake_solver(prepared, config, x=choices, fun=incumbent, mip_dual_bound=bound,
+                           mip_gap=gap, status=1 if kind == "timeout" else 4 if kind == "solver_failure" else 0,
+                           success=kind not in ("timeout", "solver_failure"))
+
+    monkeypatch.setattr(engine, "_solve_milp", solve)
+    summary = run().results["milp"].summary
+    assert summary["accepted_for_planning"] is accepted
+    if kind == "adjacent":
+        assert summary["numeric_optimality_check"] == "adjacent_binary64_bound"
+        assert summary["optimality_gap"] > 0 and summary["gap_within_tolerance"] is False

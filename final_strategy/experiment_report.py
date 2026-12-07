@@ -7,6 +7,8 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 from .experiment_runner import verify_experiment_receipt
+from .experiment_economics import economic_arm_metrics
+from .allocation_objective import NET_VALUE
 from .policy_execution import _publish
 
 
@@ -20,6 +22,13 @@ def _budget_ratio(spend, budget):
 
 def _arm_rows(spec, analysis, manifest):
     rows = []
+    economics = economic_arm_metrics({
+        arm: result | {"planned_revenue_net_proxy": (
+            (manifest["arms"][arm].get("solver_summary") or {}).get("objective_value_exact")
+            or (manifest["arms"][arm].get("solver_summary") or {}).get("expected_net_value")
+        ) if manifest["arms"][arm].get("score_definition_id") == NET_VALUE else None}
+        for arm, result in analysis["by_arm"].items()
+    })
     for arm, strategy in spec["arms"]:
         result = analysis["by_arm"][arm]
         money = result["money"]
@@ -42,6 +51,8 @@ def _arm_rows(spec, analysis, manifest):
             solver_kind=plan["solver_kind"], solver_status=solver.get("solver_status"),
             plan_status=solver.get("status"), accepted_for_planning=plan["accepted_for_planning"],
             solver_time=solver.get("solver_time"), execution_time=solver.get("execution_time"),
+            planning_budget_minor=plan.get("planning_budget", money["budget_minor"]),
+            **{key: value for key, value in economics[arm].items() if key != "purchase_rate_itt"},
         ))
     return rows
 

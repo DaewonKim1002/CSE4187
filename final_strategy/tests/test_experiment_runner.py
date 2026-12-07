@@ -365,3 +365,103 @@ def test_public_execution_does_not_publish_incomplete_result(saved_simulator, tm
         assert not (root / "replay").exists()
     with pytest.raises(ValueError, match="no successful experiment receipt"):
         verify_experiment_receipt(root)
+
+
+def _v2_cost_artifacts(directory):
+    from dataclasses import asdict
+    from final_strategy.coupon_cost_calibration import EDGES, VERSION as CAL_VERSION
+    from final_strategy.experiment_sources import CALIBRATED_COST
+    from final_strategy.extended_coupon_costs import CONFIG, VERSION
+    from final_strategy.policy_search import _fingerprint
+
+    # Archived, coefficient-only fixture. Exercise the production restoration and
+    # cost reproduction without training another model.
+    component = dict(features=["purchase_count_4w"], fill=[0], mean=[0, 0], scale=[1, 1], weights=[.1, 0], intercept=0)
+    document = dict(schema_version=3, version=VERSION, family="extended_linear", config=asdict(CONFIG),
+                    frozen_at="2000-01-01T00:00:00Z",
+                    training=dict(dataset_id="fit", raw_sha256="f"*64, roster=["other"]),
+                    state=dict(send_cost="1", usage=component, discount=component | {"intercept": 4}))
+    model_digest = _fingerprint(document)
+    calibration = dict(schema_version=1, version=CAL_VERSION, base_model_sha256=model_digest,
+                       edges=list(EDGES), bands=[{"factor": "3/2"} for _ in range(len(EDGES) + 1)])
+    calibration_digest = _fingerprint(calibration)
+    model_path, calibration_path = (directory / f"{name}.json" for name in ("model", "calibration"))
+    for path, doc, digest in ((model_path, document, model_digest), (calibration_path, calibration, calibration_digest)):
+        path.write_text(json.dumps({"extended_linear": {"document": doc, "sha256": digest}}), encoding="utf-8")
+    return dict(version=CALIBRATED_COST, family="extended_linear",
+                model_path=str(model_path), model_file_sha256=sha256(model_path.read_bytes()).hexdigest(),
+                model_sha256=model_digest, calibration_path=str(calibration_path),
+                calibration_file_sha256=sha256(calibration_path.read_bytes()).hexdigest(),
+                calibration_sha256=calibration_digest)
+
+
+def test_calibrated_experiment_reuses_verified_baseline(experiment, tmp_path, monkeypatch):
+    from final_strategy.allocation_objective import NET_VALUE
+
+    baseline, _ = experiment
+    digest = sha256((baseline / "receipt.json").read_bytes()).hexdigest()
+    ref = dict(bundle=str(baseline), receipt_sha256=digest)
+    costs = _v2_cost_artifacts(tmp_path)
+    output = tmp_path / "v2"
+
+    def prepare(features, history):
+        batches, options = fixture_inputs(features, history, gross=100)
+        del options["cost_inputs"], options["cost_metadata"]
+        return batches, options
+
+    generate = runner._generate
+    phases = []
+
+    def replay_only(root, *args, **kwargs):
+        phases.append(root.name)
+        assert root == output / "replay"
+        return generate(root, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "_generate", replay_only)
+    receipt = run_experiment(output, spec=SPEC, prepare_inputs=prepare, n_customers=20,
+                             simulator_seed=17, assignment_seed=21, random_seed=29,
+                             budget_per_customer="5", mode="simulation_verification", objective=NET_VALUE,
+                             reserve_percentage=45, calibrated_cost=costs, baseline_source=ref)
+    assert phases == ["replay"] and not (output / "baseline").exists()
+    assert receipt["baseline_source"] == ref and receipt["calibrated_cost"] == costs
+    assert receipt == verify_experiment_receipt(output)
+    first = pd.read_parquet(baseline / "ledgers/assignments.parquet")
+    assert first.equals(pd.read_parquet(output / "ledgers/assignments.parquet"))
+    assert sha256((baseline / "receipt.json").read_bytes()).hexdigest() == digest
+    manifest = json.loads((output / "manifest.json").read_text())
+    for arm, row in manifest["arms"].items():
+        assert row["cost_model_version"] == runner._fingerprint(manifest["cost_provenance"]["metadata"])
+        assert Decimal(row["planning_budget"]) == (0 if arm == "A" else 11)
+        assert Decimal(row["budget"]) == (0 if arm == "A" else 20)
+        assert Decimal(row["expected_cost"]) <= Decimal(row["planning_budget"])
+
+    cost_path = output / "common_costs.parquet"
+    original = cost_path.read_bytes()
+    stored_costs = pd.read_parquet(cost_path)
+    stored_costs.loc[0, "send_cost"] = str(Decimal(stored_costs.loc[0, "send_cost"]) + 1)
+    stored_costs.loc[0, "expected_cost"] = str(Decimal(stored_costs.loc[0, "expected_cost"]) + 1)
+    stored_costs.to_parquet(cost_path, index=False)
+    receipt_path = output / "receipt.json"
+    original_receipt = receipt_path.read_bytes()
+    modified = json.loads(original_receipt)
+    modified["files"]["common_costs.parquet"] = sha256(cost_path.read_bytes()).hexdigest()
+    receipt_path.write_text(json.dumps(modified), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen calibrated costs"):
+        verify_experiment_receipt(output)
+    cost_path.write_bytes(original)
+    receipt_path.write_bytes(original_receipt)
+
+    calibration = tmp_path / "calibration.json"
+    calibration.write_bytes(calibration.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="experiment source SHA-256 differs"):
+        verify_experiment_receipt(output)
+
+
+def test_baseline_reference_rejects_tampering(experiment, tmp_path):
+    from final_strategy.experiment_sources import archived_receipt
+
+    baseline, _ = experiment
+    with pytest.raises(ValueError, match="source SHA-256 differs"):
+        archived_receipt(tmp_path / "new", dict(bundle=str(baseline), receipt_sha256="0"*64))
+    with pytest.raises(ValueError, match="must be separate"):
+        archived_receipt(baseline / "overwrite", dict(bundle=str(baseline), receipt_sha256="0"*64))

@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import erfc, sqrt
 
 from .experiment_analysis import _apply_holm
+from .experiment_economics import economic_arm_metrics
 from .experiment_spec import ARMS, PRIMARY
 
 _Z95 = 1.959963984540054
@@ -82,6 +83,8 @@ def _arm_totals(rows):
         "itt_paid_minor", "send_cost_minor", "itt_coupon_discount_minor", "realized_spend_minor",
         "expected_cost_minor", "budget_minor", "known_spend_minor",
     )}
+    if all("planning_budget_minor" in row for row in rows):
+        money["planning_budget_minor"] = _sum_amount([row["planning_budget_minor"] for row in rows])
     statuses = [row["money"]["realized_budget_status"] for row in rows]
     # Keep the authoritative statuses and never net an overrun against another block.
     return counts | {
@@ -123,6 +126,10 @@ def analyze_verified_blocks(blocks, *, family_alpha):
         "d2_minus_d1_plan_by_block": allocation,
         "d2_minus_d1_plan_expected_net_value": _sum_amount([row["expected_net_value_difference"] for row in allocation]),
         "by_arm": totals,
+        "economic_metrics": economic_arm_metrics({
+            arm: row | {"planned_revenue_net_proxy": row["planned_expected_net_value"]}
+            for arm, row in totals.items()
+        }),
         "n_itt": sum(block["n_itt"] for block in blocks),
         "solver_time_seconds": sum(row["solver"]["solver_time"] or 0
                                    for block in blocks for row in block["arms"].values() if row["solver"]),

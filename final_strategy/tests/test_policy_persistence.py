@@ -232,7 +232,8 @@ def test_official_planning_new_population_and_ips(tmp_path):
     assert report["independent_observations"] == 0 and report["dispatch_authorized"] is False
 
 
-def test_runner_consumes_restored_profile(tmp_path):
+@pytest.mark.parametrize("reserve_percentage", [None, 45])
+def test_runner_consumes_restored_profile(tmp_path, reserve_percentage):
     profile = _round_trip(P0, tmp_path / "policy.json")
     publication = publish_facts(tmp_path / "fixture", "runner", T0)
     features = load_feature_store(publication / "features")
@@ -247,7 +248,14 @@ def test_runner_consumes_restored_profile(tmp_path):
     options["profile"] = profile
     common = _prepare_common(handoff, options)
     assignments = _assign(handoff.roster.customer_id, SPEC, seed=7)
-    _, arms, _, _ = _plan_arms(tmp_path, SPEC, handoff, features, assignments, options, common, Decimal("2"), 7)
+    _, arms, _, _ = _plan_arms(tmp_path, SPEC, handoff, features, assignments, options, common, Decimal("2"), 7,
+                               reserve_percentage)
+    for arm, summary in arms.items():
+        official = Decimal(0) if arm == "A" else Decimal(2) * sum(value[0] == arm for value in assignments.values())
+        assert Decimal(summary["budget"]) == official
+        if reserve_percentage is not None:
+            assert Decimal(summary["planning_budget"]) <= official * Decimal(".55")
+            assert Decimal(summary["expected_cost"]) <= Decimal(summary["planning_budget"])
     for arm in ("D1", "D2"):
         assert arms[arm]["configuration_fingerprint"] == P0.configuration_fingerprint()
         assert arms[arm]["strategy_version"] == P0.version

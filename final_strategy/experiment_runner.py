@@ -6,6 +6,9 @@ arguments (profile, reporting, eligibility, history and cost declarations).
 As with single-policy replay, the same-process callable is trusted.
 """
 from dataclasses import asdict, fields, replace
+from hashlib import sha256
+import inspect
+import json
 from decimal import Context, Decimal, localcontext
 from numbers import Integral
 from pathlib import Path
@@ -23,6 +26,9 @@ from .allocation_objective import GROSS, LEGACY, NET_VALUE, incremental_revenue,
 from .budget import (MAX_DECIMAL_PLACES, Budget, CostMetadata, SolverConfig, _clock, _decimal, _decimal_sum,
                      _execute, _prepare_allocation, _score_sum, _net_value_sum, _ticks)
 from .experiment_analysis import analyze_experiment
+from .experiment_budget import planning_budget, validate_reserve_percentage
+from .experiment_sources import (archived_assignments, baseline_directory, baseline_reference, cost_reference,
+                                 read_archived_baseline, reproduce_costs)
 from .experiment_power import PowerPlan, PowerScenario
 from .experiment_spec import ARMS, ExperimentSpec
 from .experiment_validation import CONTEXT, CONTRACT_VERSION, LEDGERS, _quotas, validate_experiment_run
@@ -188,7 +194,8 @@ def _baseline_arm(arm, rows, safety, limit, metadata, first, random_seed, solver
     return rows, summary
 
 
-def _plan_arms(root, spec, predictors, features, assignments, options, common, per_customer, random_seed):
+def _plan_arms(root, spec, predictors, features, assignments, options, common, per_customer, random_seed,
+               reserve_percentage=None):
     eligibility, costs, priced, metadata, _, safety = common
     roster = predictors.roster
     first = roster.iloc[0]
@@ -208,8 +215,9 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
     audit, summaries, references = [], {}, {}
     for arm, _ in spec.arms:
         ids = {uid for uid, (assigned, _) in assignments.items() if assigned == arm}
-        limit = _decimal(0 if arm == "A" else per_customer * len(ids), "arm budget")
-        _ticks(limit, metadata.decimal_places, "arm budget")
+        official = _decimal(0 if arm == "A" else per_customer * len(ids), "arm budget")
+        _ticks(official, metadata.decimal_places, "arm budget")
+        limit = planning_budget(official, metadata.decimal_places, reserve_percentage)
         scoped = roster.loc[roster.customer_id.isin(ids)].copy()
         scoped["expected_cost"] = scoped.customer_id.map(priced.set_index("customer_id").expected_cost)
         if arm in ("D1", "D2"):
@@ -257,6 +265,8 @@ def _plan_arms(root, spec, predictors, features, assignments, options, common, p
         require(rows.loc[rows.send, "planned_sent_at"].eq(first.as_of_at).all(), f"{arm}: only t0 sends supported")
         expected = _decimal_sum(rows.loc[rows.send, "expected_cost"])
         require(expected <= limit and (arm != "A" or not selected), f"{arm}: invalid budget or No Action selection")
+        if reserve_percentage is not None:
+            summary.update(budget=str(official), planning_budget=str(limit))
         summary.update(model_version=model_version if arm in ("C", "D1", "D2") else "none",
                        cost_model_version=cost_version, expected_cost=str(expected),
                        score_definition_id={"A": "none", "B": "random_candidate_order", "C": "uplift_score"}.get(
@@ -395,7 +405,8 @@ def _official_arm(root, arm, rows, summary, reference, reference_evidence, label
     require(budget == summary["solver_summary"] and budget["decision_fingerprint"] == summary["decision_fingerprint"]
             and budget["configuration_fingerprint"] == summary["configuration_fingerprint"]
             and budget["algorithm"] == summary["solver_kind"] and budget["algorithm_version"] == summary["solver_version"]
-            and _decimal(budget["budget"], "budget") == _decimal(summary["budget"], "budget"),
+            and _decimal(budget["budget"], "budget")
+            == _decimal(summary.get("planning_budget", summary["budget"]), "planning budget"),
             f"{label}: official budget_100 or Solver evidence differs")
     require(meta["classification_reference"] == reference_evidence
             and summary["classification_reference_sha256"] == reference_evidence["sha256"],
@@ -466,9 +477,14 @@ def _read_arm_decisions(root, spec, manifest, assignments, planning, costs, refe
         projected = actual.customer_id.map(costs)
         require(all(pd.notna(cost) and pd.notna(expected) and _decimal(cost, "expected_cost") == expected
                     for cost, expected in zip(actual.expected_cost, projected)), f"{label}/{arm}: wrong selected cost")
-        limit = _decimal(summary["budget"], "budget")
+        official = _decimal(summary["budget"], "budget")
+        reserve = manifest.get("reserve_percentage")
+        limit = planning_budget(official, cost_metadata["decimal_places"], reserve)
+        require(("planning_budget" in summary) == (reserve is not None)
+                and _decimal(summary.get("planning_budget", official), "planning budget") == limit,
+                f"{label}/{arm}: common planning budget differs")
         total = _decimal_sum(_decimal(cost, "expected_cost") for cost in actual.expected_cost)
-        require(limit == (0 if arm == "A" else per_customer * len(ids))
+        require(official == (0 if arm == "A" else per_customer * len(ids))
                 and total == _decimal(summary["expected_cost"], "expected_cost") <= limit,
                 f"{label}/{arm}: inconsistent arm budget or expected cost")
         if arm in ("D1", "D2"):
@@ -538,6 +554,8 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
     selected = receipt["selected_ids"]
     require(manifest.get("allocation_objective") == receipt.get("allocation_objective"),
             f"{label}: allocation objective differs from receipt")
+    require(manifest.get("reserve_percentage") == receipt.get("reserve_percentage"),
+            f"{label}: reserve differs from receipt")
     require(manifest["experiment_id"] == receipt["experiment_id"] == spec.experiment_id
             and manifest["version"] == receipt["experiment_version"] == spec.version
             and manifest["execution_id"] == receipt["execution_id"]
@@ -549,7 +567,17 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
             and manifest["selected_ids"] == selected and manifest["request_sha256"] == receipt["request_sha256"]
             == _fingerprint(selected), f"{label}: inconsistent experiment identity or frozen design")
     prefix = _prefix_options(receipt["generation_inputs"].get("customer_id_prefix"))
-    baseline_data = _read_generation(root / "baseline", manifest["n_customers"], seeds["simulator"], {"mode": "none"}, **prefix)
+    baseline_ref = receipt.get("baseline_source")
+    calibrated = receipt.get("calibrated_cost")
+    for key in ("baseline_source", "calibrated_cost"):
+        require(receipt.get(key) == manifest.get(key), f"{label}: {key} differs from receipt")
+    require(baseline_ref is None or calibrated is not None, "Baseline reuse requires the calibrated V2 contract")
+    archived = None
+    if baseline_ref is None:
+        baseline_data = _read_generation(root / "baseline", manifest["n_customers"], seeds["simulator"],
+                                         {"mode": "none"}, **prefix)
+    else:
+        baseline_data, archived = read_archived_baseline(root, baseline_ref, manifest["n_customers"], seeds, prefix)
     replay_data = _read_generation(root / "replay", manifest["n_customers"], seeds["simulator"],
                                    {"mode": "assign", "customer_ids": selected}, **prefix)
     past, features, history, inputs, baseline, _, _ = baseline_data
@@ -584,6 +612,8 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
     eligible = planning.loc[planning.business_eligible.eq(True), "customer_id"]
     assignments = _assign(eligible, spec, seeds["strategy_assignment"])
     population, assigned = _population_ledgers(features, planning, assignments)
+    if archived is not None:
+        _verify_archived_assignment(baseline_ref, archived, assigned)
     reference = pd.read_parquet(root / "segmentation_reference.parquet")
     scored = planning.loc[planning.status.eq("scored") & planning.customer_id.isin(eligible)]
     _rows(f"{label} common Segmentation roster", scored[list(CONTEXT_COLUMNS)], reference[list(CONTEXT_COLUMNS)])
@@ -594,6 +624,17 @@ def _verify_semantics(root, receipt, manifest, spec, analysis):
     cost_inputs = _aligned(cost_table[list(COST_INPUT_COLUMNS)], COST_INPUT_COLUMNS, features, "experiment costs")
     priced = _price_cost_inputs(cost_inputs, metadata, features.as_of_at.iloc[0])
     _rows(f"{label} common expected cost", _serialized_table(priced), cost_table)
+    if calibrated is not None:
+        _check_calibrated_run(calibrated, receipt.get("allocation_objective"), receipt.get("reserve_percentage"))
+        expected_costs, expected_metadata = reproduce_costs(calibrated, features, history, baseline, inputs)
+        require(_json_value(asdict(expected_metadata)) == manifest["cost_provenance"]["metadata"],
+                f"{label}: calibrated cost metadata differs")
+        # Parquet may widen second-resolution UTC timestamps to milliseconds.
+        # Compare in nanoseconds so this does not discard any source precision.
+        clock_dtype = pd.DatetimeTZDtype(unit="ns", tz="UTC")
+        expected_costs["source_as_of_at"] = expected_costs.source_as_of_at.astype(clock_dtype)
+        recorded_costs = cost_table.assign(source_as_of_at=cost_table.source_as_of_at.astype(clock_dtype))
+        _rows(f"{label} frozen calibrated costs", _serialized_table(expected_costs), recorded_costs)
     decisions = _read_arm_decisions(root, spec, manifest, assignments, planning, priced.set_index("customer_id").expected_cost,
                                     reference, label)
     require(_selection_union(decisions, assignments) == selected, f"{label}: selected/requested roster differs")
@@ -662,17 +703,37 @@ def verify_experiment_receipt(output):
     return receipt
 
 
+def _verify_archived_assignment(ref, receipt, assigned):
+    fields = ["customer_id", "snapshot_id", "arm_id"]
+    source = pd.read_parquet(archived_assignments(ref, receipt), columns=fields)
+    _rows("archived experiment assignment", source, assigned[fields])
+
+
+def _check_calibrated_run(ref, objective, reserve):
+    if ref is not None:
+        require(objective == NET_VALUE and reserve is not None,
+                "calibrated costs require the four-week net value objective and an explicit reserve")
+
+
 def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed, assignment_seed, random_seed,
                    budget_per_customer, mode, config=POPULATION_CONFIG, power_plan=None, training_customer_ids=None,
-                   customer_id_prefix=None, objective=LEGACY):
+                   customer_id_prefix=None, objective=LEGACY, reserve_percentage=None,
+                   calibrated_cost=None, baseline_source=None):
     """Run a simulation contract check and publish the verified five-arm ledger bundle."""
     require(mode == MODE and isinstance(spec, ExperimentSpec), "explicit simulation verification and ExperimentSpec required")
     require(all(type(seed) is int and seed >= 0 for seed in (simulator_seed, assignment_seed, random_seed)),
             "experiment seeds must be nonnegative integers")
     validate_objective(objective)
+    validate_reserve_percentage(reserve_percentage)
     prefix = _prefix_options(customer_id_prefix)
+    _check_calibrated_run(calibrated_cost, objective, reserve_percentage)
+    calibrated = None if calibrated_cost is None else cost_reference(calibrated_cost, Path.cwd())
+    baseline_ref = None if baseline_source is None else baseline_reference(baseline_source, Path.cwd())
+    require(baseline_ref is None or calibrated is not None, "Baseline reuse requires the calibrated V2 contract")
     per_customer = _decimal(budget_per_customer, "budget_per_customer")
     root = Path(output).resolve()
+    if baseline_ref is not None:
+        baseline_directory(root, baseline_ref)
     root.mkdir(parents=True, exist_ok=False)
     started = perf_counter()
     stage = "baseline"
@@ -683,8 +744,18 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
                    causal_interpretation="unverified")
     try:
         settings = EcommerceSimulator(config).config
-        past, features, history, inputs, baseline, untreated, _ = _generate(
-            root / "baseline", settings, n_customers, simulator_seed, {"mode": "none"}, **prefix)
+        seeds = dict(simulator=simulator_seed, strategy_assignment=assignment_seed, random_policy=random_seed)
+        archived = None
+        if baseline_ref is None:
+            baseline_data = _generate(root / "baseline", settings, n_customers, simulator_seed, {"mode": "none"}, **prefix)
+        else:
+            baseline_data, archived = read_archived_baseline(root, baseline_ref, n_customers, seeds, prefix)
+        past, features, history, inputs, baseline, untreated, _ = baseline_data
+        if archived is not None:
+            engine = Path(inspect.getfile(EcommerceSimulator))
+            require(file_sha256(engine) == inputs["simulator_code_sha256"]
+                    and sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest() == inputs["configuration_sha256"],
+                    "archived Baseline Simulator engine or configuration differs")
         require(untreated.treatment.eq(0).all(), "baseline must be untreated")
         stage = "planning"
         batches, options = prepare_inputs(features.copy(deep=True), history.copy(deep=True))
@@ -692,6 +763,11 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
         require(options.get("objective", objective) == objective, "Runner planning objective differs from execution declaration")
         if objective == NET_VALUE:
             options["objective"] = objective
+        if calibrated is not None:
+            require(all(options.get(key) is None for key in ("cost_estimate", "cost_inputs", "cost_metadata")),
+                    "calibrated cost inputs cannot be supplied by the planning callback")
+            costs, metadata = reproduce_costs(calibrated, features, history, baseline, inputs)
+            options.update(cost_inputs=costs[list(COST_INPUT_COLUMNS)], cost_metadata=metadata)
         predictors = adapt_weekly_predictions(features, **batches)
         first = predictors.roster.iloc[0]
         with localcontext(Context(prec=200)):
@@ -700,11 +776,14 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
             eligible = eligibility.loc[eligibility.business_eligible.eq(True), "customer_id"].copy()
             assignments = _assign(eligible, spec, assignment_seed)
             population, assigned = _population_ledgers(features, eligibility, assignments)
+            if archived is not None:
+                _verify_archived_assignment(baseline_ref, archived, assigned)
             (root / "ledgers").mkdir()
             _write_table(population, root / "ledgers/population.parquet")
             _write_table(assigned, root / "ledgers/assignments.parquet")
             decisions, arms, plan_manifests, reference_evidence = _plan_arms(
-                root, spec, predictors, features, assignments, options, common, per_customer, random_seed)
+                root, spec, predictors, features, assignments, options, common, per_customer, random_seed,
+                reserve_percentage)
         excluded = predictors.excluded.set_index("customer_id")
         planning = predictors.roster[[*CONTEXT_COLUMNS, "status", "uplift_score"]].merge(
             eligibility[["customer_id", "business_eligible", "business_reason", "history_complete"]],
@@ -722,7 +801,7 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
         frozen_hashes = {name: file_sha256(root / name) for name in frozen_files}
         receipt.update(baseline=baseline, selected_ids=selected, request_sha256=_fingerprint(selected),
                        official_plan_manifests=plan_manifests, generation_inputs=inputs,
-                       seeds=dict(simulator=simulator_seed, strategy_assignment=assignment_seed, random_policy=random_seed))
+                       seeds=seeds)
         stage = "replay"
         other, after, after_history, replay_inputs, replay, log, source = _generate(
             root / "replay", settings, n_customers, simulator_seed, {"mode": "assign", "customer_ids": selected}, **prefix)
@@ -767,6 +846,12 @@ def run_experiment(output, *, spec, prepare_inputs, n_customers, simulator_seed,
                         model_exclusions=predictors.excluded.to_dict("records"))
         if objective == NET_VALUE:
             manifest["allocation_objective"] = receipt["allocation_objective"] = objective
+        if reserve_percentage is not None:
+            manifest["reserve_percentage"] = receipt["reserve_percentage"] = reserve_percentage
+        if calibrated is not None:
+            manifest["calibrated_cost"] = receipt["calibrated_cost"] = calibrated
+        if baseline_ref is not None:
+            manifest["baseline_source"] = receipt["baseline_source"] = baseline_ref
         if inputs.get("coupon_receipt_contract") == "next_visit_v1":
             manifest["no_session_interpretation"] = "producer_definition_confirmation_pending"
         snapshots = features.set_index("customer_id").snapshot_id

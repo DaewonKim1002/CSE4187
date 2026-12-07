@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Context, Decimal, localcontext
+from fractions import Fraction
 import json
 import math
 import numbers
@@ -22,6 +23,7 @@ from .validation import CONTEXT_COLUMNS, InputValidationError
 
 SCENARIOS = (("budget_050", Decimal("0.5")), ("budget_100", Decimal("1")),
              ("budget_200", Decimal("2")))
+RESERVE_PERCENTAGES = (0, 5, 10, 15, 20, 25, 30)
 SUMMARY_FIELDS = (
     "algorithm", "algorithm_version", "selected_customer_count", "total_expected_cost", "remaining_budget",
     "objective_value", "status", "solver_status", "solver_success", "solver_message", "optimality",
@@ -62,6 +64,25 @@ def build_budget_scenarios(base_budget: Budget, cost_metadata: CostMetadata) -> 
     return budgets
 
 
+def build_reserve_budgets(official_budget, cost_metadata, percentages=RESERVE_PERCENTAGES):
+    """Compute spendable budgets in integer ticks, independently of Decimal context."""
+    if not isinstance(official_budget, Budget) or not isinstance(cost_metadata, CostMetadata):
+        raise InputValidationError("reserve: Budget and CostMetadata required")
+    places = cost_metadata.decimal_places
+    if type(places) is not int or not 0 <= places <= engine.MAX_DECIMAL_PLACES:
+        raise InputValidationError("reserve: invalid precision")
+    if (not isinstance(percentages, (tuple, list)) or not percentages
+            or any(type(p) is not int or p not in RESERVE_PERCENTAGES for p in percentages)
+            or len(set(percentages)) != len(percentages)):
+        raise InputValidationError("reserve: invalid or duplicate reserve percentage")
+    ticks = engine._ticks(engine._decimal(official_budget.amount, "official_budget.amount"), places,
+                          "official_budget.amount")
+    return {
+        f"reserve_{p:03}": replace(official_budget, amount=Decimal(f"{ticks * (100-p) // 100}e-{places}"))
+        for p in percentages
+    }
+
+
 def _reconcile(allocation):
     """Assert that published totals describe the actual customer decisions."""
     summary, rows = allocation.summary, allocation.decisions
@@ -83,7 +104,8 @@ def _reconcile(allocation):
 def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budget: Budget,
                 cost_metadata: CostMetadata, *, dataset_id: str, as_of_at,
                 config: SolverConfig | None = None, algorithm: str = "both", scenarios=None,
-                hybrid_config=None, backend_time_budget=None, net_value=None) -> WhatIfResult:
+                hybrid_config=None, backend_time_budget=None, net_value=None,
+                reserve_percentages=None) -> WhatIfResult:
     """Preflight every defined budget, then independently execute selected IDs.
 
     Input/preflight errors abort before allocation. Returned solver failures are
@@ -100,7 +122,13 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
                 or not math.isfinite(backend_time_budget) or backend_time_budget < 0):
             raise InputValidationError("what_if.backend_time_budget: finite nonnegative seconds require explicit Hybrid backend")
     backend_spent = 0.0
-    definitions = dict(SCENARIOS)
+    reserve_mode = reserve_percentages is not None
+    if reserve_mode:
+        budgets = build_reserve_budgets(base_budget, cost_metadata, reserve_percentages)
+        definitions = {f"reserve_{p:03}": Decimal(f"{100-p}e-2") for p in reserve_percentages}
+    else:
+        definitions = dict(SCENARIOS)
+        budgets = build_budget_scenarios(base_budget, cost_metadata)
     if scenarios is None:
         selected_ids = tuple(definitions)
     else:
@@ -109,7 +137,6 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
         selected_ids = tuple(scenarios)
         if len(set(selected_ids)) != len(selected_ids) or any(item not in definitions for item in selected_ids):
             raise InputValidationError("what_if.scenarios: unknown or duplicate scenario ID")
-    budgets = build_budget_scenarios(base_budget, cost_metadata)
     # All three definitions are validated before execution. Only explicit Hybrid
     # retains call-owned prepared states, without sharing budget-dependent data.
     objective_options = {} if net_value is None else {"net_value": net_value}
@@ -118,14 +145,14 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
         try:
             tick = perf_counter()
             prepared = engine._prepare(segmentation, costs, cost_metadata, budget, dataset_id, as_of_at, **objective_options)
-            if algorithm == "hybrid" and identifier in selected_ids:
+            if (reserve_mode or algorithm == "hybrid") and identifier in selected_ids:
                 prepared_scenarios[identifier] = (prepared, perf_counter()-tick)
         except InputValidationError as exc:
             raise InputValidationError(f"what_if preflight {identifier}: {exc}") from exc
     preflight_time = perf_counter() - started
     results, summaries, decisions, comparisons = {}, [], [], []
     for identifier in selected_ids:
-        if algorithm == "hybrid":
+        if reserve_mode or algorithm == "hybrid":
             prepared, preparation_time = prepared_scenarios.pop(identifier)
             scenario_config = hybrid_config
             if backend_time_budget is not None:
@@ -133,12 +160,19 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
                                            max(0.0, float(backend_time_budget)-backend_spent)))
             result = engine._execute_prepared(prepared, config, algorithm, scenario_config,
                                              preparation_time, perf_counter()-preparation_time)
-            backend_spent += result.metadata["hybrid"].get("backend", {}).get("elapsed_seconds", 0.0)
+            if algorithm == "hybrid":
+                backend_spent += result.metadata["hybrid"].get("backend", {}).get("elapsed_seconds", 0.0)
         else:
             result = engine.optimize_budget(segmentation, costs, budgets[identifier], cost_metadata,
                                             dataset_id=dataset_id, as_of_at=as_of_at, config=config, algorithm=algorithm, **objective_options)
         results[identifier] = result
         prefix = {"scenario_id": identifier, "budget_multiplier": definitions[identifier], "budget": budgets[identifier].amount}
+        if reserve_mode:
+            official = engine._decimal(base_budget.amount, "official_budget.amount")
+            reserve = Fraction(official) - Fraction(prefix["budget"])
+            prefix.update(official_budget=official, planning_budget=prefix["budget"],
+                          reserve_percentage=int(identifier.removeprefix("reserve_")),
+                          reserved_amount=Decimal(f"{int(reserve * 10**cost_metadata.decimal_places)}e-{cost_metadata.decimal_places}"))
         comparison = {**prefix, **deepcopy(result.comparison),
                       "preparation_time": result.metadata["preparation_time"],
                       "scenario_execution_time": result.metadata["total_execution_time"]}
@@ -175,6 +209,10 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
             with localcontext(Context(prec=34)):
                 record["budget_utilization"] = (allocation.summary["total_expected_cost"] / prefix["budget"]
                                                 if allocation.summary["has_valid_solution"] and prefix["budget"] else None)
+                if reserve_mode:
+                    record["official_budget_utilization"] = (
+                        allocation.summary["total_expected_cost"] / official
+                        if allocation.summary["has_valid_solution"] and official else None)
             summaries.append(record)
             frame = allocation.decisions.copy(deep=True)
             for key, value in prefix.items():
@@ -204,6 +242,10 @@ def run_what_if(segmentation: SegmentationResult, costs: pd.DataFrame, base_budg
     if algorithm == "hybrid" and hybrid_config.backend is not None:
         metadata.update(backend_time_budget=backend_time_budget, backend_time_spent=backend_spent,
                         backend_budget_scope="additional attempts only; cleanup/validation may exceed remaining allowance")
+    if reserve_mode:
+        metadata.update(what_if_version="budget-what-if-reserve-v2",
+                        official_budget=engine._decimal(base_budget.amount, "official_budget.amount"),
+                        interpretation="allocations are independent; expected cost does not bound realized cost")
     return WhatIfResult(summary_frame, decision_frame, pd.DataFrame(comparisons), metadata, results)
 
 
@@ -271,12 +313,12 @@ def plot_what_if(result: WhatIfResult):
     for key in CONTEXT:
         if not rows[key].eq(cohort[key]).all():
             raise InputValidationError(f"what_if plot: mixed {key}")
-    ids = [key for key, _ in SCENARIOS if key in set(rows.scenario_id)]
+    ids = result.metadata["executed_scenarios"]
     positions = {key: index for index, key in enumerate(ids)}
     figure = Figure(figsize=(15, 5), layout="constrained")
     axes = figure.subplots(1, 3)
     metrics = (("selected_customer_count", "Selected customers"), ("total_expected_cost", "Expected intervention cost"),
-               ("objective_value", "Selected priority proxy sum"))
+               ("objective_value", "Objective value" if "objective_value_exact" in rows else "Selected priority proxy sum"))
     for axis, (column, title) in zip(axes, metrics):
         for algorithm, color in (("greedy", "#237B9B"), ("milp", "#BD5A27"), ("hybrid", "#487F35")):
             values = rows.loc[rows.algorithm.eq(algorithm)].set_index("scenario_id").reindex(ids)
@@ -301,7 +343,8 @@ def plot_what_if(result: WhatIfResult):
                           marker="o" if algorithm == "greedy" else "s" if proven else "x", linestyle="none",
                           markersize=9 if algorithm == "greedy" else 5,
                           markerfacecolor="none" if algorithm == "greedy" else color)
-        labels = [f"{dict(SCENARIOS)[key] * 100}%\n{result.metadata['scenario_budgets'][key]['budget']}" for key in ids]
+        labels = [f"{result.metadata['scenario_budgets'][key]['budget_multiplier'] * 100}%\n"
+                  f"{result.metadata['scenario_budgets'][key]['budget']}" for key in ids]
         axis.set_xticks(range(len(ids)), labels)
         axis.set(title=title, xlabel="Budget scenario")
         axis.legend(fontsize=8)

@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from .budget import MAX_DECIMAL_PLACES, _clock, _decimal, _ticks
+from .experiment_budget import planning_budget, validate_reserve_percentage
 from .experiment_power import PowerPlan
 from .experiment_spec import ExperimentSpec, _number
 from .inputs import load_feature_store
@@ -344,6 +345,12 @@ def validate_experiment_run(
     _require(strategies["D1"]["solver_kind"] == "greedy" and strategies["D2"]["solver_kind"] == "milp",
              "D1/D2 require Greedy/MILP declarations")
     per_customer = _money(manifest.get("budget_per_customer"), "budget_per_customer")
+    reserve = manifest.get("reserve_percentage")
+    validate_reserve_percentage(reserve)
+    if reserve is not None:
+        provenance = _mapping(manifest.get("cost_provenance"), "cost_provenance")
+        metadata = _mapping(provenance.get("metadata"), "cost_provenance.metadata")
+        places = metadata.get("decimal_places")
     plan = _plan_counts(power_plan, spec, arms)
 
     roster = _ledger(population, "population", manifest, point)
@@ -420,7 +427,14 @@ def validate_experiment_run(
         _require(budget == (0 if arm == "A" else per_customer * summary["itt"]),
                  f"{arm}: budget disagrees with the common per-customer limit")
         expected = summary.pop("expected_ticks")
-        _require(expected <= budget, f"{arm}: selected expected costs exceed budget")
+        spendable = budget
+        _require(("planning_budget" in strategies[arm]) == (reserve is not None),
+                 f"{arm}: missing or unexpected planning budget")
+        if reserve is not None:
+            spendable = _money(planning_budget(Decimal(_amount_string(budget)), places, reserve), "planning budget")
+            _require(spendable == _money(strategies[arm]["planning_budget"], "planning budget"),
+                     f"{arm}: planning budget disagrees with common reserve")
+        _require(expected <= spendable, f"{arm}: selected expected costs exceed budget")
         known_spend = summary["send_cost_minor"] + summary["observed_discount_minor"]
         excess = known_spend * 10**MAX_DECIMAL_PLACES > budget
         summary.update(budget=_amount_string(budget), selected_expected_cost=_amount_string(expected),
