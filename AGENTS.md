@@ -10,6 +10,7 @@
 
 - Declare every third-party library in the root `requirements.txt` only, and record the verified version in `requirements-lock.txt`. Do not add requirements files inside module directories. `simulator/pyproject.toml` remains the simulator package's own declaration, and `final_strategy/requirements-highspy.txt` is the one optional backend.
 - Install from the repository root with `python -m pip install -r requirements.txt -c requirements-lock.txt`. Change a locked version only after reinstalling into a clean virtual environment and running the tests.
+- The Docker image installs only from these two root files; new services in `docker-compose.yml` reuse the same image (`build: .`) instead of their own Dockerfile or install step.
 
 # Configuration
 
