@@ -9,12 +9,15 @@
     python src/main.py --mode all         # simulate, train, uplift, clv, monitor 순서
 
 이미 결과가 있으면 실행하지 않는다. --resume은 끝난 단계를 건너뛰고 이어서 실행하고, --overwrite는 지우고 다시 만든다.
+끝난 단계마다 무엇으로 만들었는지(설정과 데이터)를 <results_dir>/pipeline_state.json에 적는다. --resume은 끝난 단계의
+설정이나 데이터가 그 뒤로 바뀌었으면 아무것도 실행하지 않고 멈춘다.
 
 모델 로직은 여기에 없다. 모드마다 모듈의 명령(python -m ...)을 저장소 루트에서 실행하고, 모듈이 만든 파일을
 models/와 results/로 복사한다. 값의 우선순위는 명령행 인자 > 설정 파일 > 아래 기본값이다.
+--dry-run은 설정만 검사하고(폴더 배치, 필요한 섹션, monitor seed) 실행할 명령과 결과 위치를 보여 준다.
 
-종료 코드: 0 완료, 1 이 파일이 멈춤(설정 오류, 이미 있는 결과, 없는 입력), 3 연결되지 않은 모드,
-모듈 명령이 실패하면 그 명령의 종료 코드.
+종료 코드: 0 완료, 1 이 파일이 멈춤(설정 오류, 이미 있는 결과, 없는 입력, 설정이 바뀐 결과), 2 명령행 사용 오류,
+3 연결되지 않은 모드, 모듈 명령이 실패하면 그 명령의 종료 코드.
 """
 from __future__ import annotations
 
@@ -36,6 +39,11 @@ DEFAULT_CONFIG = ROOT / "config" / "config.yaml"
 PIPELINE = ("simulate", "train", "uplift", "clv", "monitor")   # --mode all의 실행 순서
 MODES = (*PIPELINE, "optimize")
 NOT_CONNECTED = 3
+STATE_FILE = "pipeline_state.json"   # <results_dir>/에 두는 실행 기록
+# 저장소 파일이 있는 최상위 폴더. main.py가 쓰고 지우는 폴더는 이 폴더나 그 상위 폴더가 될 수 없다(테스트가 목록을 확인한다).
+REPOSITORY_DIRS = (".git", ".github", "clv", "common", "config", "dashboard", "data", "docs", "features",
+                   "final_strategy", "retention", "simulator", "src", "tests", "uplift")
+RETENTION_PACKAGE = ROOT / "retention"   # Retention은 이 폴더 안에만 쓴다(retention/pipeline.py의 local_output)
 
 # 설정 파일이 생략했을 때의 값. config/config.yaml의 simulator, monitor, outputs 섹션과 같다(테스트가 확인한다).
 SIMULATOR_DEFAULTS = {
@@ -86,15 +94,35 @@ EXPORTS = {
                     "ab_test_report.json": "ab_test_report.json", "ab_test_report.md": "ab_test_report.md"},
     },
 }
-# --overwrite가 지워도 되는 폴더인지 확인하는 파일. 하나라도 있어야 그 단계의 이전 결과로 본다.
+# 폴더가 이 모드의 이전 결과인지(--overwrite와 --resume이 지워도 되는지) 확인하는 파일. 하나라도 있어야 한다.
+# 중간에 멈춘 실행이 남긴 폴더도 알아보도록 모듈이 처음 쓰는 파일을 넣고, 모듈 밖에서 흔한 이름은 넣지 않는다.
 MARKERS = {
+    # generate와 features는 임시 폴더에 모두 쓴 뒤 폴더 이름을 바꿔 내놓는다. 멈춘 실행은 이 폴더에 아무것도 남기지 않는다.
     "dataset": ("raw.sqlite", "raw.manifest.json"),
     "features": ("feature_store.parquet", "manifest.json"),
+    # retention train도 임시 폴더에서 학습하고 끝나면 출력 폴더와 바꾼다. 멈춘 실행은 빈 출력 폴더만 남긴다.
     "train": ("run_status.json",),
+    # uplift.train은 dataset.parquet을 처음 쓰고 모델, 예측 CSV, evaluation.csv 순서로 쓴다.
     "uplift": ("dataset.parquet", "evaluation.csv"),
-    "clv": ("registry.json", "model_card.json"),
+    # clv run은 항상 학습하는 기준 모델(models/baseline.json)을 처음 쓰고 나머지 모델, reports/, splits.csv,
+    # registry.json, model_card.json 순서로 쓴다(clv/pipeline.py의 train).
+    "clv": ("registry.json", "model_card.json", "models/baseline.json"),
+    # retention evaluate는 evaluated_predictions.parquet을 처음 쓴다(retention/api.py의 evaluate_retention).
     "monitor": ("monitoring_report.json", "evaluation.json", "evaluated_predictions.parquet"),
 }
+# 모드의 명령이 만드는 부분. validate는 피처를 만들기 전에 데이터셋을 확인하므로 features와 함께 다시 실행한다.
+PARTS = {"simulate": ("dataset", "features", "features"), "train": ("work",), "uplift": ("work",), "clv": ("work",),
+         "monitor": ("dataset", "features", "features", "work")}
+KEPT = {"dataset": "[{mode}] 끝난 데이터셋을 그대로 쓴다: {folder}",
+        "features": "[{mode}] 끝난 피처를 그대로 쓴다: {folder}",
+        "work": "[{mode}] 학습이 끝난 작업 폴더에서 결과만 복사한다: {folder}"}
+
+# 실행 기록(pipeline_state.json)에 적는 값과 --resume이 바뀐 것을 알릴 때의 이름.
+CHANGE_LABELS = {"simulator": "simulator 설정", "monitor": "monitor 설정", "data": "data 설정",
+                 "dataset_sha256": "학습 데이터(raw.sqlite)", "retention": "retention 설정", "uplift": "uplift 설정",
+                 "clv": "clv 설정", "retention_model_version": "Retention 모델 버전"}
+MODULE_SECTIONS = {"train": "retention", "uplift": "uplift", "clv": "clv"}
+DATA_KEYS = {"simulate": ("simulator",), "monitor": ("monitor", "simulator")}   # 데이터셋과 피처를 정하는 값
 
 OPTIMIZE_NOT_CONNECTED = """\
 optimize는 아직 연결되지 않았다. 최종 전략(final_strategy)은 이 프로그램이 학습한 모델과 시뮬레이터 데이터만으로는 실행할 수 없다.
@@ -125,6 +153,7 @@ class Settings:
     monitor: dict
     models_dir: Path
     results_dir: Path
+    sections: dict   # 설정 파일의 data, monitor, retention, uplift, clv 섹션 그대로. 파일에 없는 섹션은 키가 없다
 
 
 def _absolute(path) -> Path:
@@ -140,6 +169,11 @@ def _shown(path: Path) -> str:
         return str(path)
 
 
+def _real(path: Path) -> Path:
+    """링크를 따라간 실제 경로. 두 폴더가 같거나 겹치는지 비교할 때 쓴다."""
+    return Path(os.path.normcase(os.path.realpath(path)))
+
+
 def _section(document: dict, name: str, allowed) -> dict:
     section = document.get(name) or {}
     if not isinstance(section, dict):
@@ -147,6 +181,9 @@ def _section(document: dict, name: str, allowed) -> dict:
     unknown = sorted(set(section) - set(allowed))
     if unknown:
         raise MainError(f"알 수 없는 {name} 설정: {unknown}")
+    empty = sorted(key for key, value in section.items() if value is None)
+    if empty:
+        raise MainError(f"{name} 설정에 값이 비어 있는 항목이 있다: {empty}. 기본값을 쓰려면 항목을 지운다")
     return section
 
 
@@ -183,19 +220,60 @@ def load_settings(config_path=DEFAULT_CONFIG, *, customers=None, seed=None, mode
         if value is not None:
             outputs[key] = Path(value).resolve()   # 명령행의 경로는 현재 폴더 기준
     data = document.get("data") or {}
-    if not data.get("dataset_dir") or not data.get("feature_dir"):
+    if not isinstance(data, dict) or not data.get("dataset_dir") or not data.get("feature_dir"):
         raise MainError(f"{_shown(config_path)}에 data.dataset_dir와 data.feature_dir가 필요하다")
+    for name in ("retention", "uplift", "clv"):
+        if document.get(name) is not None and not isinstance(document[name], dict):
+            raise MainError(f"설정의 {name} 섹션은 '항목: 값' 형태여야 한다")
     retention_dir = (document.get("retention") or {}).get("output_dir")
     uplift_dir = (document.get("uplift") or {}).get("output_dir", "uplift/artifacts")
+    if not uplift_dir:
+        raise MainError("uplift.output_dir가 비어 있다. 기본값(uplift/artifacts)을 쓰려면 항목을 지운다")
     settings = Settings(
         config=config_path, dataset_dir=_absolute(data["dataset_dir"]), feature_dir=_absolute(data["feature_dir"]),
         simulator=simulator, retention_dir=_absolute(retention_dir) if retention_dir else None,
         uplift_dir=_absolute(uplift_dir), monitor=monitor, models_dir=_absolute(outputs["models_dir"]),
-        results_dir=_absolute(outputs["results_dir"]))
-    for name in ("models_dir", "results_dir"):
-        if ROOT.is_relative_to(getattr(settings, name)):
-            raise MainError(f"outputs.{name}는 저장소 루트나 그 상위 폴더가 될 수 없다")
+        results_dir=_absolute(outputs["results_dir"]),
+        sections={name: document[name] for name in ("data", "monitor", "retention", "uplift", "clv")
+                  if name in document})
+    _check_layout(settings)
     return settings
+
+
+def owned_folders(settings: Settings) -> dict:
+    """main.py와 모듈이 쓰고 --overwrite, --resume이 지울 수 있는 폴더(설정 항목: 경로)."""
+    folders = {"data.dataset_dir": settings.dataset_dir, "data.feature_dir": settings.feature_dir,
+               "monitor.dataset_dir": settings.monitor["dataset_dir"],
+               "monitor.feature_dir": settings.monitor["feature_dir"],
+               "monitor.output_dir": settings.monitor["output_dir"], "retention.output_dir": settings.retention_dir,
+               "uplift.output_dir": settings.uplift_dir, "outputs.models_dir": settings.models_dir,
+               "outputs.results_dir": settings.results_dir}
+    return {name: path for name, path in folders.items() if path is not None}
+
+
+def _check_layout(settings: Settings) -> None:
+    """main.py가 쓰고 지우는 폴더가 서로 겹치거나 저장소 파일을 덮지 않는지 확인한다.
+
+    겹치면 한 모드의 --overwrite가 다른 모드의 결과나 저장소의 코드를 지울 수 있다.
+    """
+    root, folders = _real(ROOT), owned_folders(settings)
+    real = {name: _real(path) for name, path in folders.items()}
+    for name, folder in real.items():
+        if root.is_relative_to(folder):
+            raise MainError(f"{name}는 저장소 루트나 그 상위 폴더가 될 수 없다: {folders[name]}")
+        for repository_dir in REPOSITORY_DIRS:
+            if (root / repository_dir).is_relative_to(folder):
+                raise MainError(f"{name}는 저장소의 {repository_dir} 폴더나 그 상위 폴더가 될 수 없다: "
+                                f"{_shown(folders[name])}")
+        if folder.is_relative_to(root) and folder.is_dir() and next(folder.rglob("*.py"), None):
+            raise MainError(f"{name}에 소스 코드(.py)가 있다: {_shown(folders[name])}. 결과만 두는 폴더를 적는다")
+    names = list(real)
+    for index, first in enumerate(names):
+        for second in names[index + 1:]:
+            if real[first].is_relative_to(real[second]) or real[second].is_relative_to(real[first]):
+                relation = "같은 폴더다" if real[first] == real[second] else "한쪽이 다른 쪽 안에 있다"
+                raise MainError(f"{first}와 {second}가 {relation}: {_shown(folders[first])}, {_shown(folders[second])}\n"
+                                "한 단계를 다시 만들 때 다른 단계의 결과를 지우지 않도록 겹치지 않는 폴더를 적는다.")
 
 
 def work_dir(mode: str, settings: Settings) -> Path:
@@ -281,30 +359,60 @@ def _present(path: Path) -> bool:
     return path.is_file() or path.is_dir() and any(path.iterdir())
 
 
-def _removal_plan(mode: str, settings: Settings) -> list[Path]:
-    """--overwrite가 지울 대상. 이 모드의 이전 결과로 보이지 않는 폴더가 있으면 아무것도 지우지 않고 멈춘다."""
+def _check_deletable(path: Path) -> None:
+    """지우기 전에 확인한다. 링크는 가리키는 곳을 지울 수 있고, 소스 코드나 .git이 있는 폴더는 결과 폴더가 아니다."""
+    if path.is_symlink() or path.is_junction():
+        raise MainError(f"{_shown(path)}: 링크라서 지우지 않는다. 링크가 가리키는 곳을 확인해 직접 정리한다")
+    if path.is_dir() and (next(path.glob("*.py"), None) or (path / ".git").exists()):
+        raise MainError(f"{_shown(path)}: 소스 코드나 .git이 있는 폴더라서 지우지 않는다")
+
+
+def _delete(path: Path) -> None:
+    """이전 결과 하나를 지운다. 폴더는 안을 모두 지운 뒤 폴더 자체를 지운다."""
+    _check_deletable(path)
+    if not path.is_dir():
+        path.unlink()
+        return
+
+    def keep_mount_point(function, failed, error):
+        # Docker의 bind mount 같은 마운트 지점은 안을 비워도 폴더 자체는 지울 수 없다. 빈 폴더로 두면 모듈이 그대로 쓴다.
+        # 안의 파일이나 폴더를 지우지 못하면 멈춘다.
+        if function is not os.rmdir or Path(failed) != path:
+            raise error
+
+    shutil.rmtree(path, onexc=keep_mount_point)
+
+
+def _removal_plan(mode: str, settings: Settings, keep=frozenset()) -> list[Path]:
+    """--overwrite와 --resume이 지울 대상(keep의 부분은 남긴다). 이 모드의 이전 결과로 보이지 않거나 지울 수 없는
+    폴더가 있으면 아무것도 지우지 않고 멈춘다."""
     def recognised(folder, markers):
         if not _present(folder):
             return []
         if not folder.is_dir() or not any((folder / name).exists() for name in markers):
             raise MainError(f"{_shown(folder)}: {mode}의 이전 결과로 보이지 않아 지우지 않는다. "
                             "내용을 확인해 직접 지우거나 설정의 경로를 바꾼다")
+        _check_deletable(folder)
         return [folder]
 
     plan = []
     if data_dirs(mode, settings):
         dataset_dir, feature_dir = data_dirs(mode, settings)
-        plan += recognised(dataset_dir, MARKERS["dataset"]) + recognised(feature_dir, MARKERS["features"])
+        plan += [] if "dataset" in keep else recognised(dataset_dir, MARKERS["dataset"])
+        plan += [] if "features" in keep else recognised(feature_dir, MARKERS["features"])
     if mode not in EXPORTS:
         return plan
     spec = EXPORTS[mode]
-    plan += recognised(work_dir(mode, settings), MARKERS[mode])
+    plan += [] if "work" in keep else recognised(work_dir(mode, settings), MARKERS[mode])
     versions = settings.models_dir / spec["module"]
     if spec["models"] and versions.is_file():
         raise MainError(f"{_shown(versions)}: 폴더가 아니다")
     for folder in sorted(versions.iterdir()) if spec["models"] and versions.is_dir() else []:
         plan += recognised(folder, spec["models"])
-    return plan + [path for path in result_files(mode, settings) if path.is_file()]
+    files = [path for path in result_files(mode, settings) if path.is_file()]
+    for path in files:
+        _check_deletable(path)
+    return plan + files
 
 
 def _model_version(mode: str, folder: Path) -> str:
@@ -323,13 +431,21 @@ def _model_version(mode: str, folder: Path) -> str:
     return name
 
 
+def _work_version(mode: str, settings: Settings) -> str | None:
+    """작업 폴더의 모델 버전. 읽을 수 없으면 None."""
+    try:
+        return _model_version(mode, work_dir(mode, settings))
+    except (OSError, KeyError, StopIteration, ValueError, TypeError, MainError):
+        return None
+
+
 def export_plan(mode: str, settings: Settings) -> list[tuple[Path, Path]]:
     """학습이 끝난 작업 폴더에서 (원본, 복사할 위치) 목록을 만든다. 모듈이 만들지 않은 파일이 있으면 멈춘다."""
     spec, folder, plan = EXPORTS[mode], work_dir(mode, settings), []
     if spec["models"]:
         try:
             version = _model_version(mode, folder)
-        except (OSError, KeyError, StopIteration, ValueError) as error:
+        except (OSError, KeyError, StopIteration, ValueError, TypeError) as error:
             raise MainError(f"{_shown(folder)}: 모델 버전을 읽지 못했다({error!r})") from error
         model_dir = settings.models_dir / spec["module"] / version
         plan = [(folder / name, model_dir / name) for name in spec["models"]]
@@ -370,29 +486,95 @@ def _command_text(argv: list[str]) -> str:
     return shlex.join(["python", *argv[1:]])
 
 
-def _check_inputs(modes, settings: Settings) -> None:
+# --- 실행 전 확인 ---
+
+def _check_modes(modes, settings: Settings) -> None:
+    """설정만 보고 알 수 있는 문제를 실행 전에 찾는다. --dry-run도 이 확인을 한다."""
+    for mode, section in (("train", "retention"), ("monitor", "retention"), ("clv", "clv")):
+        # Retention은 retention 섹션이 없으면 파일 전체를, CLV는 clv 섹션이 없으면 파일 전체를 자기 설정으로 읽어
+        # 실행 중에 멈춘다. Uplift는 uplift 섹션이 없으면 코드 기본값으로 실행하므로 확인하지 않는다.
+        if mode in modes and section not in settings.sections:
+            raise MainError(f"{_shown(settings.config)}에 {section} 섹션이 없다. {mode}에 필요하다.")
+    if any(mode in modes for mode in ("train", "monitor")) and settings.retention_dir is None:
+        raise MainError("설정에 retention.output_dir가 필요하다")
+    for mode, name, folder in (("train", "retention.output_dir", settings.retention_dir),
+                               ("monitor", "monitor.output_dir", settings.monitor["output_dir"])):
+        if mode in modes and not _real(folder).is_relative_to(_real(RETENTION_PACKAGE)):
+            raise MainError(f"{name}는 retention/ 안이어야 한다: {_shown(folder)}. Retention 모듈은 retention/ 안에만 쓴다.")
+
+
+def _check_seed(modes, settings: Settings) -> None:
+    """monitor가 학습에 쓰지 않은 seed로 평가하는지 확인한다.
+
+    이번 실행이 데이터를 새로 만들지 않으면 지금 있는 학습 데이터의 manifest에 적힌 seed와 비교한다.
+    """
+    if "monitor" not in modes:
+        return
+    seed, source = settings.simulator["seed"], "simulator.seed"
+    manifest = settings.dataset_dir / "raw.manifest.json"
+    if "simulate" not in modes and manifest.is_file():
+        try:
+            seed = json.loads(manifest.read_text(encoding="utf-8"))["metadata"]["seed"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise MainError(f"{_shown(manifest)}에서 생성 seed를 읽지 못했다({error!r})") from error
+        source = f"학습 데이터의 생성 seed({_shown(manifest)})"
+    if settings.monitor["seed"] == seed:
+        raise MainError(f"monitor.seed는 {source}와 달라야 한다(둘 다 {seed}). 학습에 쓰지 않은 실행으로 평가한다.")
+
+
+def _retention_lock(settings: Settings) -> Path:
+    """retention train이 학습하는 동안 두는 잠금 파일(retention/pipeline.py의 train: <output_dir>.lock)."""
+    out = Path(os.path.realpath(settings.retention_dir))
+    return out.parent / (out.name + ".lock")
+
+
+def _check_inputs(plan, settings: Settings) -> None:
     """실행할 모드가 앞 단계의 결과를 읽을 수 있는지 확인한다. 같은 실행에서 만들 결과는 확인하지 않는다."""
-    if "simulate" not in modes and any(mode in ("train", "uplift", "clv") for mode in modes):
+    todo = {mode: keep for mode, keep, _ in plan}
+    if "simulate" not in todo and any(mode in todo for mode in ("train", "uplift", "clv")):
         missing = [path for path in (settings.dataset_dir / "raw.sqlite", settings.feature_dir / "feature_store.parquet")
                    if not path.is_file()]
         if missing:
             raise MainError("시뮬레이터 데이터가 없다: " + ", ".join(map(_shown, missing))
                             + "\n먼저 python src/main.py --mode simulate를 실행하거나 설정의 data 경로를 맞춘다.")
-    if "monitor" in modes:
-        if settings.monitor["seed"] == settings.simulator["seed"]:
-            raise MainError("monitor.seed는 simulator.seed와 달라야 한다. 학습에 쓰지 않은 실행으로 평가한다.")
-        bundle = work_dir("train", settings) / "bundle.joblib"
-        if "train" not in modes and not bundle.is_file():
-            raise MainError(f"Retention 모델이 없다: {_shown(bundle)}\n먼저 python src/main.py --mode train을 실행한다.")
+    bundle = work_dir("train", settings) / "bundle.joblib" if "monitor" in todo else None
+    if bundle and "train" not in todo and not bundle.is_file():
+        raise MainError(f"Retention 모델이 없다: {_shown(bundle)}\n먼저 python src/main.py --mode train을 실행한다.")
+    if "train" in todo and "work" not in todo["train"] and _retention_lock(settings).exists():
+        raise MainError(f"Retention 학습의 잠금 파일이 있다: {_shown(_retention_lock(settings))}\n"
+                        "학습이 중간에 멈추면 이 파일이 남는다. 다른 학습이 실행 중이 아니면 이 파일을 지우고 다시 실행한다.")
+
+
+# --- 끝난 단계와 실행 기록 ---
+
+def finished_parts(mode: str, settings: Settings) -> set:
+    """모듈이 마지막 파일까지 쓴 것이 파일만으로 확인되는 부분. --resume은 이 부분을 다시 만들지 않는다."""
+    done = set()
+    if data_dirs(mode, settings):
+        dataset_dir, feature_dir = data_dirs(mode, settings)
+        # generate와 features는 임시 폴더에 다 쓴 뒤 폴더 이름을 바꿔 내놓는다(simulator/src/simulate/v4의
+        # simulator/engine.py save, storage.py materialize_features). 파일이 있으면 끝난 폴더다.
+        if all((dataset_dir / name).is_file() for name in MARKERS["dataset"]):
+            done.add("dataset")
+            if all((feature_dir / name).is_file() for name in MARKERS["features"]):
+                done.add("features")
+    if mode == "train":
+        # retention train은 임시 폴더에 run_status.json(complete)까지 쓰고 나서 출력 폴더와 바꾼다(retention/pipeline.py).
+        try:
+            status = json.loads((work_dir(mode, settings) / "run_status.json").read_text(encoding="utf-8"))
+            if status["status"] == "complete":
+                done.add("work")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    # uplift.train(evaluation.csv), clv run(clv_predictions.csv), retention evaluate(ab_test_report.md)는 마지막 파일을
+    # 제자리에 바로 쓴다. 쓰다가 멈추면 일부만 쓴 마지막 파일이 남을 수 있어 끝났는지 파일로 알 수 없다. 다시 만든다.
+    return done
 
 
 def complete(mode: str, settings: Settings) -> bool:
     """이 모드가 끝까지 실행돼 결과가 모두 있는가(--resume이 건너뛰는 조건)."""
-    if data_dirs(mode, settings):
-        dataset_dir, feature_dir = data_dirs(mode, settings)
-        if not all((dataset_dir / name).is_file() for name in MARKERS["dataset"]) \
-                or not all((feature_dir / name).is_file() for name in MARKERS["features"]):
-            return False
+    if not set(PARTS[mode]) - {"work"} <= finished_parts(mode, settings):
+        return False
     if mode not in EXPORTS:
         return True
     try:
@@ -402,9 +584,157 @@ def complete(mode: str, settings: Settings) -> bool:
     return all(path.exists() for path in (*targets, *result_files(mode, settings)))
 
 
+def built_from(mode: str, settings: Settings) -> dict:
+    """이 단계의 결과를 정하는 값. 단계가 끝나면 pipeline_state.json에 적고, --resume이 지금 값과 비교한다."""
+    sections = settings.sections
+    if mode == "simulate":
+        value = {"simulator": settings.simulator}
+    elif mode == "monitor":
+        value = {"monitor": {**MONITOR_DEFAULTS, **(sections.get("monitor") or {})},
+                 "simulator": {key: item for key, item in settings.simulator.items()
+                               if key not in ("seed", "customers")},
+                 "retention_model_version": _work_version("train", settings)}
+    else:
+        try:   # 학습 데이터의 식별값: 시뮬레이터가 raw.manifest.json에 적은 raw.sqlite의 SHA-256
+            manifest = json.loads((settings.dataset_dir / "raw.manifest.json").read_text(encoding="utf-8"))
+            dataset = manifest["database_sha256"]
+        except (OSError, ValueError, KeyError, TypeError):
+            dataset = None
+        section = MODULE_SECTIONS[mode]
+        value = {"dataset_sha256": dataset, "data": sections.get("data"), section: sections.get(section)}
+    return json.loads(json.dumps(value, sort_keys=True, default=str))
+
+
+def read_state(settings: Settings) -> dict:
+    path = settings.results_dir / STATE_FILE
+    if not path.exists():
+        return {}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        state = error
+    if not isinstance(state, dict):
+        raise MainError(f"실행 기록을 읽지 못했다: {_shown(path)}. 이 파일을 지우면 기록이 없는 결과로 다룬다")
+    return state
+
+
+def _save_state(settings: Settings, mode: str, built: dict | None = None, **extra) -> None:
+    """이 단계의 기록을 바꾼다. built가 비어 있으면 기록을 지운다."""
+    path = settings.results_dir / STATE_FILE
+    state = read_state(settings)
+    if built:
+        state[mode] = {"built_from": built, **extra}
+    elif state.pop(mode, None) is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _record(mode: str, settings: Settings, state: dict) -> dict | None:
+    """지금 결과에 해당하는 기록. 기록이 없거나 다른 결과의 기록이면 None."""
+    entry = state.get(mode)
+    if not isinstance(entry, dict) or not isinstance(entry.get("built_from"), dict):
+        return None
+    # Retention 모델 버전은 학습마다 새로 정해진다. 버전이 다르면 작업 폴더는 이 기록 뒤에 따로 학습한 결과다.
+    if mode == "train" and entry.get("model_version") != _work_version("train", settings):
+        return None
+    return entry["built_from"]
+
+
+def _kept_keys(mode: str, keep, current: dict) -> tuple:
+    """남겨 두는 부분을 정하는 기록 항목."""
+    if "work" in keep:
+        return tuple(current)
+    return DATA_KEYS[mode] if "dataset" in keep else ()
+
+
+def _changed(record: dict | None, current: dict, keys=None) -> list[str]:
+    """기록과 지금 값이 다른 항목의 이름. 기록에 없는 항목은 비교하지 않는다."""
+    if record is None:
+        return []
+    return [CHANGE_LABELS[key] for key in (current if keys is None else keys)
+            if key in record and record[key] != current[key]]
+
+
+def _plan(modes, settings: Settings, *, overwrite: bool, resume: bool):
+    """실행할 단계, 각 단계에서 남길 부분과 그 기록을 정한다. 멈출 이유는 아무것도 실행하기 전에 모두 확인한다."""
+    state, plan, skipped, stale = read_state(settings), [], [], []
+    for mode in modes:
+        keep, record = frozenset(), _record(mode, settings, state)
+        # --resume: 끝난 단계는 건너뛴다. 끝나지 않은 첫 단계는 끝난 부분(데이터셋, 피처, 학습이 끝난 Retention 작업
+        # 폴더)을 두고 나머지만 실행한다. 그 뒤 단계는 앞 단계의 결과를 읽으므로 모두 다시 만든다.
+        # 끝난 부분이 기록과 다른 설정이나 데이터로 만들어졌으면 다시 만들지 않고 멈춘다.
+        if resume and not plan:
+            current = built_from(mode, settings)
+            if complete(mode, settings):
+                changed = _changed(record, current)
+                (stale if changed else skipped).append((mode, changed))
+                continue
+            keep = frozenset(finished_parts(mode, settings))
+            changed = _changed(record, current, _kept_keys(mode, keep, current))
+            if changed:
+                stale.append((mode, changed))
+        existing = [path for path in outputs(mode, settings) if _present(path)]
+        if existing and not (overwrite or resume):
+            raise MainError(f"이미 결과가 있어 멈춘다({mode}):\n" + "\n".join("  " + _shown(path) for path in existing)
+                            + "\n이어서 실행하려면 --resume, 지우고 다시 만들려면 --overwrite를 붙이거나 설정의 경로를 바꾼다.")
+        _removal_plan(mode, settings, keep)   # 지울 수 없는 폴더가 있으면 아무것도 실행하기 전에 멈춘다
+        plan.append((mode, keep, record))
+    if stale:
+        raise MainError("끝난 단계의 결과가 지금과 다른 설정이나 데이터로 만들어져 이어서 실행하지 않는다(--resume). "
+                        "단계별로 바뀐 것:\n" + "\n".join(f"  {mode}: {', '.join(changed)}" for mode, changed in stale)
+                        + f"\n기록: {_shown(settings.results_dir / STATE_FILE)}\n"
+                        "다시 만들려면 그 모드를 --overwrite로 실행하고(--mode all --overwrite는 모든 단계를 다시 만든다), "
+                        "이전 결과를 쓰려면 바뀐 설정을 되돌린다.")
+    return plan, [mode for mode, _ in skipped]
+
+
+def _run_mode(mode: str, keep, record, settings: Settings, again: bool, runner) -> int:
+    if not keep:
+        _save_state(settings, mode)   # 지우고 다시 만드는 단계의 이전 기록은 지운다
+    for path in _removal_plan(mode, settings, keep) if again else []:
+        try:
+            _delete(path)
+        except OSError as error:
+            raise MainError(f"{_shown(path)}: 지우지 못해 멈춘다({error})") from error
+    folders = dict(zip(("dataset", "features"), data_dirs(mode, settings)))
+    for part in ("dataset", "features", "work"):
+        if part in keep:
+            folder = folders.get(part) or work_dir(mode, settings)
+            print(KEPT[part].format(mode=mode, folder=_shown(folder)), flush=True)
+    for part, argv in zip(PARTS[mode], commands(mode, settings)):
+        if part in keep:
+            continue
+        print(f"[{mode}] $ {_command_text(argv)}", flush=True)
+        code = runner(argv)
+        if code:
+            print(f"[{mode}] 실패(종료 코드 {code}): {_command_text(argv)}", file=sys.stderr)
+            return code
+        if part == "dataset":   # 피처에서 멈춰도 --resume이 남길 데이터셋이 무엇으로 만들어졌는지 안다
+            current = built_from(mode, settings)
+            _save_state(settings, mode, {key: current[key] for key in DATA_KEYS[mode]})
+    extra = {}
+    if mode in EXPORTS:
+        copied = export(mode, settings)
+        if mode == "clv":
+            copied.append(settings.results_dir / "clv_predictions.csv")
+        print(f"[{mode}] 결과:\n" + "\n".join("  " + _shown(path) for path in copied), flush=True)
+        if mode == "train":
+            extra["model_version"] = _work_version(mode, settings)
+    built = built_from(mode, settings)
+    for key in _kept_keys(mode, keep, built) if record is None else ():
+        built.pop(key)   # 기록 없이 받아들인 부분은 무엇으로 만들었는지 모르므로 적지 않는다
+    _save_state(settings, mode, built, **extra)
+    return 0
+
+
 def run(modes, settings: Settings, *, overwrite=False, resume=False, dry_run=False, runner=run_command) -> int:
-    """모드를 순서대로 실행한다. 시작 전에 모든 모드의 결과 위치와 입력을 확인하고, 첫 실패에서 멈춘다."""
+    """모드를 순서대로 실행한다. 시작 전에 모든 모드의 설정, 결과 위치와 입력을 확인하고, 첫 실패에서 멈춘다."""
+    _check_modes(modes, settings)
     if dry_run:
+        _check_seed(modes, settings)
         for mode in modes:
             print(f"[{mode}]")
             for argv in commands(mode, settings):
@@ -412,33 +742,15 @@ def run(modes, settings: Settings, *, overwrite=False, resume=False, dry_run=Fal
             for path in outputs(mode, settings):
                 print("  -> " + _shown(path) + ("/<버전>/" if path.parent == settings.models_dir else ""))
         return 0
-    todo = []
-    for mode in modes:
-        # --resume: 끝난 단계는 건너뛴다. 끝나지 않은 단계부터는 뒤 단계도 그 결과를 읽으므로 모두 다시 만든다.
-        if resume and not todo and complete(mode, settings):
-            print(f"[{mode}] 이미 끝나 건너뛴다", flush=True)
-            continue
-        existing = [path for path in outputs(mode, settings) if _present(path)]
-        if existing and not (overwrite or resume):
-            raise MainError(f"이미 결과가 있어 멈춘다({mode}):\n" + "\n".join("  " + _shown(path) for path in existing)
-                            + "\n이어서 실행하려면 --resume, 지우고 다시 만들려면 --overwrite를 붙이거나 설정의 경로를 바꾼다.")
-        _removal_plan(mode, settings)   # 지울 수 없는 폴더가 있으면 아무것도 실행하기 전에 멈춘다
-        todo.append(mode)
-    _check_inputs(todo, settings)
-    for mode in todo:
-        for path in _removal_plan(mode, settings) if overwrite or resume else []:
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
-        for argv in commands(mode, settings):
-            print(f"[{mode}] $ {_command_text(argv)}", flush=True)
-            code = runner(argv)
-            if code:
-                print(f"[{mode}] 실패(종료 코드 {code}): {_command_text(argv)}", file=sys.stderr)
-                return code
-        if mode in EXPORTS:
-            copied = export(mode, settings)
-            if mode == "clv":
-                copied.append(settings.results_dir / "clv_predictions.csv")
-            print(f"[{mode}] 결과:\n" + "\n".join("  " + _shown(path) for path in copied), flush=True)
+    plan, skipped = _plan(modes, settings, overwrite=overwrite, resume=resume)
+    _check_seed([mode for mode, _, _ in plan], settings)
+    _check_inputs(plan, settings)
+    for mode in skipped:
+        print(f"[{mode}] 이미 끝나 건너뛴다", flush=True)
+    for mode, keep, record in plan:
+        code = _run_mode(mode, keep, record, settings, overwrite or resume, runner)
+        if code:
+            return code
     return 0
 
 
@@ -460,9 +772,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--budget", type=_budget, help="optimize의 총예산")
     again = parser.add_mutually_exclusive_group()
     again.add_argument("--resume", action="store_true",
-                       help="끝난 단계는 건너뛰고, 끝나지 않은 단계부터 다시 만든다")
+                       help="끝난 단계는 건너뛰고, 끝나지 않은 단계부터 다시 만든다. 끝난 단계의 설정이나 데이터가 "
+                            "바뀌었으면 멈춘다")
     again.add_argument("--overwrite", action="store_true", help="이 모드의 이전 결과를 지우고 다시 만든다")
-    parser.add_argument("--dry-run", action="store_true", help="실행할 명령과 결과 위치만 보여 준다")
+    parser.add_argument("--dry-run", action="store_true", help="설정을 검사하고 실행할 명령과 결과 위치만 보여 준다")
     parser.add_argument("--customers", type=int, help="simulate의 고객 수(설정의 simulator.customers)")
     parser.add_argument("--seed", type=int, help="simulate의 생성 seed(설정의 simulator.seed)")
     parser.add_argument("--models-dir", type=Path, help="설정의 outputs.models_dir")

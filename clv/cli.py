@@ -52,7 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     _inputs(train, weekly_required=False)
     train.add_argument("--output", type=Path, default=Path("results/clv"))
     train.add_argument("--config", type=Path, help="JSON or YAML settings (a 'clv:' section is allowed). With the shared "
-                       "config/config.yaml, --weekly and --ledger default to data.feature_dir and data.dataset_dir")
+                       "config/config.yaml, an omitted --weekly defaults to data.feature_dir and then an omitted "
+                       "--ledger to data.dataset_dir")
     train.add_argument("--cutoff", help="training cutoff t0 (Asia/Seoul Monday), default: most eligible customers")
     train.add_argument("--overwrite", action="store_true", help="replace a bundle already in --output")
     train.add_argument("--require-gross-4w", action="store_true",
@@ -114,14 +115,22 @@ def _customer_ids(path: Path | None):
 
 
 def _fill_inputs(parser, args) -> None:
-    """``train``, ``run``에서 생략한 ``--weekly``, ``--ledger``를 설정 파일의 ``data`` 섹션으로 채운다(명령행이 우선)."""
-    data = load_data_paths(args.config)
-    if args.weekly is None:
-        args.weekly = data.get("feature_dir")
-    if args.ledger is None:
-        args.ledger = data.get("dataset_dir")
+    """``train``, ``run``에서 생략한 ``--weekly``를 설정 파일의 ``data.feature_dir``로 채운다.
+
+    ``data`` 섹션은 한 쌍으로 쓴다. ``--weekly``를 명령행에 주면 설정 파일의 ``data``를 읽지 않고(원장은
+    ``--ledger``로만 받는다), ``--weekly``를 설정 파일에서 채우면 생략한 ``--ledger``도 ``data.dataset_dir``로 채운다.
+    """
+    if args.weekly is not None:
+        return
+    try:
+        data = load_data_paths(args.config)
+    except OSError as error:
+        parser.error(f"argument --config: cannot read {str(args.config)!r}: {error.strerror or error}")
+    args.weekly = data.get("feature_dir")
     if args.weekly is None:
         parser.error("the following arguments are required: --weekly (or data.feature_dir in --config)")
+    if args.ledger is None:
+        args.ledger = data.get("dataset_dir")
 
 
 def main(argv=None) -> dict:

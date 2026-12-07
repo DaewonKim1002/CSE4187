@@ -21,6 +21,8 @@
 
 - `src/main.py` is the single entry point (`python src/main.py --mode ...`). It runs the modules' existing commands from the repository root and copies their outputs into `models/` and `results/`; keep model logic in the modules.
 - Make every new pipeline step reachable from a `--mode` of `src/main.py`, with its outputs under the re-run rule (stop on existing results; `--resume` skips finished steps, `--overwrite` rebuilds) and covered by `tests/test_main.py`. Keys that `src/main.py` reads go in the `simulator`, `monitor` and `outputs` sections of `config/config.yaml`.
+- `--resume` refuses a finished step whose inputs changed, using the record in `<results_dir>/pipeline_state.json`. When a step gains a setting or input that changes its results, add it to `built_from` in `src/main.py`. When a module changes the file it writes first or last, update `MARKERS` (which folders `--overwrite` and `--resume` may delete) and `finished_parts` (what `--resume` keeps).
+- Folders that `src/main.py` writes must not overlap each other or the repository's source folders; Retention writes only inside `retention/`. `src/main.py` checks this when it loads the settings.
 
 # Simulator validation gate
 

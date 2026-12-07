@@ -179,14 +179,16 @@ def _read_settings(path: str | Path) -> dict:
 def load_config(path: str | Path | None = None) -> CLVConfig:
     """JSON 또는 YAML에서 설정을 읽는다. 경로가 없거나 파일이 비면 기본값.
 
-    공용 설정 파일(``config/config.yaml``)처럼 ``clv:`` 섹션이 있으면 그 섹션만 읽고(비어 있으면 기본값),
-    섹션이 없으면 파일 전체를 CLV 설정으로 본다.
+    공용 설정 파일(``config/config.yaml``)처럼 ``clv:`` 섹션이 있으면 그 섹션만 읽고(빈 mapping이면 기본값,
+    mapping이 아니면 ValueError), 섹션이 없으면 파일 전체를 CLV 설정으로 본다.
     """
     if path is None:
         return CLVConfig()
     values = _read_settings(path)
     if isinstance(values, dict) and "clv" in values:
-        values = values["clv"] or {}
+        values = values["clv"]
+        if not isinstance(values, dict):
+            raise ValueError(f"the clv section must be a mapping of CLV settings ({{}} for the defaults), got {values!r}")
     return CLVConfig.from_dict(values)
 
 

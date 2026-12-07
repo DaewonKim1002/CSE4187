@@ -1,6 +1,6 @@
 # 전 모듈 공용 설정. `python src/main.py --mode ...`가 이 파일을 읽고, 각 모듈에도 `--config config/config.yaml`로 넘긴다.
 # 우선순위: 명령행 인자 > 이 파일 > 코드 기본값. 경로는 저장소 루트 기준이다.
-# 각 모듈은 `data`와 자기 섹션만 읽는다. `simulator`, `outputs`는 src/main.py가 읽는다. 설명은 config/readme.md.
+# 각 모듈은 `data`와 자기 섹션만 읽는다. `simulator`, `monitor`, `outputs`는 src/main.py가 읽는다. 설명은 config/readme.md.
 
 data:                              # 시뮬레이터 실행 하나의 출력. 모든 모듈이 같은 실행을 읽는다
   dataset_dir: data/dataset        # raw.sqlite, raw.manifest.json (v4 generate --output)

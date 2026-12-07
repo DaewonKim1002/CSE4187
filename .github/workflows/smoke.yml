@@ -1,6 +1,7 @@
 # End-to-end smoke test: one small simulator dataset feeds Uplift, Retention and CLV.
 # Checks that the modules still connect, not model quality (200 customers is too few for that).
-# The entry-point step then repeats the whole run through src/main.py.
+# The entry-point step then repeats the whole run through src/main.py and checks that it
+# reproduces the direct module runs on the same data.
 # The docker job runs the same small pipeline through docker-compose.yml.
 name: smoke
 
@@ -60,6 +61,9 @@ jobs:
           # requirements.txt names the PyTorch CPU index, so torch is the CPU build.
           python -m pip install -r requirements.txt -c requirements-lock.txt
           python -m pip check
+
+      - name: Tests - src/main.py
+        run: python -m pytest -q tests
 
       - name: Simulator - generate, validate, features
         run: |
@@ -157,6 +161,20 @@ jobs:
               clv = pd.read_csv(run / "results/clv_predictions.csv")
               if len(clv) != n or not clv.is_high_value_customer.any():
                   errors.append("clv predictions: wrong row count or no top-20% flag")
+          # main.py generated the same data as the direct runs above (same size, seed and simulator settings) and
+          # ran the same module commands, so the results match. CLV's model_version hashes registry.json, which
+          # records the run time and input paths.
+          if not errors:
+              direct = Path(os.environ["RUN"])
+              for source, copy in ((direct / "uplift/evaluation.csv", "results/uplift_evaluation.csv"),
+                                   (Path(os.environ["RETENTION_OUT"], "model/metrics.json"),
+                                    "results/retention_metrics.json")):
+                  if source.read_bytes() != (run / copy).read_bytes():
+                      errors.append(f"{copy} differs from the direct run's {source}")
+              ignore = ["model_version", "dataset_id"]
+              if not pd.read_csv(direct / "clv/predictions.csv").drop(columns=ignore).equals(
+                      pd.read_csv(run / "results/clv_predictions.csv").drop(columns=ignore)):
+                  errors.append("results/clv_predictions.csv differs from the direct run's clv/predictions.csv")
           if errors:
               raise SystemExit("Entry point check failed:\n" + "\n".join(errors))
           print("entry point OK")
