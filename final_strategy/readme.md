@@ -2,9 +2,9 @@
 
 ## 1. 개요
 
-`final_strategy`는 시뮬레이터 Feature Store와 Churn·Uplift·CLV 예측을 검증하고, 고객 분류 → 리텐션 후보·예상 비용 → 예산 배분 → 예산별 What-if를 수행한다. 모델 학습, 실제 쿠폰 발송, A/B 실험, 실제 ROI 계산은 이 모듈의 실행 범위에 포함하지 않는다.
+`final_strategy`는 Simulator Feature Store와 Churn·Uplift·CLV 예측을 검증하고, 고객 분류, 리텐션 후보, 예산 배분 및 What-if를 제공한다. 별도 실행기는 Simulator 기반 5군 실험과 영수증 검증을 수행한다.
 
-현재 공개 코드에는 입력 검증, 두 Prediction Adapter, Segmentation, Retention Strategy, Greedy·MILP·Hybrid, 품질 인증, What-if 및 관련 테스트가 포함된다. 실제 학습 번들 세 개를 연결한 추론과 운영 데이터 전체 흐름은 아직 검증되지 않았다.
+기존 공개 경로에는 입력 검증, Prediction Adapter, Segmentation, Retention Strategy, Greedy·MILP·Hybrid 및 What-if가 포함된다. V2 비용 보정과 고정 Baseline 실험 상태는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에서 확인한다.
 
 | 단계 | 공개 진입점 | 주요 반환값 |
 | --- | --- | --- |
@@ -174,6 +174,8 @@ Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합�
 상태는 [Run Spec](../docs/run_spec.md)을 참고한다.
 
 ## 7. What-if와 사후 Budget Quality
+
+고객별 비용과 공식 예산에서 분리한 예비비의 개발 검증은 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)를 참고한다.
 
 `run_what_if(segmentation, costs, base_budget, cost_metadata, *, dataset_id, as_of_at, config=None, algorithm="both", scenarios=None, hybrid_config=None, backend_time_budget=None)`는 같은 입력 모집단·점수·비용을 고정하고 예산만 변경한다. 기본은 `budget_050`, `budget_100`, `budget_200`(50%·100%·200%)이며 각 시나리오는 독립적으로 배분·예산 검증·Hybrid 인증한다. 기존 정책 후보나 점수를 다시 계산하지 않는다.
 
@@ -464,4 +466,4 @@ python -m final_strategy --features features --predictions batches.json --config
 
 설치, 모델·데이터 준비, JSON 예시, 명령과 결과 파일은 [Run Spec과 실행 가이드](../docs/run_spec.md)를 참고한다. 기존 WBS, Solver 품질·성능 실측, Retention·Uplift Adapter 검증과 개발 기록은 [개발 기록 원문](../docs/final_strategy_development_history.md)에 보존했다. 원문의 성능 수치와 테스트 상태는 각 기록의 코드 버전과 실행 환경에 해당한다.
 
-공식 Weekly Uplift 동결 모델, 적격 고객 명부 공급 방식, 독립 비용·평가 코호트가 준비되어야 실제 세 모델 실행을 검증할 수 있다. 합성 예측으로 검증한 연결과 실제 Simulator 원장의 검증 범위를 구분한다. 최종 5군 효과와 실현 ROI는 미검증이다.
+공식 세 모델과 Simulator 원장을 연결한 V2 고정 Baseline 비교는 50,000명과 다섯 블록 영수증을 검증했다. 블록별 실현 예산과 5군 비교 결과는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에 정리했다. 독립 모집단 재현과 상품 원가 기반 실현 ROI는 후속 검증 범위다.
