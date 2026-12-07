@@ -1,0 +1,150 @@
+{
+  "extended_linear": {
+    "document": {
+      "schema_version": 1,
+      "version": "expected-discount-calibration-v2",
+      "base_model_sha256": "75a3ed6e148743ba3e7720927dd7b0b064961a5d76405df1fde671a8206baa27",
+      "training_origin": {
+        "dataset_id": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed17101-n10000-2bead807df95f227-completion-cd5fac684c192ee09785eac8b2f5d56161e690d47aa134687227530726c96d3a",
+        "raw_sha256": "0fc1cd034b71ee5ff17d586011503ad74d7daa5b03ea62a61c78de1c39ab8237",
+        "cutoff": "2024-12-29T15:00:00+00:00",
+        "observation_end": "2025-12-28T15:00:00+00:00",
+        "files": {
+          "dataset/labels.parquet": "eb95591c37beadf065e3d46b4926942e145b9b002bf7646af3144b5b01fa3968",
+          "dataset/manifest.json": "92c042f95fb3f4b0d248ae9cfe38ca22c831c4929bdcbe1361acce60ce6abc83",
+          "dataset/raw.manifest.json": "d33dd120b0ba00b870649073ef2f4727753fef6e25e24d9dc685ffb1accc1220",
+          "dataset/treatments.parquet": "5b197ecd32eeba8619dcda19f99ad374bd27606a9c079874e1fcc06fc6b7e0d7",
+          "features/experiment_log.parquet": "8d1e756e0803a3d6bb18384cf60b0bdc63dcb40a73970d261168701ed21c54d0",
+          "features/feature_store.parquet": "6c694d9567abc2319090f9de6a589c6efeba14ab380aaaeebd10ffef78b81aac",
+          "features/manifest.json": "42b18828e413f8855285b0a5fffd4c14e3ea0b5e59b90a544d0a736519d50450",
+          "raw.sqlite": "0fc1cd034b71ee5ff17d586011503ad74d7daa5b03ea62a61c78de1c39ab8237",
+          "features/clv_weekly_inputs.parquet": "bd3415146618031d4b24e52dd31c47545ef1e2a42a62a5cba644e3646a41d43a"
+        },
+        "feature_scope": "pinned KIT39 and complete CLV prior-13-week projection; 4-week parity verified"
+      },
+      "cv_seed": 27101,
+      "folds_sha256": "c38c7096ff453b9d9a2b8c079ab4f84690909b38b2edea1f6dc86b3b203689de",
+      "oof_components_sha256": "f521d0993cc914ccb35c79ad20db8e6ccc86edada7fc022b566aaaeb34bdc86c",
+      "edges": [
+        125,
+        150,
+        200
+      ],
+      "prior_requests": 100,
+      "bands": [
+        {
+          "band": 0,
+          "requests": 2267,
+          "redemptions": 216,
+          "expected_discount": "32935411369/1000000",
+          "observed_discount": 29394,
+          "factor": "274767634389737584000000/306195943018799021162709",
+          "fallback": false
+        },
+        {
+          "band": 1,
+          "requests": 1773,
+          "redemptions": 201,
+          "expected_discount": "6171970731/100000",
+          "observed_discount": 56942,
+          "factor": "42097109970970147800000/45404585699337730756129",
+          "fallback": false
+        },
+        {
+          "band": 2,
+          "requests": 626,
+          "redemptions": 161,
+          "expected_discount": "4355967177/100000",
+          "observed_discount": 55884,
+          "factor": "63905627126666600000/51326770049754594273",
+          "fallback": false
+        },
+        {
+          "band": 3,
+          "requests": 334,
+          "redemptions": 124,
+          "expected_discount": "10062942227/200000",
+          "observed_discount": 47836,
+          "factor": "24802745946020492600000/25730252606743915393891",
+          "fallback": false
+        }
+      ],
+      "evaluation_scope": "cost_fit_oof_fit_not_independent_evaluation"
+    },
+    "sha256": "fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160"
+  },
+  "extended_xgboost": {
+    "document": {
+      "schema_version": 1,
+      "version": "expected-discount-calibration-v2",
+      "base_model_sha256": "91eba4609444bdf026c4eeb246d4e4fed0b48cccc54e9555dd7a1541c14693a5",
+      "training_origin": {
+        "dataset_id": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed17101-n10000-2bead807df95f227-completion-cd5fac684c192ee09785eac8b2f5d56161e690d47aa134687227530726c96d3a",
+        "raw_sha256": "0fc1cd034b71ee5ff17d586011503ad74d7daa5b03ea62a61c78de1c39ab8237",
+        "cutoff": "2024-12-29T15:00:00+00:00",
+        "observation_end": "2025-12-28T15:00:00+00:00",
+        "files": {
+          "dataset/labels.parquet": "eb95591c37beadf065e3d46b4926942e145b9b002bf7646af3144b5b01fa3968",
+          "dataset/manifest.json": "92c042f95fb3f4b0d248ae9cfe38ca22c831c4929bdcbe1361acce60ce6abc83",
+          "dataset/raw.manifest.json": "d33dd120b0ba00b870649073ef2f4727753fef6e25e24d9dc685ffb1accc1220",
+          "dataset/treatments.parquet": "5b197ecd32eeba8619dcda19f99ad374bd27606a9c079874e1fcc06fc6b7e0d7",
+          "features/experiment_log.parquet": "8d1e756e0803a3d6bb18384cf60b0bdc63dcb40a73970d261168701ed21c54d0",
+          "features/feature_store.parquet": "6c694d9567abc2319090f9de6a589c6efeba14ab380aaaeebd10ffef78b81aac",
+          "features/manifest.json": "42b18828e413f8855285b0a5fffd4c14e3ea0b5e59b90a544d0a736519d50450",
+          "raw.sqlite": "0fc1cd034b71ee5ff17d586011503ad74d7daa5b03ea62a61c78de1c39ab8237",
+          "features/clv_weekly_inputs.parquet": "bd3415146618031d4b24e52dd31c47545ef1e2a42a62a5cba644e3646a41d43a"
+        },
+        "feature_scope": "pinned KIT39 and complete CLV prior-13-week projection; 4-week parity verified"
+      },
+      "cv_seed": 27101,
+      "folds_sha256": "c38c7096ff453b9d9a2b8c079ab4f84690909b38b2edea1f6dc86b3b203689de",
+      "oof_components_sha256": "e06e04a08379e6bbbb43d5afc0f379fda5b32cbb7b06252f3ccd96142bfbf5df",
+      "edges": [
+        125,
+        150,
+        200
+      ],
+      "prior_requests": 100,
+      "bands": [
+        {
+          "band": 0,
+          "requests": 2925,
+          "redemptions": 259,
+          "expected_discount": "11432620179/250000",
+          "observed_discount": 41338,
+          "factor": "431261052092578900000/474982432608654820179",
+          "fallback": false
+        },
+        {
+          "band": 1,
+          "requests": 917,
+          "redemptions": 155,
+          "expected_discount": "3344780353/100000",
+          "observed_discount": 41449,
+          "factor": "12805014120911055700000/10511809156771210667529",
+          "fallback": false
+        },
+        {
+          "band": 2,
+          "requests": 864,
+          "redemptions": 203,
+          "expected_discount": "59096463979/1000000",
+          "observed_discount": 60905,
+          "factor": "45333130725425930000000/44011629620199497042731",
+          "fallback": false
+        },
+        {
+          "band": 3,
+          "requests": 294,
+          "redemptions": 85,
+          "expected_discount": "9427648703/200000",
+          "observed_discount": 46364,
+          "factor": "5705430096607486400000/5739294742768354341739",
+          "fallback": false
+        }
+      ],
+      "evaluation_scope": "cost_fit_oof_fit_not_independent_evaluation"
+    },
+    "sha256": "687a4be30748e2040ba91e42ab916514974c4ccbe965550b989d6b0e6003a570"
+  }
+}
