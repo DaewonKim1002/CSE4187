@@ -61,6 +61,36 @@ def test_command_line_wins_over_config_and_config_over_defaults(tmp_path):
         Path("from/cli"), Path("cli/features"), Path("cli/raw"))
 
 
+def test_the_data_section_is_used_as_a_pair(tmp_path):
+    config = _write(tmp_path / "config.yaml", data={"dataset_dir": "run/dataset", "feature_dir": "run/features"})
+    # 피처 경로를 명령행에 주면 원장은 --ledger로만 받는다(설정 파일 없이 실행한 것과 같다).
+    cli_data = _settings("--config", str(config), "--data", "cli/features")
+    assert (cli_data["data"], cli_data["ledger"]) == (Path("cli/features"), None)
+    assert _settings("--data", "cli/features")["ledger"] is None
+    # 피처 경로를 설정 파일에서 가져오면 원장도 설정 파일에서 가져오되 --ledger가 우선한다.
+    file_data = _settings("--config", str(config), "--ledger", "cli/raw")
+    assert (file_data["data"], file_data["ledger"]) == (Path("run/features"), Path("cli/raw"))
+    only_features = _settings("--config", str(_write(tmp_path / "features.yaml", data={"feature_dir": "run/features"})))
+    assert (only_features["data"], only_features["ledger"]) == (Path("run/features"), None)
+
+
+def test_config_without_a_feature_dir_does_not_fall_back_to_the_synthetic_example(tmp_path):
+    misspelled = _write(tmp_path / "misspelled.yaml", data={"dataset_dir": "run/dataset", "features_dir": "run/features"})
+    with pytest.raises(ValueError, match=r"data 설정: \['features_dir'\]"):
+        _settings("--config", str(misspelled))
+    with pytest.raises(ValueError, match=r"data 설정: \['features_dir'\]"):
+        _settings("--config", str(misspelled), "--data", "cli/features")
+    for config in (_write(tmp_path / "no_data.yaml", uplift={"seed": 1}),
+                   _write(tmp_path / "dataset_only.yaml", data={"dataset_dir": "run/dataset"}),
+                   _write(tmp_path / "empty.yaml")):
+        with pytest.raises(ValueError, match=r"data\.feature_dir"):
+            _settings("--config", str(config))
+        # --data를 주면 설정 파일의 data가 없어도 된다.
+        assert _settings("--config", str(config), "--data", "cli/features")["data"] == Path("cli/features")
+    # 합성 예제는 --config 없이 실행할 때만 쓴다(기존 동작).
+    assert _settings()["data"] is None
+
+
 def test_unknown_settings_are_rejected(tmp_path):
     for section in ({"sead": 1}, {"base_model": {"depth": 3}}, {"hlearner": {"make_model": "x"}}):
         with pytest.raises(ValueError, match="uplift"):
@@ -69,13 +99,18 @@ def test_unknown_settings_are_rejected(tmp_path):
         _settings("--config", str(_write(tmp_path / "config.yaml", uplift={"feature_set": "kit99"})))
 
 
-def test_configured_hyperparameters_reach_the_saved_models(tmp_path, capsys):
-    config = _write(tmp_path / "config.yaml", uplift={
+def test_configured_hyperparameters_reach_the_saved_models(tmp_path, capsys, monkeypatch):
+    config = _write(tmp_path / "config.yaml", data={"feature_dir": "run/features"}, uplift={
         "seed": 3, "output_dir": str(tmp_path / "out"), "test_size": 0.4,
         "base_model": {"max_iter": 4, "early_stopping": False},
         "hlearner": {"lambdas": [0.5], "n_rounds": 6}})
+    # --config로는 합성 예제를 쓰지 않으므로 data.feature_dir 대신 합성 예제를 넣는다.
+    load, inputs = T.load_training_input, []
+    monkeypatch.setattr(T, "load_training_input",
+                        lambda path, n, seed, **options: inputs.append(path) or load(None, n, seed))
     T.main(["--config", str(config), "--n", "400"])
     capsys.readouterr()
+    assert inputs == [Path("run/features")]
     models = {key: pickle.loads((tmp_path / "out" / f"{key}.pkl").read_bytes()) for key in T.LEARNERS}
     for model in models.values():
         assert model.mu0_[-1].max_iter == 4 and model.mu0_[-1].early_stopping is False

@@ -50,6 +50,8 @@ python -m clv run         --config config/config.yaml
 - Uplift와 CLV는 `--config` 없이 실행하면 지금까지처럼 명령행 인자와 코드 기본값만 쓴다. Retention은 `--config`가 필수다.
 - 명령행에 준 값은 설정 파일보다 우선한다. 예: `python -m uplift.train --config config/config.yaml --seed 7`,
   `python -m retention train --config config/config.yaml --output retention/artifacts/run_002`
+- Uplift와 CLV는 `data`의 두 경로를 한 쌍으로 써서, 피처 경로(`--data`, `--weekly`)를 명령행에 주면 원장은 `--ledger`로만
+  받고 `data.feature_dir`를 쓰면 원장도 `--ledger`가 없을 때 `data.dataset_dir`를 쓴다.
 - Retention은 `retention` 섹션에 `input_dir`, `feature_dir`를 적으면 `data` 대신 그 값을 쓴다.
 - CLV의 출력 위치는 `--output`, `--predictions`로 준다(기본 `results/clv`, `results/clv_predictions.csv`).
 - `src/main.py`는 `--customers`, `--seed`(`simulator`), `--models-dir`, `--results-dir`(`outputs`)를 받는다. 예:
