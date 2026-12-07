@@ -5,7 +5,7 @@ Uplift, Retention, CLV도 같은 파일을 `--config config/config.yaml`로 읽�
 명령은 저장소 루트에서 실행하고, 파일 안의 경로도 저장소 루트 기준이다.
 
 ```bash
-python src/main.py --mode all          # simulate, train, uplift, clv를 순서대로. 기본 설정 파일이 config/config.yaml이다
+python src/main.py --mode all          # simulate, train, uplift, clv, monitor를 순서대로. 기본 설정 파일이 config/config.yaml이다
 
 python -m uplift.train    --config config/config.yaml
 python -m retention train --config config/config.yaml
@@ -18,6 +18,7 @@ python -m clv run         --config config/config.yaml
 | --- | --- | --- |
 | `data` | `src/main.py`, Uplift, Retention, CLV | 시뮬레이터 실행 하나의 출력 위치. `dataset_dir`(`raw.sqlite`가 있는 폴더)와 `feature_dir`(Feature Store, 주간 패널). `--mode simulate`가 여기에 쓴다 |
 | `simulator` | `src/main.py --mode simulate` | 데이터 생성 조건. 시뮬레이터 기본 설정 파일(`config`), 규모 표기(`mode`), 고객 수(`customers`), 주 수(`weeks`), 생성 seed(`seed`), 쿠폰 배정 방식(`coupon_mode`) |
+| `monitor` | `src/main.py --mode monitor` | Retention 모델을 평가할 독립 실행. 생성 seed(`seed`), 고객 수(`customers`), 데이터 위치(`dataset_dir`, `feature_dir`), `retention evaluate`의 출력 폴더(`output_dir`). 나머지 생성 조건은 `simulator`와 같다 |
 | `outputs` | `src/main.py` | 모듈의 결과를 모으는 폴더. `models_dir`(`models/<모듈>/<모델 버전>/`)와 `results_dir`(예측 CSV, 지표, 그림) |
 | `uplift` | `uplift.train` | 피처 묶음, 분할 seed와 평가 비율, 출력 폴더, base model과 H-learner 하이퍼파라미터 |
 | `retention` | `retention train`, `retention experiment` | 타깃과 정책 조건, 보정, 모니터링 임계값, 탐색 횟수와 신경망 크기, 출력 폴더 |
@@ -28,7 +29,7 @@ python -m clv run         --config config/config.yaml
 - `uplift`, `clv` 섹션의 값은 코드 기본값과 같다(테스트가 확인한다). `retention` 섹션은 기존
   `retention/config.yaml`의 값이다. 값을 바꾸면 그 모듈의 다음 학습부터 적용된다.
 - 각 모듈은 `data`와 자기 섹션만 읽는다. Uplift와 CLV는 자기 섹션에 모르는 항목이 있으면 멈춘다. `src/main.py`도 `simulator`,
-  `outputs`에 모르는 항목이 있으면 멈춘다.
+  `monitor`, `outputs`에 모르는 항목이 있으면 멈춘다.
 - `simulator`의 기본값은 팀 표준 실행(20,000명, 104주, seed 42, `coupon_mode: auto`)이다. `coupon_mode`는 `auto`(1:1 무작위 배정),
   `none`(미발송), `assign`(일부 고객에게 배정)이다. `assign`이면 `coupon_ratio`(배정 비율)를 함께 적고, 필요하면
   `coupon_assignment_seed`를 적는다. Uplift는 배정군과 미배정군이 모두 있어야 학습한다.

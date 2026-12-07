@@ -39,14 +39,15 @@ python -m clv run         --config config/config.yaml
 
 ### 실행
 
-[src/main.py](src/main.py) 하나로 데이터 생성부터 세 모델의 학습까지 실행한다. `config/config.yaml`을 읽어 각 모듈의 명령을 저장소 루트에서 실행하고, 모듈이 만든 파일을 `models/`와 `results/`에 모은다.
+[src/main.py](src/main.py) 하나로 데이터 생성부터 세 모델의 학습과 모니터링까지 실행한다. `config/config.yaml`을 읽어 각 모듈의 명령을 저장소 루트에서 실행하고, 모듈이 만든 파일을 `models/`와 `results/`에 모은다.
 
 ```bash
 python src/main.py --mode simulate    # 시뮬레이터 데이터 생성, 검증, 피처
 python src/main.py --mode train       # Retention(이탈 예측) 학습
 python src/main.py --mode uplift      # Uplift 학습과 4분면 분류
 python src/main.py --mode clv         # CLV 학습, 평가, 예측
-python src/main.py --mode all         # 위 네 단계를 순서대로
+python src/main.py --mode monitor     # 독립 실행으로 Retention 평가, 분포 변화(PSI/KS) 점검
+python src/main.py --mode all         # 위 다섯 단계를 순서대로
 ```
 
 | 모드 | 실행하는 모듈 명령 | 결과 |
@@ -55,11 +56,13 @@ python src/main.py --mode all         # 위 네 단계를 순서대로
 | `train` | `python -m retention train` | `models/retention/<버전>/`의 `bundle.joblib`과 `run_status.json`, `results/retention_metrics.json`(모델별 ROC-AUC), `results/retention_comparison.md`, `results/shap_summary.png`, `results/shap_importance.csv` |
 | `uplift` | `python -m uplift.train` | `models/uplift/<버전>/`의 T/X/H 모델, `results/uplift_predictions.csv`(고객·모델별 `p0`, `p1`, `uplift_score`, 4분면 `segment`), `results/uplift_evaluation.csv`, `results/uplift_qini_curve.csv`, `results/uplift_qini_decile_curve.csv` |
 | `clv` | `python -m clv run` | `models/clv/<버전>/`의 번들, `results/clv_predictions.csv`(고객별 CLV와 상위 20% 표시), `results/clv/`(CLV 작업 폴더. 평가 리포트는 `reports/`) |
+| `monitor` | `python -m cli v4 generate`, `validate`, `features`(다른 seed), `python -m retention evaluate` | `data/monitor/`, `results/monitoring_report.json`(피처별 PSI·KS와 임계값 초과 알림), `results/retention_independent_evaluation.json`, `results/ab_test_report.json`, `results/ab_test_report.md` |
 
 - 값은 `config/config.yaml`에서 바꾼다. 고객 수와 seed는 `simulator`, 결과 폴더는 `outputs`, 모델 설정은 각 모듈의 섹션이다. `--customers`, `--seed`, `--models-dir`, `--results-dir`를 주면 파일의 값보다 우선하고, `--config`로 다른 설정 파일을 쓸 수 있다.
 - 기본값은 팀 표준 실행(20,000명, 104주, seed 42)이다. 이 크기의 생성은 99분, 검증과 피처 생성은 16분이 걸린 [기록](uplift/models/population-104w-n20000-seed42-562b16e/README.md)이 있다. 연결만 확인하려면 `--customers 300`처럼 줄인다. CI가 이 크기로 실행한다.
 - `train`, `uplift`, `clv`는 `data`의 데이터가 있어야 한다. `simulate`로 만들거나 이미 있는 데이터의 위치를 `data`에 적는다.
-- 이미 결과가 있으면 아무것도 실행하지 않고 멈춘다. `--overwrite`를 붙이면 그 모드의 이전 결과(모듈의 작업 폴더, `models/<모듈>/`, `results/`의 해당 파일)를 지우고 다시 만든다. 이전 결과로 보이지 않는 폴더는 지우지 않는다. 이전 결과를 남기려면 설정의 경로를 바꾼다.
+- `monitor`는 `train`이 만든 Retention 모델을, 학습에 쓰지 않은 새 실행(`monitor` 섹션: seed 43, 10,000명)으로 평가한다. `monitor.seed`는 `simulator.seed`와 달라야 한다.
+- 이미 결과가 있으면 아무것도 실행하지 않고 멈춘다. `--resume`을 붙이면 끝난 단계는 건너뛰고, 끝나지 않은 단계부터 뒤 단계까지 다시 만든다. 중간에 멈춘 `all`을 이어서 할 때 쓴다. `--overwrite`를 붙이면 그 모드의 이전 결과(모듈의 작업 폴더, `models/<모듈>/`, `results/`의 해당 파일)를 지우고 다시 만든다. 이전 결과로 보이지 않는 폴더는 지우지 않는다. 이전 결과를 남기려면 설정의 경로를 바꾼다.
 - 모델 폴더의 이름은 모듈이 자기 결과에 적은 모델 버전이다. `models/`와 `results/`에는 마지막 실행의 결과만 있다.
 - `--dry-run`은 실행할 명령과 결과 위치만 보여 준다. 모듈 명령이 실패하면 그 명령을 보여 주고 멈춘다.
 - 모듈의 명령은 지금처럼 따로 실행해도 된다. `main.py`는 같은 명령을 `PYTHONPATH`(`simulator/src`와 저장소 루트)를 맞춰 실행하고 파일을 복사하므로 결과가 같다. 모듈은 자기 작업 폴더(`retention.output_dir`, `uplift.output_dir`, `results/clv`)에 쓴다.

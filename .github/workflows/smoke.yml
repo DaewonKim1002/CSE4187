@@ -104,8 +104,8 @@ jobs:
 
       - name: Entry point - src/main.py runs the whole pipeline
         run: |
-          # The command a first-time user runs: data, Retention, Uplift and CLV through
-          # src/main.py, into its own folders. optimize is not connected yet (see the README).
+          # The command a first-time user runs: data, Retention, Uplift, CLV and the monitoring
+          # run through src/main.py, into its own folders. optimize is not connected yet (see the README).
           python - <<'EOF'
           import os
           from pathlib import Path
@@ -117,12 +117,20 @@ jobs:
           config["simulator"]["mode"] = "small"
           config["uplift"]["output_dir"] = str(run / "main/uplift")
           config["retention"]["output_dir"] = os.environ["RETENTION_OUT"] + "/main"
+          config["monitor"] = {"seed": int(os.environ["SEED"]) + 1, "customers": int(os.environ["N_CUSTOMERS"]),
+                               "dataset_dir": str(run / "main/monitor/dataset"),
+                               "feature_dir": str(run / "main/monitor/features"),
+                               "output_dir": os.environ["RETENTION_OUT"] + "/main-monitor"}
           config["outputs"] = {"models_dir": str(run / "main/models"), "results_dir": str(run / "main/results")}
           (run / "main.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
           EOF
           python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
             > "$RUN/main.log" 2>&1 || { cat "$RUN/main.log"; exit 1; }
           grep -E '^\[[a-z]+\] ' "$RUN/main.log"
+          # A second run with --resume finds every step finished and runs nothing.
+          python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
+            --resume > "$RUN/main-resume.log" 2>&1 || { cat "$RUN/main-resume.log"; exit 1; }
+          test "$(grep -c '이미 끝나 건너뛴다' "$RUN/main-resume.log")" = 5 || { cat "$RUN/main-resume.log"; exit 1; }
           python - <<'EOF'
           import os
           from pathlib import Path
@@ -131,7 +139,9 @@ jobs:
           run, n = Path(os.environ["RUN"]) / "main", int(os.environ["N_CUSTOMERS"])
           required = ["results/retention_metrics.json", "results/retention_comparison.md", "results/shap_summary.png",
                       "results/shap_importance.csv", "results/uplift_predictions.csv", "results/uplift_evaluation.csv",
-                      "results/uplift_qini_curve.csv", "results/clv_predictions.csv", "results/clv/reports/evaluation.json"]
+                      "results/uplift_qini_curve.csv", "results/clv_predictions.csv", "results/clv/reports/evaluation.json",
+                      "results/monitoring_report.json", "results/retention_independent_evaluation.json",
+                      "results/ab_test_report.json"]
           errors = [f"missing or empty: {name}" for name in required
                     if not (run / name).is_file() or not (run / name).stat().st_size]
           # One model folder per module, named after the module's own version id.

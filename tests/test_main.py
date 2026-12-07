@@ -24,6 +24,9 @@ def _config(tmp_path, **sections):
         "outputs": {"models_dir": str(tmp_path / "models"), "results_dir": str(tmp_path / "results")},
         "uplift": {"output_dir": str(tmp_path / "work/uplift")},
         "retention": {"output_dir": str(tmp_path / "work/retention")},
+        "monitor": {"dataset_dir": str(tmp_path / "data/monitor/dataset"),
+                    "feature_dir": str(tmp_path / "data/monitor/features"),
+                    "output_dir": str(tmp_path / "work/monitor")},
         **sections,
     }
     path = tmp_path / "config.yaml"
@@ -49,9 +52,15 @@ class Modules:
         self.calls.append(name)
         if name == self.fail:
             return 7
+        output = (Path(argv[argv.index("--output") + 1]).relative_to(self.tmp_path).as_posix()
+                  if "--output" in argv else None)   # 시뮬레이터와 평가는 명령이 준 폴더에 쓴다
         files = {
-            "cli v4 generate": {"data/dataset/raw.sqlite": "", "data/dataset/raw.manifest.json": "{}"},
-            "cli v4 features": {"data/features/feature_store.parquet": "", "data/features/manifest.json": "{}"},
+            "cli v4 generate": {f"{output}/raw.sqlite": "", f"{output}/raw.manifest.json": "{}"},
+            "cli v4 features": {f"{output}/feature_store.parquet": "", f"{output}/manifest.json": "{}"},
+            "retention evaluate": {
+                f"{output}/monitoring_report.json": '{"alerts": []}', f"{output}/evaluation.json": "{}",
+                f"{output}/ab_test_report.json": "{}", f"{output}/ab_test_report.md": "# A/B",
+                f"{output}/evaluated_predictions.parquet": "not exported"},
             "retention train": {
                 "work/retention/run_status.json": json.dumps({"status": "complete", "model_version": "abc123"}),
                 "work/retention/bundle.joblib": "bundle", "work/retention/metrics.json": "{}",
@@ -90,6 +99,7 @@ def test_shared_config_sections_equal_code_defaults():
     document = yaml.safe_load(SHARED.read_text(encoding="utf-8"))
     assert document["simulator"] == M.SIMULATOR_DEFAULTS
     assert document["outputs"] == M.OUTPUT_DEFAULTS
+    assert document["monitor"] == M.MONITOR_DEFAULTS
     settings = M.load_settings(SHARED)
     assert settings.dataset_dir == ROOT / "data/dataset" and settings.feature_dir == ROOT / "data/features"
     assert settings.models_dir == ROOT / "models" and settings.results_dir == ROOT / "results"
@@ -182,7 +192,8 @@ def test_all_runs_every_connected_step_in_order_and_exports(tmp_path, capsys):
     modules = Modules(tmp_path)
     assert M.main(["--mode", "all", "--config", str(_config(tmp_path))], runner=modules) == 0
     assert modules.calls == ["cli v4 generate", "cli v4 validate", "cli v4 features",
-                             "retention train", "uplift.train", "clv run"]
+                             "retention train", "uplift.train", "clv run",
+                             "cli v4 generate", "cli v4 validate", "cli v4 features", "retention evaluate"]
     assert _files(tmp_path / "models") == [
         "clv/clv-0.5.0+xgboost.150492653b2f/model_card.json",
         "clv/clv-0.5.0+xgboost.150492653b2f/models/xgboost/xgboost_model.json",
@@ -193,8 +204,9 @@ def test_all_runs_every_connected_step_in_order_and_exports(tmp_path, capsys):
         "uplift/kit36-purchase28d-v1/xlearner.pkl",
     ]
     assert sorted(path.name for path in (tmp_path / "results").iterdir()) == [
-        "clv", "clv_predictions.csv", "retention_comparison.md", "retention_metrics.json", "shap_importance.csv",
-        "shap_summary.png", "uplift_evaluation.csv", "uplift_predictions.csv", "uplift_qini_curve.csv",
+        "ab_test_report.json", "ab_test_report.md", "clv", "clv_predictions.csv", "monitoring_report.json",
+        "retention_comparison.md", "retention_independent_evaluation.json", "retention_metrics.json",
+        "shap_importance.csv", "shap_summary.png", "uplift_evaluation.csv", "uplift_predictions.csv", "uplift_qini_curve.csv",
         "uplift_qini_decile_curve.csv"]
     assert (tmp_path / "results/shap_summary.png").read_text() == "png"            # 모듈 파일 그대로
     assert "[optimize] 연결되지 않아 실행하지 않았다" in capsys.readouterr().out
@@ -316,3 +328,69 @@ def test_command_line_misuse_is_a_usage_error(argv):
     with pytest.raises(SystemExit) as stopped:
         M.main(argv, runner=lambda command: 0)
     assert stopped.value.code == 2
+
+
+# --- monitor ---
+
+def test_monitor_evaluates_the_trained_model_on_a_separate_run(tmp_path):
+    settings = M.load_settings(_config(tmp_path))
+    generate, _, features, evaluate = M.commands("monitor", settings)
+    assert generate[generate.index("--seed") + 1] == "43" and generate[generate.index("--n-customers") + 1] == "10000"
+    assert generate[generate.index("--output") + 1] == str(tmp_path / "data/monitor/dataset")   # 학습 데이터와 다른 폴더
+    assert features[features.index("--output") + 1] == str(tmp_path / "data/monitor/features")
+    assert evaluate[2:4] == ["retention", "evaluate"]
+    assert evaluate[evaluate.index("--bundle") + 1] == str(tmp_path / "work/retention/bundle.joblib")
+    assert evaluate[evaluate.index("--input") + 1] == str(tmp_path / "data/monitor/dataset")
+    assert M.outputs("monitor", settings)[:3] == [tmp_path / "data/monitor/dataset", tmp_path / "data/monitor/features",
+                                                 tmp_path / "work/monitor"]
+    assert tmp_path / "models/retention" not in M.outputs("monitor", settings)   # 모델은 train의 결과다
+
+
+def test_monitor_needs_a_trained_model_and_a_different_seed(tmp_path, capsys):
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "monitor", "--config", str(_config(tmp_path))], runner=modules) == 1
+    assert "Retention 모델이 없다" in capsys.readouterr().err and modules.calls == []
+    same_seed = _config(tmp_path, simulator={"seed": 43})
+    assert M.main(["--mode", "all", "--config", str(same_seed)], runner=modules) == 1
+    assert "monitor.seed는 simulator.seed와 달라야 한다" in capsys.readouterr().err and modules.calls == []
+
+
+# --- 이어서 실행 ---
+
+def test_resume_skips_finished_steps_and_rebuilds_from_the_first_unfinished_one(tmp_path, capsys):
+    config = str(_config(tmp_path))
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path, fail="uplift.train")) == 7
+    (tmp_path / "work/uplift").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "work/uplift/dataset.parquet").write_text("left by the failed run", encoding="utf-8")
+    capsys.readouterr()
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path)) == 1    # 그냥 다시 실행하면 멈춘다
+    assert "--resume" in capsys.readouterr().err
+
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config, "--resume"], runner=modules) == 0
+    assert modules.calls == ["uplift.train", "clv run",
+                             "cli v4 generate", "cli v4 validate", "cli v4 features", "retention evaluate"]
+    out = capsys.readouterr().out
+    assert "[simulate] 이미 끝나 건너뛴다" in out and "[train] 이미 끝나 건너뛴다" in out
+    assert (tmp_path / "work/uplift/dataset.parquet").read_text() == ""            # 실패한 실행의 찌꺼기를 지우고 다시 만들었다
+
+    again = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config, "--resume"], runner=again) == 0
+    assert again.calls == []                                                      # 다 끝났으면 아무것도 실행하지 않는다
+
+
+def test_resume_rebuilds_later_steps_after_an_unfinished_one(tmp_path):
+    config = str(_config(tmp_path))
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path)) == 0
+    (tmp_path / "results/shap_summary.png").unlink()                              # train의 결과 하나가 없다
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config, "--resume"], runner=modules) == 0
+    assert modules.calls[:3] == ["retention train", "uplift.train", "clv run"] and modules.calls[-1] == "retention evaluate"
+    assert (tmp_path / "results/shap_summary.png").is_file()
+
+
+def test_resume_and_overwrite_cannot_be_combined():
+    with pytest.raises(SystemExit) as stopped:
+        M.main(["--mode", "all", "--resume", "--overwrite"])
+    assert stopped.value.code == 2
+

@@ -19,7 +19,7 @@
 # Entry point
 
 - `src/main.py` is the single entry point (`python src/main.py --mode ...`). It runs the modules' existing commands from the repository root and copies their outputs into `models/` and `results/`; keep model logic in the modules.
-- Make every new pipeline step reachable from a `--mode` of `src/main.py`, with its outputs under the re-run rule (stop on existing results unless `--overwrite`) and covered by `tests/test_main.py`. Keys that `src/main.py` reads go in the `simulator` and `outputs` sections of `config/config.yaml`.
+- Make every new pipeline step reachable from a `--mode` of `src/main.py`, with its outputs under the re-run rule (stop on existing results; `--resume` skips finished steps, `--overwrite` rebuilds) and covered by `tests/test_main.py`. Keys that `src/main.py` reads go in the `simulator`, `monitor` and `outputs` sections of `config/config.yaml`.
 
 # Simulator validation gate
 

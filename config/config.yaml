@@ -14,6 +14,13 @@ simulator:                         # python src/main.py --mode simulate. data의
   seed: 42                         # 생성 seed
   coupon_mode: auto                # auto(1:1 무작위 배정), none(미발송), assign(coupon_ratio와 coupon_assignment_seed를 함께 적는다)
 
+monitor:                           # python src/main.py --mode monitor. 학습에 쓰지 않은 실행으로 Retention을 평가한다
+  seed: 43                         # simulator.seed와 달라야 한다. 나머지 생성 조건은 simulator와 같다
+  customers: 10000
+  dataset_dir: data/monitor/dataset
+  feature_dir: data/monitor/features
+  output_dir: retention/artifacts/monitor   # retention evaluate의 출력. Retention은 retention/ 안에만 쓴다
+
 outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
   models_dir: models               # models/<모듈>/<모델 버전>/
   results_dir: results             # 예측 CSV, 지표, 그림
