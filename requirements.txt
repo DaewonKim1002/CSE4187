@@ -3,6 +3,11 @@
 #   python -m pip install -r requirements.txt -c requirements-lock.txt
 # Add libraries here only. Modules do not keep their own requirements files.
 
+# PyTorch is taken from its CPU index. The checked environment uses the CPU build, and the
+# default Linux build (CUDA) requires nvidia-nccl-cu13==2.30.7 while xgboost was checked with
+# 2.32.7 (requirements-lock.txt), so the install fails without this line.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 -e ./simulator[dev]    # simulator package and pytest (simulator/pyproject.toml)
 
 numpy>=1.26,<2.6
