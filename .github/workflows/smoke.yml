@@ -308,6 +308,15 @@ jobs:
           cat "$RUNNER_TEMP/up-again.log"
           test "$(grep -c '이미 끝나 건너뛴다' "$RUNNER_TEMP/up-again.log")" = 5
 
+      - name: Overwrite one step - a mounted folder is emptied and rebuilt
+        run: |
+          # uplift/artifacts is a mount point: main.py can empty it but cannot remove the folder itself.
+          docker compose run --rm -T pipeline python src/main.py --mode uplift --overwrite \
+            > "$RUNNER_TEMP/up-overwrite.log" 2>&1 || { cat "$RUNNER_TEMP/up-overwrite.log"; exit 1; }
+          tail -n 12 "$RUNNER_TEMP/up-overwrite.log"
+          sudo test -s results/uplift_predictions.csv
+          sudo test -s uplift/artifacts/hlearner.pkl
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v7

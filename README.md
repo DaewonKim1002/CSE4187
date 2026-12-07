@@ -88,9 +88,8 @@ docker-compose up        # Compose v2: docker compose up
 - 결과는 저장소 폴더에 남는다. `data/`, `models/`, `results/`와 모듈 작업 폴더 `retention/artifacts/`, `uplift/artifacts/`를 컨테이너에 연결하므로 파일 위치는 [실행](#실행)의 표와 같다.
 - 설정은 저장소의 `config/config.yaml`을 읽기 전용으로 연결해 읽는다. 값을 바꿔도 이미지를 다시 만들지 않는다. 경로(`data`, `monitor`, `outputs`, `retention.output_dir`, `uplift.output_dir`)는 기본값으로 둔다. 연결한 폴더 밖을 가리키면 결과가 컨테이너에만 남는다.
 - 기본 설정은 팀 표준 실행(20,000명)이라 몇 시간이 걸린다. 생성만 99분이 걸린 기록이 있다([실행](#실행)). 연결만 확인하려면 `config/config.yaml`의 `simulator.customers`와 `monitor.customers`를 300으로 줄인다. CI의 `docker` 작업은 이 크기에 Retention 탐색 횟수도 줄여 실행한다.
-- 다시 `docker-compose up`을 실행하면 끝난 단계는 건너뛰고(`[simulate] 이미 끝나 건너뛴다`) 끝나지 않은 단계부터 실행한다. 건너뛰는 기준은 결과 파일이 있는지이고 설정은 보지 않는다. 고객 수나 모델 설정을 바꿔 다시 만들려면 아래처럼 결과를 지운다.
-- 실행 중에 멈추면(Ctrl+C) Compose는 10초 뒤 컨테이너를 강제 종료한다. Retention 학습 중이었다면 `retention/artifacts/simulator_run_001.lock`이 남아 다음 실행의 `[train]`이 `FileExistsError`로 멈춘다. 이 파일을 지우고 다시 실행한다.
-- 컨테이너에서는 `--overwrite`를 쓰지 않는다. `uplift/artifacts/`는 연결한 폴더 자체라 `main.py`가 지우지 못하고 `Device or resource busy`로 멈춘다. 끝나지 않은 Uplift 결과가 남은 채 다시 실행할 때도 같은 이유로 한 번 멈추는데, 그때 폴더 안은 비워지므로 한 번 더 실행하면 이어진다.
+- 다시 `docker-compose up`을 실행하면 끝난 단계는 건너뛰고(`[simulate] 이미 끝나 건너뛴다`) 끝나지 않은 단계부터 실행한다. 끝난 단계의 설정이나 학습 데이터가 바뀌었으면 실행하지 않고 바뀐 것을 알려 주며 멈춘다([실행](#실행)의 `--resume`). 고객 수나 모델 설정을 바꿔 다시 만들려면 `docker-compose run --rm pipeline python src/main.py --mode all --overwrite`를 실행하거나 아래처럼 결과를 지운다.
+- 실행 중에 멈추면(Ctrl+C) Compose는 10초 뒤 컨테이너를 강제 종료한다. Retention 학습 중이었다면 잠금 파일 `retention/artifacts/simulator_run_001.lock`이 남고, 다음 실행은 이 파일을 알려 주며 멈춘다. 이 파일을 지우고 다시 실행한다.
 - 컨테이너는 root로 실행된다. Linux에서는 위 폴더에 생긴 파일의 주인이 root이고, `data/`의 데이터와 Retention 작업 폴더는 root만 읽을 수 있다. 직접 열거나 지우려면 `sudo chown -R "$(id -u):$(id -g)" data models results retention/artifacts uplift/artifacts`로 주인을 바꾼다.
 - `optimize`는 연결되지 않아 컨테이너에서도 실행하지 않는다([실행](#실행)의 마지막 문단).
 
