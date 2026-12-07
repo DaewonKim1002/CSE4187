@@ -40,8 +40,9 @@ P0 정책, 예상 4주 순가치, 고객별 비용표, 비용 tick 및 45% 예�
 선정 근거는 예상 순가치이며, 실현 비용 효율이나 수익률은 공식 실험에서 별도로
 평가한다. 최저 달성률 99.62750%와 실행 시간은 이 2,000명 단위 비교의 관측치다.
 현재 optimize_budget()의 인자 기본값은 both이며 Greedy와 MILP를 비교한다.
-Weekly 계획은 알고리즘을 명시적으로 받고, 공식 실험은 D1에 Greedy, D2에
-MILP를 적용한다. MILP 단독 기본값 도입은 별도 운영 변경으로 다룬다.
+공용 Weekly 계획 API는 알고리즘을 명시적으로 받고, 공식 실험은 D1에 Greedy,
+D2에 MILP를 적용한다. 전용 Weekly V2 CLI는 MILP를 기본으로 사용한다.
+[Weekly 운영 계약](../final_strategy/weekly_handoff.md)
 
 ## 향후 개선
 

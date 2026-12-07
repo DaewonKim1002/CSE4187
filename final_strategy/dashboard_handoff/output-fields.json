@@ -1,0 +1,2076 @@
+{
+  "scope": "검증 B01 실행의 실제 저장 헤더와 최상위 필드. 조건부 보류, 정상 0명, 집계 분모 및 중첩 필드는 SCHEMA.md 참조.",
+  "commit": "ac9fa0f8efb4e8c701d6752d50a4e802f40bb10f",
+  "outputs": {
+    "budget_what_if.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/budget_what_if.csv",
+      "header_in_successful_run": [
+        "scenario_id",
+        "budget_ratio",
+        "expected_send_cost",
+        "expected_discount_cost",
+        "total_budget",
+        "send_count",
+        "expected_cost",
+        "expected_incremental_revenue",
+        "expected_net_value",
+        "expected_roi",
+        "roi_reason",
+        "status",
+        "has_valid_solution",
+        "accepted_for_planning",
+        "decision_fingerprint",
+        "official_budget",
+        "planning_budget",
+        "reserved_amount",
+        "reserve_percentage",
+        "remaining_planning_budget",
+        "solver_status",
+        "optimality_gap",
+        "marginal_net_value_per_additional_expected_cost"
+      ],
+      "fields": {
+        "scenario_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "budget_050"
+        },
+        "budget_ratio": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.5",
+          "meaning": "기본 공식 예산에 대한 시나리오 배율"
+        },
+        "expected_send_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "48500"
+        },
+        "expected_discount_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "27404.071889"
+        },
+        "total_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "75906.545000"
+        },
+        "send_count": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "485"
+        },
+        "expected_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "75904.071889",
+          "meaning": "보정된 계획 기대비용"
+        },
+        "expected_incremental_revenue": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1226493.5278494017674208480615234375",
+          "meaning": "구매 Uplift에 조건부 4주 예상 총구매액을 곱한 예상 증분 구매액"
+        },
+        "expected_net_value": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1150589.4559604017674208480615234375",
+          "meaning": "예상 증분 구매액과 예상비용의 차이"
+        },
+        "expected_roi": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "15.158468147044755803651956323618641328250073163871341727090991003843640976555831529008052423325771231208262537800569404179833775768466665534094137588355592731671507599955076765776327797027442552358010",
+          "meaning": "예상 순가치 ÷ 예상비용. 비용 0은 산출 불가"
+        },
+        "roi_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": null
+        },
+        "status": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "optimal_numeric",
+          "meaning": "산출물별 운영 상태. CSV 고객 행의 모델 상태와 예산 요약의 Solver 상태는 각각 해석"
+        },
+        "has_valid_solution": {
+          "type": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "True"
+        },
+        "accepted_for_planning": {
+          "type": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "True",
+          "meaning": "현재 Solver 결과의 계획 승인 여부"
+        },
+        "decision_fingerprint": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "29d974958c998e229b806c4d4b6a2b756105975cd0db8bfece1743472669c935",
+          "meaning": "결정 내용 무결성 지문"
+        },
+        "official_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "138011.9000000",
+          "meaning": "예비비 차감 전 공식 예산"
+        },
+        "planning_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "75906.545000",
+          "meaning": "공식 예산의 55%를 비용 tick 방향으로 내림한 계획 한도"
+        },
+        "reserved_amount": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "62105.3550000",
+          "meaning": "공식 예산과 계획 한도의 차이"
+        },
+        "reserve_percentage": {
+          "type": "integer",
+          "unit": "%",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "45",
+          "meaning": "예비비율. 45는 45%"
+        },
+        "remaining_planning_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "2.473111",
+          "meaning": "계획 한도에서 예상 배분 비용을 차감한 잔액"
+        },
+        "solver_status": {
+          "type": "integer",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0",
+          "meaning": "원시 Solver 종료 상태 코드"
+        },
+        "optimality_gap": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.0",
+          "meaning": "보고된 원시 Solver 상대 Gap"
+        },
+        "marginal_net_value_per_additional_expected_cost": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "9.1231817073633274717952008249444544217015269571435117475553421526315599870160492631724776383660375936195992845182305567266576759821333469878500069118482940651626877788588759254573194398226224663783560",
+          "meaning": "직전 승인 시나리오 대비 추가 예상비용당 예상 순가치 증가량"
+        }
+      }
+    },
+    "availability.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/examples/availability.csv",
+      "header_in_successful_run": [
+        "dataset_id",
+        "customer_id",
+        "as_of_at",
+        "reference_week",
+        "snapshot_id",
+        "currency",
+        "amount_unit",
+        "raw_database_sha256",
+        "status",
+        "row_state",
+        "plan_state",
+        "model_exclusion_stage",
+        "model_exclusion_reason",
+        "eligibility_reason",
+        "policy_exclusion_reason"
+      ],
+      "fields": {
+        "dataset_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "demo-b01-2028-01"
+        },
+        "customer_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "DEMO-001"
+        },
+        "as_of_at": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "2028-01-09 15:00:00+00:00",
+          "meaning": "예측·계획 cutoff"
+        },
+        "reference_week": {
+          "type": "주차 식별자 문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "2028-01-10",
+          "meaning": "Weekly 스냅샷 기준 주"
+        },
+        "snapshot_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "DEMO-SNAPSHOT-DEMO-001"
+        },
+        "currency": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "SOURCE_UNSPECIFIED",
+          "meaning": "게시본의 통화 식별자"
+        },
+        "amount_unit": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0.01",
+          "meaning": "원천의 금액 단위 선언"
+        },
+        "raw_database_sha256": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "fc29bae7bbd84ae63fe0416fd99f510a635b44b6fcc1ecaa95a0090e20bbc274"
+        },
+        "status": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "scored",
+          "meaning": "산출물별 운영 상태. CSV 고객 행의 모델 상태와 예산 요약의 Solver 상태는 각각 해석"
+        },
+        "row_state": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "selected",
+          "meaning": "행 단위 모델 가용성과 계획 상태"
+        },
+        "plan_state": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "valid_approved_for_planning",
+          "meaning": "계획 생성 상태"
+        },
+        "model_exclusion_stage": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "상류 모델 제외 단계"
+        },
+        "model_exclusion_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "상류 모델 제외 사유"
+        },
+        "eligibility_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null
+        },
+        "policy_exclusion_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "정책 적용에서 제외된 사유"
+        }
+      }
+    },
+    "customers.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/examples/customers.csv",
+      "header_in_successful_run": [
+        "customer_id",
+        "churn_prob",
+        "p0",
+        "p1",
+        "uplift_score",
+        "clv",
+        "segment",
+        "priority_score",
+        "send",
+        "expected_net_value"
+      ],
+      "fields": {
+        "customer_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "DEMO-001"
+        },
+        "churn_prob": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.30838949204714594",
+          "meaning": "예측 이탈 확률"
+        },
+        "p0": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.21381395269356898",
+          "meaning": "무처치 4주 구매확률"
+        },
+        "p1": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.32751258594350013",
+          "meaning": "처치 4주 구매확률"
+        },
+        "uplift_score": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.11369863324993115",
+          "meaning": "처치와 무처치의 4주 구매확률 차이"
+        },
+        "clv": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "12473.559567844495",
+          "meaning": "52주 예측 CLV"
+        },
+        "segment": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "high_value_no_action",
+          "meaning": "6개 업무 세그먼트 이름"
+        },
+        "priority_score": {
+          "type": "숫자 텍스트",
+          "unit": "점수",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "1418.226674625521",
+          "meaning": "고객 우선순위 점수. 배분 목적함수와 별개"
+        },
+        "send": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1",
+          "meaning": "해당 고객의 계획 발송 플래그"
+        },
+        "expected_net_value": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "1735.10221145650464832060546875",
+          "meaning": "예상 증분 구매액과 예상비용의 차이"
+        }
+      }
+    },
+    "decision_audit.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/examples/decision_audit.csv",
+      "header_in_successful_run": [
+        "customer_id",
+        "as_of_at",
+        "snapshot_id",
+        "reference_week",
+        "dataset_id",
+        "currency",
+        "amount_unit",
+        "raw_database_sha256",
+        "source_model_sha256",
+        "feature_set_version",
+        "behavior_feature_set_version",
+        "expanded_feature_set_version",
+        "observed_tenure_weeks",
+        "status",
+        "churn_prob",
+        "p0",
+        "p1",
+        "uplift_score",
+        "clv_training_role",
+        "clv",
+        "predicted_gross_4w_if_purchase",
+        "model_exclusion_stage",
+        "model_exclusion_reason",
+        "send_cost",
+        "redemption_probability",
+        "expected_discount_if_redeemed",
+        "declared_expected_cost",
+        "response_group",
+        "business_segment",
+        "segment",
+        "expected_incremental_revenue",
+        "priority_score",
+        "churn_band",
+        "uplift_band",
+        "clv_band",
+        "segment_id",
+        "segment_name",
+        "expected_cost",
+        "expected_net_value",
+        "exclusion_reason",
+        "selected",
+        "selection_reason",
+        "algorithm",
+        "budget_candidate",
+        "planned_sent_at",
+        "requires_eligibility_recheck",
+        "eligibility_reason",
+        "policy_exclusion_reason",
+        "source_id",
+        "source_version",
+        "source_as_of_at",
+        "send",
+        "plan_state",
+        "row_state",
+        "optimality_gap",
+        "official_budget",
+        "planning_budget",
+        "policy_id",
+        "policy_version",
+        "configuration_fingerprint",
+        "decision_fingerprint",
+        "has_valid_solution",
+        "accepted_for_planning",
+        "solver_status",
+        "budget",
+        "optimality",
+        "quality_status",
+        "dispatch_authorized"
+      ],
+      "fields": {
+        "customer_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "DEMO-001"
+        },
+        "as_of_at": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "2028-01-09 15:00:00+00:00",
+          "meaning": "예측·계획 cutoff"
+        },
+        "snapshot_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "DEMO-SNAPSHOT-DEMO-001"
+        },
+        "reference_week": {
+          "type": "주차 식별자 문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "2028-01-10",
+          "meaning": "Weekly 스냅샷 기준 주"
+        },
+        "dataset_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "demo-b01-2028-01"
+        },
+        "currency": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "SOURCE_UNSPECIFIED",
+          "meaning": "게시본의 통화 식별자"
+        },
+        "amount_unit": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0.01",
+          "meaning": "원천의 금액 단위 선언"
+        },
+        "raw_database_sha256": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "fc29bae7bbd84ae63fe0416fd99f510a635b44b6fcc1ecaa95a0090e20bbc274"
+        },
+        "source_model_sha256": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "24306ce97f932463140c2e376444e46b976566f4dd254bb17e33fb3a24b595e8"
+        },
+        "feature_set_version": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "kit32-v1"
+        },
+        "behavior_feature_set_version": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "behavior_review_cart_v3"
+        },
+        "expanded_feature_set_version": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "kit39-weekly-4-8-13w-v2"
+        },
+        "observed_tenure_weeks": {
+          "type": "숫자 텍스트",
+          "unit": "주",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "13.778829365079364"
+        },
+        "status": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "scored",
+          "meaning": "산출물별 운영 상태. CSV 고객 행의 모델 상태와 예산 요약의 Solver 상태는 각각 해석"
+        },
+        "churn_prob": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.30838949204714594",
+          "meaning": "예측 이탈 확률"
+        },
+        "p0": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.21381395269356898",
+          "meaning": "무처치 4주 구매확률"
+        },
+        "p1": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.32751258594350013",
+          "meaning": "처치 4주 구매확률"
+        },
+        "uplift_score": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.11369863324993115",
+          "meaning": "처치와 무처치의 4주 구매확률 차이"
+        },
+        "clv_training_role": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "unused",
+          "meaning": "CLV 아티팩트의 고객 학습·평가 역할 근거"
+        },
+        "clv": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "12473.559567844495",
+          "meaning": "52주 예측 CLV"
+        },
+        "predicted_gross_4w_if_purchase": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "16960.275390625",
+          "meaning": "구매 조건부 4주 예상 할인 전 구매액"
+        },
+        "model_exclusion_stage": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "상류 모델 제외 단계"
+        },
+        "model_exclusion_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "상류 모델 제외 사유"
+        },
+        "send_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "100",
+          "meaning": "발송 요청당 고정 발송비"
+        },
+        "redemption_probability": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0.2380",
+          "meaning": "발송 요청 대비 쿠폰 사용 확률"
+        },
+        "expected_discount_if_redeemed": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "391.84",
+          "meaning": "쿠폰 사용 조건부 예상 할인액"
+        },
+        "declared_expected_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "193.257920",
+          "meaning": "배분에 전달된 고객별 보정 기대비용"
+        },
+        "response_group": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "Persuadables"
+        },
+        "business_segment": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "high_value_no_action",
+          "meaning": "6개 업무 세그먼트 이름"
+        },
+        "segment": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "high_value_no_action",
+          "meaning": "6개 업무 세그먼트 이름"
+        },
+        "expected_incremental_revenue": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1928.36013145650464832060546875",
+          "meaning": "구매 Uplift에 조건부 4주 예상 총구매액을 곱한 예상 증분 구매액"
+        },
+        "priority_score": {
+          "type": "숫자 텍스트",
+          "unit": "점수",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "1418.226674625521",
+          "meaning": "고객 우선순위 점수. 배분 목적함수와 별개"
+        },
+        "churn_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "low"
+        },
+        "uplift_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "positive"
+        },
+        "clv_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "high_value"
+        },
+        "segment_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "low__positive__high_value",
+          "meaning": "12개 정책 세그먼트의 식별자"
+        },
+        "segment_name": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "Low risk / Positive uplift / High Value"
+        },
+        "expected_cost": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "193.257920",
+          "meaning": "보정된 계획 기대비용"
+        },
+        "expected_net_value": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": "1735.10221145650464832060546875",
+          "meaning": "예상 증분 구매액과 예상비용의 차이"
+        },
+        "exclusion_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "non_positive_net_value"
+        },
+        "selected": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1",
+          "meaning": "해당 고객 선정 여부"
+        },
+        "selection_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "selected_milp"
+        },
+        "algorithm": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "milp"
+        },
+        "budget_candidate": {
+          "type": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "True"
+        },
+        "planned_sent_at": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "2028-01-09 15:00:00+00:00",
+          "meaning": "계획 발송 시각"
+        },
+        "requires_eligibility_recheck": {
+          "type": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "False"
+        },
+        "eligibility_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null
+        },
+        "policy_exclusion_reason": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": true,
+          "example": null,
+          "meaning": "정책 적용에서 제외된 사유"
+        },
+        "source_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160"
+        },
+        "source_version": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "expected-discount-calibration-v2:fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160"
+        },
+        "source_as_of_at": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "2025-12-28 15:00:00+00:00",
+          "meaning": "비용·결정 원천의 기준 시각"
+        },
+        "send": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "1",
+          "meaning": "해당 고객의 계획 발송 플래그"
+        },
+        "plan_state": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "valid_approved_for_planning",
+          "meaning": "계획 생성 상태"
+        },
+        "row_state": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "selected",
+          "meaning": "행 단위 모델 가용성과 계획 상태"
+        },
+        "optimality_gap": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.0",
+          "meaning": "보고된 원시 Solver 상대 Gap"
+        },
+        "official_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "276023.800000",
+          "meaning": "예비비 차감 전 공식 예산"
+        },
+        "planning_budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "151813.090000",
+          "meaning": "공식 예산의 55%를 비용 tick 방향으로 내림한 계획 한도"
+        },
+        "policy_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "P0"
+        },
+        "policy_version": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "weekly-dev-v1"
+        },
+        "configuration_fingerprint": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db",
+          "meaning": "정책 설정 지문"
+        },
+        "decision_fingerprint": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "a99749e74114c4807bb2f2bddef223d97782c5a0b917e72866fdf0a1addd25e9",
+          "meaning": "결정 내용 무결성 지문"
+        },
+        "has_valid_solution": {
+          "type": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "True"
+        },
+        "accepted_for_planning": {
+          "type": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "True",
+          "meaning": "현재 Solver 결과의 계획 승인 여부"
+        },
+        "solver_status": {
+          "type": "integer",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0",
+          "meaning": "원시 Solver 종료 상태 코드"
+        },
+        "budget": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "151813.090000"
+        },
+        "optimality": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "numeric_optimal",
+          "meaning": "결과의 Solver 최적성 분류"
+        },
+        "quality_status": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": null
+        },
+        "dispatch_authorized": {
+          "type": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "False",
+          "meaning": "실제 발송 권한. 항상 false"
+        }
+      }
+    },
+    "policy_segment_summary.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/policy_segment_summary.csv",
+      "header_in_successful_run": [
+        "dataset_id",
+        "as_of_at",
+        "churn_band",
+        "uplift_band",
+        "clv_band",
+        "segment_id",
+        "segment_name",
+        "population_count",
+        "customer_count",
+        "customer_ratio",
+        "mean_churn_probability",
+        "mean_uplift_score",
+        "mean_predicted_clv_12m",
+        "mean_priority_score",
+        "priority_score_sum",
+        "currency",
+        "amount_unit"
+      ],
+      "fields": {
+        "dataset_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed17104-n10000-93ff10a7424557f6-completion-a3b9e0b4edf5974dad336c3963fcf7f3b7e16c8f319fa320da264a900465ebd9"
+        },
+        "as_of_at": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "2028-01-09 15:00:00+00:00",
+          "meaning": "예측·계획 cutoff"
+        },
+        "churn_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "high"
+        },
+        "uplift_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "negative"
+        },
+        "clv_band": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "high_value"
+        },
+        "segment_id": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "high__negative__high_value",
+          "meaning": "12개 정책 세그먼트의 식별자"
+        },
+        "segment_name": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "High risk / Negative uplift / High Value"
+        },
+        "population_count": {
+          "type": "integer",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "10000"
+        },
+        "customer_count": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "5"
+        },
+        "customer_ratio": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.0005",
+          "meaning": "정책 세그먼트 고객 수 ÷ 채점 고객 수"
+        },
+        "mean_churn_probability": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "0.5582935044738947"
+        },
+        "mean_uplift_score": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "-0.02200183075914199"
+        },
+        "mean_predicted_clv_12m": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "9520.567802491732"
+        },
+        "mean_priority_score": {
+          "type": "숫자 텍스트",
+          "unit": "점수",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "-230.95377680560978"
+        },
+        "priority_score_sum": {
+          "type": "숫자 텍스트",
+          "unit": "점수",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "-1154.768884028049"
+        },
+        "currency": {
+          "type": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "SOURCE_UNSPECIFIED",
+          "meaning": "게시본의 통화 식별자"
+        },
+        "amount_unit": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": false,
+          "example": "0.01",
+          "meaning": "원천의 금액 단위 선언"
+        }
+      }
+    },
+    "segment_summary.csv": {
+      "storage": "CSV UTF-8; 값은 텍스트. type은 소비 시 해석",
+      "example_file": "weekly/segment_summary.csv",
+      "header_in_successful_run": [
+        "segment",
+        "customers",
+        "share",
+        "mean_churn_prob",
+        "mean_clv",
+        "mean_uplift",
+        "sends"
+      ],
+      "fields": {
+        "segment": {
+          "type": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "newly_observed",
+          "meaning": "6개 업무 세그먼트 이름"
+        },
+        "customers": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0",
+          "meaning": "집계 행의 고객 수 또는 manifest의 고객 행 수"
+        },
+        "share": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0.0",
+          "meaning": "업무 세그먼트 고객 수 ÷ 전체 명부"
+        },
+        "mean_churn_prob": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "0.7086119754811117"
+        },
+        "mean_clv": {
+          "type": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "1681.543963056156"
+        },
+        "mean_uplift": {
+          "type": "숫자 텍스트",
+          "unit": "비율",
+          "role": "supporting",
+          "empty_observed_in_full_run": true,
+          "example": "0.05151544097042668"
+        },
+        "sends": {
+          "type": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "empty_observed_in_full_run": false,
+          "example": "0"
+        }
+      }
+    },
+    "budget_summary.json": {
+      "storage": "JSON",
+      "example_file": "weekly/budget_summary.excerpt.json",
+      "keys_in_successful_run": [
+        "algorithm",
+        "algorithm_version",
+        "status",
+        "solver_status",
+        "solver_success",
+        "solver_message",
+        "has_valid_solution",
+        "accepted_for_planning",
+        "optimality",
+        "objective_value",
+        "selected_customer_count",
+        "total_expected_cost",
+        "remaining_budget",
+        "budget",
+        "budget_compliant",
+        "gap_within_tolerance",
+        "optimality_gap",
+        "solver_dual_bound",
+        "objective_upper_bound",
+        "solver_node_count",
+        "solver_time",
+        "execution_time",
+        "memory_before",
+        "memory_after",
+        "objective_value_exact",
+        "objective_score_semantics",
+        "decimal_optimality_proven",
+        "solver_coefficient_evidence",
+        "policy_id",
+        "policy_version",
+        "configuration",
+        "configuration_fingerprint",
+        "decision_fingerprint",
+        "dataset_id",
+        "as_of_at",
+        "population_count",
+        "candidate_count",
+        "excluded_count",
+        "exclusion_counts",
+        "elapsed_seconds",
+        "retention_metadata",
+        "allocation_metadata",
+        "objective_semantics",
+        "objective_evidence",
+        "execution_fingerprint",
+        "official_budget",
+        "planning_budget",
+        "reserved_amount",
+        "reserve_percentage",
+        "expected_send_cost",
+        "expected_discount_cost",
+        "total_budget",
+        "send_count",
+        "expected_cost",
+        "expected_incremental_revenue",
+        "expected_net_value",
+        "expected_roi",
+        "roi_reason",
+        "currency",
+        "amount_unit",
+        "dispatch_authorized",
+        "realized_roi",
+        "realized_roi_reason",
+        "budget_risk"
+      ],
+      "fields": {
+        "algorithm": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "milp"
+        },
+        "algorithm_version": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "budget-milp-v1"
+        },
+        "status": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "optimal_numeric",
+          "meaning": "산출물별 운영 상태. CSV 고객 행의 모델 상태와 예산 요약의 Solver 상태는 각각 해석"
+        },
+        "solver_status": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 0,
+          "meaning": "원시 Solver 종료 상태 코드"
+        },
+        "solver_success": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": true
+        },
+        "solver_message": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "Optimization terminated successfully. (HiGHS Status 7: Optimal)"
+        },
+        "has_valid_solution": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": true
+        },
+        "accepted_for_planning": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": true,
+          "meaning": "현재 Solver 결과의 계획 승인 여부"
+        },
+        "optimality": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "numeric_optimal",
+          "meaning": "결과의 Solver 최적성 분류"
+        },
+        "objective_value": {
+          "type_in_successful_run": "number",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 1843116.8427526513
+        },
+        "selected_customer_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 981
+        },
+        "total_expected_cost": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "151812.610051"
+        },
+        "remaining_budget": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "0.479949",
+          "meaning": "계획 한도에서 예상 배분 비용을 차감한 잔액"
+        },
+        "budget": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "151813.090000"
+        },
+        "budget_compliant": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": true
+        },
+        "gap_within_tolerance": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": true
+        },
+        "optimality_gap": {
+          "type_in_successful_run": "number 또는 Decimal 문자열",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": 0.0,
+          "meaning": "보고된 원시 Solver 상대 Gap"
+        },
+        "solver_dual_bound": {
+          "type_in_successful_run": "number",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": -255.7738785298226
+        },
+        "objective_upper_bound": {
+          "type_in_successful_run": "null 허용, 본문 설명 참조",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": true
+        },
+        "solver_node_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 92
+        },
+        "solver_time": {
+          "type_in_successful_run": "number",
+          "unit": "초",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 12.636212063000016
+        },
+        "execution_time": {
+          "type_in_successful_run": "number",
+          "unit": "초",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 12.653576521000048
+        },
+        "memory_before": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "memory_after": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "objective_value_exact": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "1843116.8427526512272129170419921875",
+          "meaning": "선정안 원본 Decimal 목적함수 합계. 정확한 전역 최적성 증명을 뜻하지 않음"
+        },
+        "objective_score_semantics": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "exact_decimal_net_value"
+        },
+        "decimal_optimality_proven": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": false
+        },
+        "solver_coefficient_evidence": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "policy_id": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "P0"
+        },
+        "policy_version": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "weekly-dev-v1"
+        },
+        "configuration": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "configuration_fingerprint": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db",
+          "meaning": "정책 설정 지문"
+        },
+        "decision_fingerprint": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "a99749e74114c4807bb2f2bddef223d97782c5a0b917e72866fdf0a1addd25e9",
+          "meaning": "결정 내용 무결성 지문"
+        },
+        "dataset_id": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "cosmetics-source-v15-six-event-checkout-items-tianchi-joint-timing-population-irl-canonical-persistent-spending-gmm-return-full-104w-seed17104-n10000-93ff10a7424557f6-completion-a3b9e0b4edf5974dad336c3963fcf7f3b7e16c8f319fa320da264a900465ebd9"
+        },
+        "as_of_at": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "2028-01-09T15:00:00+00:00",
+          "meaning": "예측·계획 cutoff"
+        },
+        "population_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 10000
+        },
+        "candidate_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 9600
+        },
+        "excluded_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 400
+        },
+        "exclusion_counts": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "elapsed_seconds": {
+          "type_in_successful_run": "number",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "retention_metadata": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "allocation_metadata": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "objective_semantics": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "objective_evidence": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "execution_fingerprint": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "803f489b0cfa7b77b6e97d4bae2531d23c966e23c53df01665285e04a4107442"
+        },
+        "official_budget": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "276023.800000",
+          "meaning": "예비비 차감 전 공식 예산"
+        },
+        "planning_budget": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "151813.090000",
+          "meaning": "공식 예산의 55%를 비용 tick 방향으로 내림한 계획 한도"
+        },
+        "reserved_amount": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "124210.710000",
+          "meaning": "공식 예산과 계획 한도의 차이"
+        },
+        "reserve_percentage": {
+          "type_in_successful_run": "integer",
+          "unit": "%",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 45,
+          "meaning": "예비비율. 45는 45%"
+        },
+        "expected_send_cost": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "98100"
+        },
+        "expected_discount_cost": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "53712.610051"
+        },
+        "total_budget": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "151813.090000"
+        },
+        "send_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": 981
+        },
+        "expected_cost": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "151812.610051",
+          "meaning": "보정된 계획 기대비용"
+        },
+        "expected_incremental_revenue": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "1994929.4528036512272129170419921875",
+          "meaning": "구매 Uplift에 조건부 4주 예상 총구매액을 곱한 예상 증분 구매액"
+        },
+        "expected_net_value": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "1843116.8427526512272129170419921875",
+          "meaning": "예상 증분 구매액과 예상비용의 차이"
+        },
+        "expected_roi": {
+          "type_in_successful_run": "number 또는 Decimal 문자열",
+          "unit": "비율",
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "12.140736149213650194163850302618676634084925433148595514624388769511018700982336356972591708912703778990770972658138743510403543427449269762242327841709863759491368656832526616211533037823483932401942",
+          "meaning": "예상 순가치 ÷ 예상비용. 비용 0은 산출 불가"
+        },
+        "roi_reason": {
+          "type_in_successful_run": "null 허용, 본문 설명 참조",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": true
+        },
+        "currency": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "SOURCE_UNSPECIFIED",
+          "meaning": "게시본의 통화 식별자"
+        },
+        "amount_unit": {
+          "type_in_successful_run": "Decimal 문자열",
+          "unit": "원천 금액",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "0.01",
+          "meaning": "원천의 금액 단위 선언"
+        },
+        "dispatch_authorized": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": false,
+          "meaning": "실제 발송 권한. 항상 false"
+        },
+        "realized_roi": {
+          "type_in_successful_run": "null 허용, 본문 설명 참조",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": true
+        },
+        "realized_roi_reason": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "product_cost_and_roi_definition_unavailable"
+        },
+        "budget_risk": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "planned expected cost and reserve do not bound realized cost"
+        }
+      }
+    },
+    "metadata.json": {
+      "storage": "JSON",
+      "example_file": "weekly/metadata.excerpt.json",
+      "keys_in_successful_run": [
+        "configuration",
+        "engine",
+        "policy_id",
+        "policy_version",
+        "configuration_fingerprint",
+        "scenarios",
+        "roster_count",
+        "analyzed_count",
+        "producer_metadata",
+        "evidence",
+        "prediction_metadata",
+        "cost_source",
+        "cost_metadata",
+        "cost_estimation",
+        "financial_scope",
+        "cost_population",
+        "objective_semantics",
+        "policy_effect_verified",
+        "expected_revenue_assumption",
+        "dispatch_authorized",
+        "weekly_v2",
+        "allocation_objective",
+        "declaration_sha256",
+        "frozen_artifacts",
+        "reserve_percentage",
+        "solver_config",
+        "budget_risk",
+        "expected_roi_definition",
+        "realized_roi",
+        "realized_roi_reason",
+        "model_excluded_count"
+      ],
+      "fields": {
+        "configuration": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "engine": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "final_strategy"
+        },
+        "policy_id": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "P0"
+        },
+        "policy_version": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "weekly-dev-v1"
+        },
+        "configuration_fingerprint": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db",
+          "meaning": "정책 설정 지문"
+        },
+        "scenarios": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "roster_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 10000
+        },
+        "analyzed_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 10000
+        },
+        "producer_metadata": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "evidence": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "prediction_metadata": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "cost_source": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "declared_scenario"
+        },
+        "cost_metadata": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "cost_estimation": {
+          "type_in_successful_run": "null 허용, 본문 설명 참조",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": true
+        },
+        "financial_scope": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "planned incremental gross revenue less expected coupon request costs"
+        },
+        "cost_population": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "requests including failed sends over four weeks"
+        },
+        "objective_semantics": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "four-week expected net value"
+        },
+        "policy_effect_verified": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": false
+        },
+        "expected_revenue_assumption": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "same conditional four-week gross under both actions"
+        },
+        "dispatch_authorized": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": false,
+          "meaning": "실제 발송 권한. 항상 false"
+        },
+        "weekly_v2": {
+          "type_in_successful_run": "boolean",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": true
+        },
+        "allocation_objective": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "expected_net_value_4w_v1"
+        },
+        "declaration_sha256": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "6ef65644fc3ad02d24fad1ca82533a799cda2f499da8064b8a93566cfd1a79a7"
+        },
+        "frozen_artifacts": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "reserve_percentage": {
+          "type_in_successful_run": "integer",
+          "unit": "%",
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 45,
+          "meaning": "예비비율. 45는 45%"
+        },
+        "solver_config": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "budget_risk": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "planned expected cost and reserve do not bound realized cost"
+        },
+        "expected_roi_definition": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "expected_net_value / expected_cost"
+        },
+        "realized_roi": {
+          "type_in_successful_run": "null 허용, 본문 설명 참조",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": true
+        },
+        "realized_roi_reason": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": "product_cost_and_roi_definition_unavailable"
+        },
+        "model_excluded_count": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "example": 0
+        }
+      }
+    },
+    "manifest.json": {
+      "storage": "JSON",
+      "example_file": "weekly/source_manifest.excerpt.json",
+      "keys_in_successful_run": [
+        "status",
+        "customer_columns",
+        "customers",
+        "file_sha256"
+      ],
+      "fields": {
+        "status": {
+          "type_in_successful_run": "문자열",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": "complete",
+          "meaning": "산출물별 운영 상태. CSV 고객 행의 모델 상태와 예산 요약의 Solver 상태는 각각 해석"
+        },
+        "customer_columns": {
+          "type_in_successful_run": "array",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false
+        },
+        "customers": {
+          "type_in_successful_run": "integer",
+          "unit": null,
+          "role": "dashboard_core",
+          "null_in_successful_run": false,
+          "example": 10000,
+          "meaning": "집계 행의 고객 수 또는 manifest의 고객 행 수"
+        },
+        "file_sha256": {
+          "type_in_successful_run": "object",
+          "unit": null,
+          "role": "supporting",
+          "null_in_successful_run": false,
+          "meaning": "출력 상대 파일명별 SHA-256"
+        }
+      }
+    }
+  }
+}

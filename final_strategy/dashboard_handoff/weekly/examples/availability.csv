@@ -1,0 +1,4 @@
+dataset_id,customer_id,as_of_at,reference_week,snapshot_id,currency,amount_unit,raw_database_sha256,status,row_state,plan_state,model_exclusion_stage,model_exclusion_reason,eligibility_reason,policy_exclusion_reason
+demo-b01-2028-01,DEMO-001,2028-01-09 15:00:00+00:00,2028-01-10,DEMO-SNAPSHOT-DEMO-001,SOURCE_UNSPECIFIED,0.01,fc29bae7bbd84ae63fe0416fd99f510a635b44b6fcc1ecaa95a0090e20bbc274,scored,selected,valid_approved_for_planning,,,,
+demo-b01-2028-01,DEMO-002,2028-01-09 15:00:00+00:00,2028-01-10,DEMO-SNAPSHOT-DEMO-002,SOURCE_UNSPECIFIED,0.01,fc29bae7bbd84ae63fe0416fd99f510a635b44b6fcc1ecaa95a0090e20bbc274,scored,not_selected,valid_approved_for_planning,,,,
+demo-b01-2028-01,DEMO-003,2028-01-09 15:00:00+00:00,2028-01-10,DEMO-SNAPSHOT-DEMO-003,SOURCE_UNSPECIFIED,0.01,fc29bae7bbd84ae63fe0416fd99f510a635b44b6fcc1ecaa95a0090e20bbc274,scored,non_positive_net_value,valid_approved_for_planning,,,,

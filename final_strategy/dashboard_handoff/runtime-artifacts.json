@@ -1,0 +1,51 @@
+{
+  "commit": "ac9fa0f8efb4e8c701d6752d50a4e802f40bb10f",
+  "official_declaration_sha256": "6ef65644fc3ad02d24fad1ca82533a799cda2f499da8064b8a93566cfd1a79a7",
+  "environment": {
+    "python": "3.12.3",
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "2.3.3",
+      "scipy": "1.18.1",
+      "pyarrow": "26.0.1",
+      "scikit-learn": "1.9.1",
+      "joblib": "1.6.0",
+      "xgboost": "3.4.1",
+      "optuna": "4.9.0"
+    }
+  },
+  "model_versions": {
+    "churn": "232e2575bcac49e9baf29a909c243f66",
+    "uplift": "kit36-purchase28d:7286181ac7c430b5",
+    "clv": "clv-0.5.0+xgboost_two_part.36a485dcac94",
+    "gross_4w": "clv-0.5.0+xgboost_gross_4w.12edf7230749"
+  },
+  "model_files_sha256": {
+    "retention_bundle": {
+      "": "f6b5075bd49f14d4dd653a1b0b2c202b144681099958e0c5c847646180fd5128"
+    },
+    "uplift_model": {
+      "": "df9b083f0099bb9bbddb130fee2a1cda74901bf7b0c5b6d0b318b766172a45d1"
+    },
+    "clv_model_dir": {
+      "registry.json": "45462d17c5cefa57a143bdb0d9c4fde1abec983cfb5d0576c1914b8effb883c7",
+      "splits.csv": "709c14c50cc9e43f97fac3d4eae5c2fe19b86af7b533b6891de2cdb6375ee58f",
+      "models/xgboost_two_part/classifier.json": "94fdba395b29a53ee661bfdd934ab25e1005e0166aa32202c81b0a4f4b05ca2b",
+      "models/xgboost_two_part/regressor.json": "f645748404d0a1598649a711c5db9c37a40f7fe9aca3e4cbf0df93ec0edc883f",
+      "models/xgboost_two_part/two_part_meta.json": "2c7eb7d18dbcc4f91b0ee3660e751e614a8692bc8325b8010ac6463a3e8f13a2",
+      "models/xgboost_gross_4w/regressor.json": "0096a16aa1bf7cb00b6e4946f2b3e766b0bd85fb765f9c4afa2e51c2ffc23771",
+      "models/xgboost_gross_4w/gross_4w_meta.json": "a987ab44cdfaefa0176fbe676c751774fceca4e8087457e7bd6f7b8d5ff3fd16"
+    }
+  },
+  "policy_file_sha256": "21d3b94487c01ca7641d96fefc08d0c0f966dcfbfcc15ccd5b05c6d3f9cc296b",
+  "policy_configuration_fingerprint": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db",
+  "cost_pins": {
+    "version": "calibrated_customer_cost_v2",
+    "family": "extended_linear",
+    "model_file_sha256": "6be579ef5c3bf8cf9bcf1a5172039e66b8776e537153545900d410ee4c752552",
+    "calibration_file_sha256": "d981575abb49fae2a31b12fa33034ddba514751f676bbf0a3687a10b142443ba",
+    "model_sha256": "75a3ed6e148743ba3e7720927dd7b0b064961a5d76405df1fde671a8206baa27",
+    "calibration_sha256": "fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160"
+  },
+  "distribution": "Manifest of required external artifacts; contains no model payloads. Acquire the matching frozen publications from their owners."
+}

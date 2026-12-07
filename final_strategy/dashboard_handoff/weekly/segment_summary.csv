@@ -1,0 +1,7 @@
+segment,customers,share,mean_churn_prob,mean_clv,mean_uplift,sends
+newly_observed,0,0.0,,,,0
+high_value_persuadable,5325,0.5325,0.7086119754811117,1681.543963056156,0.05151544097042668,289
+low_value_persuadable,0,0.0,,,,0
+high_value_sure_thing,4,0.0004,0.023689342191280827,34663.32371115456,-0.005314453169836142,0
+high_value_no_action,4671,0.4671,0.25484830766927696,7760.5173540047435,0.07860766052500644,692
+low_value_no_action,0,0.0,,,,0

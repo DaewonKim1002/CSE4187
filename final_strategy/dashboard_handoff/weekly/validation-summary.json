@@ -1,0 +1,13 @@
+{
+  "scope": "B01 full-roster official model planning example",
+  "customers": 10000,
+  "verified_source_manifest_files": 29,
+  "cli_wall_seconds": 474.857349514,
+  "cli_returncode": 0,
+  "solver_time_seconds": {
+    "budget_050": 11.26594686300001,
+    "budget_100": 12.636212063000016,
+    "budget_200": 19.20148241000004
+  },
+  "configuration_fingerprint": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db"
+}

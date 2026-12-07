@@ -1,0 +1,3 @@
+# Preserve checksum-covered bytes on every platform.
+* -text
+weekly/examples/*.csv whitespace=cr-at-eol

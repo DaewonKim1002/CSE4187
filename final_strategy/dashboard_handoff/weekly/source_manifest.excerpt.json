@@ -1,0 +1,24 @@
+{
+  "scope": "Verified original Weekly manifest excerpt; original file digests, not this kit manifest.",
+  "source_manifest_sha256": "925476e0b91af7d3add0689a906a98fb8f8698e395df9771118df47914857870",
+  "status": "complete",
+  "customer_columns": [
+    "customer_id",
+    "churn_prob",
+    "p0",
+    "p1",
+    "uplift_score",
+    "clv",
+    "segment",
+    "priority_score",
+    "send",
+    "expected_net_value"
+  ],
+  "customers": 10000,
+  "file_sha256": {
+    "policy_segment_summary.csv": "2a5ddad400529f5a51b692541c109a4afa14dbe281e8d92612c83fcad69a4e8b",
+    "segment_summary.csv": "14637919b4235bb1a9bf2d1c75b4d41d3ee43a9d3a5c6f31ace2543338e00c20",
+    "budget_what_if.csv": "0d0a7ee10d42f62a89a1951a7aa4ac6ea6d7d873edef8f0f7c466e10b377648a"
+  },
+  "source_files_verified": 29
+}

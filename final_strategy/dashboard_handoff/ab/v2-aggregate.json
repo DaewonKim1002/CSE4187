@@ -1,0 +1,1056 @@
+{
+  "scope": "fixed_baseline_comparison",
+  "source_report_sha256": "61e0babfb77f23a1b47a9084c956fde045786526315191767ba5f810f5436568",
+  "source_budget_gate_sha256": "9bce31351b24236d70cc5c589ed412746f781ae9275708a836dcd5d0b8d2ae67",
+  "n_itt": 50000,
+  "primary_metric": "purchase_conversion_28d",
+  "method": "assigned_count_weighted_risk_difference_neyman_variance",
+  "confidence_level": 0.95,
+  "confidence_intervals_multiplicity_adjusted": false,
+  "holm": {
+    "status": "applied",
+    "family_alpha": 0.05,
+    "unavailable_comparisons": []
+  },
+  "primary_comparisons": [
+    {
+      "baseline_arm": "B",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": 0.0051,
+      "variance": 1.681224112056028e-05,
+      "confidence_interval": [
+        -0.002936387991393445,
+        0.013136387991393446
+      ],
+      "raw_p_value": 0.21356599145390304,
+      "block_effect_range": [
+        -0.0015,
+        0.0085
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": 0.0075,
+          "variance": 7.550862931465733e-05,
+          "confidence_interval": [
+            -0.00953124452643768,
+            0.02453124452643768
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": 0.0065,
+          "variance": 8.580477738869435e-05,
+          "confidence_interval": [
+            -0.011655316547983838,
+            0.024655316547983835
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": 0.0085,
+          "variance": 8.9426088044022e-05,
+          "confidence_interval": [
+            -0.010034471525157594,
+            0.027034471525157595
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": 0.0045,
+          "variance": 8.173074037018509e-05,
+          "confidence_interval": [
+            -0.013219065255168198,
+            0.0222190652551682
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": -0.0015,
+          "variance": 8.783579289644822e-05,
+          "confidence_interval": [
+            -0.019868929783597177,
+            0.016868929783597175
+          ],
+          "reason": null
+        }
+      ],
+      "adjusted_p_value": 0.4271319829078061,
+      "confirmatory_decision": "do_not_reject"
+    },
+    {
+      "baseline_arm": "C",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": -0.0038,
+      "variance": 1.7538339169584793e-05,
+      "confidence_interval": [
+        -0.01200809403597003,
+        0.00440809403597003
+      ],
+      "raw_p_value": 0.36420570329135815,
+      "block_effect_range": [
+        -0.0155,
+        0.009
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": -0.0155,
+          "variance": 8.494334667333667e-05,
+          "confidence_interval": [
+            -0.033563952179342375,
+            0.0025639521793423756
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": -0.0015,
+          "variance": 8.904239619809905e-05,
+          "confidence_interval": [
+            -0.019994666752632465,
+            0.016994666752632462
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": 0.009,
+          "variance": 8.922336168084042e-05,
+          "confidence_interval": [
+            -0.009513451048922423,
+            0.027513451048922423
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": -0.0075,
+          "variance": 8.661118059029515e-05,
+          "confidence_interval": [
+            -0.025740429919530985,
+            0.010740429919530985
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": -0.0035,
+          "variance": 8.863819409704852e-05,
+          "confidence_interval": [
+            -0.021952641343843025,
+            0.014952641343843026
+          ],
+          "reason": null
+        }
+      ],
+      "adjusted_p_value": 0.4271319829078061,
+      "confirmatory_decision": "do_not_reject"
+    }
+  ],
+  "exploratory_purchase": [
+    {
+      "baseline_arm": "D1",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": 0.0007,
+      "variance": 1.7173911955977988e-05,
+      "confidence_interval": [
+        -0.007422368839760722,
+        0.008822368839760722
+      ],
+      "raw_p_value": 0.8658649669526272,
+      "block_effect_range": [
+        -0.0095,
+        0.0075
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": -0.006,
+          "variance": 8.111055527763883e-05,
+          "confidence_interval": [
+            -0.02365170977618554,
+            0.011651709776185537
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": 0.005,
+          "variance": 8.64167083541771e-05,
+          "confidence_interval": [
+            -0.013219940355624255,
+            0.023219940355624257
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": 0.0065,
+          "variance": 9.023449224612306e-05,
+          "confidence_interval": [
+            -0.01211805806655799,
+            0.025118058066557987
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": -0.0095,
+          "variance": 8.741058029014507e-05,
+          "confidence_interval": [
+            -0.02782441389724566,
+            0.008824413897245658
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": 0.0075,
+          "variance": 8.417546273136569e-05,
+          "confidence_interval": [
+            -0.010482118167652398,
+            0.025482118167652397
+          ],
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "exploratory_no_session": [
+    {
+      "baseline_arm": "B",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": -0.008,
+      "variance": 4.989927963981991e-05,
+      "confidence_interval": [
+        -0.021845072333457453,
+        0.005845072333457452
+      ],
+      "raw_p_value": 0.2574192022505407,
+      "block_effect_range": [
+        -0.024,
+        0.008
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": 0.0035,
+          "variance": 0.0002492950225112556,
+          "confidence_interval": [
+            -0.027446026613783606,
+            0.034446026613783605
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": -0.0165,
+          "variance": 0.00024985380190095045,
+          "confidence_interval": [
+            -0.04748068900454554,
+            0.014480689004545536
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": 0.008,
+          "variance": 0.00024999874937468733,
+          "confidence_interval": [
+            -0.02298967410199553,
+            0.03898967410199553
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": -0.024,
+          "variance": 0.0002491103051525763,
+          "confidence_interval": [
+            -0.054934559622761225,
+            0.006934559622761228
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": -0.011,
+          "variance": 0.000249224112056028,
+          "confidence_interval": [
+            -0.041941625096094906,
+            0.019941625096094904
+          ],
+          "reason": null
+        }
+      ]
+    },
+    {
+      "baseline_arm": "C",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": -0.0042,
+      "variance": 4.990625312656328e-05,
+      "confidence_interval": [
+        -0.018046039732747782,
+        0.009646039732747785
+      ],
+      "raw_p_value": 0.552159482859229,
+      "block_effect_range": [
+        -0.023,
+        0.0225
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": 0.0225,
+          "variance": 0.0002496276888444222,
+          "confidence_interval": [
+            -0.00846666735702914,
+            0.05346666735702914
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": 0.004,
+          "variance": 0.00025010505252626316,
+          "confidence_interval": [
+            -0.02699626203475479,
+            0.03499626203475479
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": -0.0125,
+          "variance": 0.00024965520260130064,
+          "confidence_interval": [
+            -0.04346837387020741,
+            0.018468373870207413
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": -0.012,
+          "variance": 0.0002495365182591296,
+          "confidence_interval": [
+            -0.04296101192066942,
+            0.018961011920669422
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": -0.023,
+          "variance": 0.0002487318659329665,
+          "confidence_interval": [
+            -0.05391105336891486,
+            0.007911053368914858
+          ],
+          "reason": null
+        }
+      ]
+    },
+    {
+      "baseline_arm": "D1",
+      "comparison_arm": "D2",
+      "reason": null,
+      "absolute_difference": -0.0024,
+      "variance": 4.993615807903952e-05,
+      "confidence_interval": [
+        -0.01625018754112386,
+        0.01145018754112386
+      ],
+      "raw_p_value": 0.7341365767926874,
+      "block_effect_range": [
+        -0.01,
+        0.006
+      ],
+      "all_block_effects_available": true,
+      "blocks": [
+        {
+          "block_id": "B01",
+          "weight": 0.2,
+          "absolute_difference": 0.006,
+          "variance": 0.00024935942971485744,
+          "confidence_interval": [
+            -0.02495002392246888,
+            0.03695002392246888
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B02",
+          "weight": 0.2,
+          "absolute_difference": -0.009,
+          "variance": 0.0002499944972486243,
+          "confidence_interval": [
+            -0.03998941055555463,
+            0.02198941055555463
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B03",
+          "weight": 0.2,
+          "absolute_difference": -0.01,
+          "variance": 0.00024971960980490245,
+          "confidence_interval": [
+            -0.0409723682947452,
+            0.0209723682947452
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B04",
+          "weight": 0.2,
+          "absolute_difference": 0.0055,
+          "variance": 0.0002498998249124562,
+          "confidence_interval": [
+            -0.025483542190974103,
+            0.036483542190974105
+          ],
+          "reason": null
+        },
+        {
+          "block_id": "B05",
+          "weight": 0.2,
+          "absolute_difference": -0.0045,
+          "variance": 0.0002494305902951476,
+          "confidence_interval": [
+            -0.035454439766215075,
+            0.026454439766215074
+          ],
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "power_reference": {
+    "assumptions": [
+      {
+        "comparison": [
+          "B",
+          "D2"
+        ],
+        "baseline_rate": 0.09248,
+        "mde_absolute": 0.02,
+        "direction": "increase",
+        "censoring_rate": 0.05,
+        "assumption_source": "POLICY-DEV comparator proxy for B, design sensitivity only",
+        "baseline_is_assumed": true
+      },
+      {
+        "comparison": [
+          "C",
+          "D2"
+        ],
+        "baseline_rate": 0.1037,
+        "mde_absolute": 0.02,
+        "direction": "increase",
+        "censoring_rate": 0.05,
+        "assumption_source": "POLICY-DEV comparator proxy for C, design sensitivity only",
+        "baseline_is_assumed": true
+      }
+    ],
+    "approximation": "single_design_reference",
+    "results": [
+      {
+        "comparison": [
+          "B",
+          "D2"
+        ],
+        "baseline_rate": 0.09248,
+        "mde_absolute": 0.02,
+        "censoring_fraction": 0,
+        "approximate_power": 0.9923858703716936,
+        "analyzed_per_arm": 10000
+      },
+      {
+        "comparison": [
+          "B",
+          "D2"
+        ],
+        "baseline_rate": 0.09248,
+        "mde_absolute": 0.02,
+        "censoring_fraction": 0.05,
+        "approximate_power": 0.9895198946868982,
+        "analyzed_per_arm": 9500
+      },
+      {
+        "comparison": [
+          "C",
+          "D2"
+        ],
+        "baseline_rate": 0.1037,
+        "mde_absolute": 0.02,
+        "censoring_fraction": 0,
+        "approximate_power": 0.9867084972346828,
+        "analyzed_per_arm": 10000
+      },
+      {
+        "comparison": [
+          "C",
+          "D2"
+        ],
+        "baseline_rate": 0.1037,
+        "mde_absolute": 0.02,
+        "censoring_fraction": 0.05,
+        "approximate_power": 0.9823405379379847,
+        "analyzed_per_arm": 9500
+      }
+    ]
+  },
+  "evaluation_scope": "fixed_baseline_comparison",
+  "comparison_scope": "block_local_policy_and_budget",
+  "no_session_interpretation": "producer_definition_confirmation_pending",
+  "causal_interpretation": "unverified",
+  "confirmatory_approved": false,
+  "dispatch_authorized": false,
+  "roi": null,
+  "roi_reason": "roi_definition_unresolved",
+  "declaration_sha256": "6ef65644fc3ad02d24fad1ca82533a799cda2f499da8064b8a93566cfd1a79a7",
+  "solver_time_seconds": 9.411595370999862,
+  "power_design": {
+    "family_alpha": 0.05,
+    "target_power_per_comparison": 0.8,
+    "planning_comparison_alpha": 0.025,
+    "analysis_multiplicity_correction": "holm"
+  },
+  "arm_labels": {
+    "A": "미발송",
+    "B": "Random",
+    "C": "Uplift-only",
+    "D1": "Greedy",
+    "D2": "MILP"
+  },
+  "by_arm": {
+    "A": {
+      "n_itt": 10000,
+      "n_observed": 10000,
+      "n_censored": 0,
+      "purchase_customers_observed": 869,
+      "churn_customers_observed": 5261,
+      "n_requested": 0,
+      "n_sent": 0,
+      "n_failed": 0,
+      "n_received": 0,
+      "n_redeemed_known": 0,
+      "n_redemption_unknown": 0,
+      "purchase_rate_itt": 0.0869,
+      "churn_rate_itt": 0.5261,
+      "money": {
+        "itt_paid_minor": "9430581",
+        "send_cost_minor": "0",
+        "itt_coupon_discount_minor": "0",
+        "realized_spend_minor": "0",
+        "expected_cost_minor": "0",
+        "budget_minor": "0",
+        "known_spend_minor": "0",
+        "planning_budget_minor": "0.000000"
+      },
+      "plan_within_all_block_budgets": true,
+      "realized_over_budget_blocks": 0,
+      "realized_budget_status_by_block": [
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget"
+      ],
+      "planned_expected_net_value": "0"
+    },
+    "B": {
+      "n_itt": 10000,
+      "n_observed": 10000,
+      "n_censored": 0,
+      "purchase_customers_observed": 901,
+      "churn_customers_observed": 5265,
+      "n_requested": 1093,
+      "n_sent": 1093,
+      "n_failed": 0,
+      "n_received": 587,
+      "n_redeemed_known": 140,
+      "n_redemption_unknown": 0,
+      "purchase_rate_itt": 0.0901,
+      "churn_rate_itt": 0.5265,
+      "money": {
+        "itt_paid_minor": "10814409",
+        "send_cost_minor": "109300",
+        "itt_coupon_discount_minor": "31849",
+        "realized_spend_minor": "141149",
+        "expected_cost_minor": "151605.172744",
+        "budget_minor": "276023.80",
+        "known_spend_minor": "141149",
+        "planning_budget_minor": "151813.090000"
+      },
+      "plan_within_all_block_budgets": true,
+      "realized_over_budget_blocks": 0,
+      "realized_budget_status_by_block": [
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget"
+      ],
+      "planned_expected_net_value": "494312.304552628039418575730615234375"
+    },
+    "C": {
+      "n_itt": 10000,
+      "n_observed": 10000,
+      "n_censored": 0,
+      "purchase_customers_observed": 990,
+      "churn_customers_observed": 5227,
+      "n_requested": 1165,
+      "n_sent": 1165,
+      "n_failed": 0,
+      "n_received": 735,
+      "n_redeemed_known": 330,
+      "n_redemption_unknown": 0,
+      "purchase_rate_itt": 0.099,
+      "churn_rate_itt": 0.5227,
+      "money": {
+        "itt_paid_minor": "11214717",
+        "send_cost_minor": "116500",
+        "itt_coupon_discount_minor": "62438",
+        "realized_spend_minor": "178938",
+        "expected_cost_minor": "151811.767005",
+        "budget_minor": "276023.80",
+        "known_spend_minor": "178938",
+        "planning_budget_minor": "151813.090000"
+      },
+      "plan_within_all_block_budgets": true,
+      "realized_over_budget_blocks": 0,
+      "realized_budget_status_by_block": [
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget"
+      ],
+      "planned_expected_net_value": "1387826.2338564007685155482666015625"
+    },
+    "D1": {
+      "n_itt": 10000,
+      "n_observed": 10000,
+      "n_censored": 0,
+      "purchase_customers_observed": 945,
+      "churn_customers_observed": 5209,
+      "n_requested": 981,
+      "n_sent": 981,
+      "n_failed": 0,
+      "n_received": 653,
+      "n_redeemed_known": 268,
+      "n_redemption_unknown": 0,
+      "purchase_rate_itt": 0.0945,
+      "churn_rate_itt": 0.5209,
+      "money": {
+        "itt_paid_minor": "13156169",
+        "send_cost_minor": "98100",
+        "itt_coupon_discount_minor": "132139",
+        "realized_spend_minor": "230239",
+        "expected_cost_minor": "151649.624236",
+        "budget_minor": "276023.80",
+        "known_spend_minor": "230239",
+        "planning_budget_minor": "151813.090000"
+      },
+      "plan_within_all_block_budgets": true,
+      "realized_over_budget_blocks": 0,
+      "realized_budget_status_by_block": [
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget"
+      ],
+      "planned_expected_net_value": "1873737.4006524613222168306640625000"
+    },
+    "D2": {
+      "n_itt": 10000,
+      "n_observed": 10000,
+      "n_censored": 0,
+      "purchase_customers_observed": 952,
+      "churn_customers_observed": 5185,
+      "n_requested": 965,
+      "n_sent": 965,
+      "n_failed": 0,
+      "n_received": 645,
+      "n_redeemed_known": 275,
+      "n_redemption_unknown": 0,
+      "purchase_rate_itt": 0.0952,
+      "churn_rate_itt": 0.5185,
+      "money": {
+        "itt_paid_minor": "12859685",
+        "send_cost_minor": "96500",
+        "itt_coupon_discount_minor": "116079",
+        "realized_spend_minor": "212579",
+        "expected_cost_minor": "151807.664624",
+        "budget_minor": "276023.80",
+        "known_spend_minor": "212579",
+        "planning_budget_minor": "151813.090000"
+      },
+      "plan_within_all_block_budgets": true,
+      "realized_over_budget_blocks": 0,
+      "realized_budget_status_by_block": [
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget",
+        "within_budget"
+      ],
+      "planned_expected_net_value": "1854447.2466265426196104951474609375"
+    }
+  },
+  "economic_metrics": {
+    "A": {
+      "purchase_rate_itt": 0.0869,
+      "no_session_rate_itt": 0.5261,
+      "incremental_buyers_vs_a": "0",
+      "gross_purchase_minor": "9430581",
+      "incremental_gross_purchase_vs_a_minor": "0",
+      "paid_minor": "9430581",
+      "incremental_paid_vs_a_minor": "0",
+      "send_fee_minor": "0",
+      "coupon_discount_minor": "0",
+      "marketing_cost_minor": "0",
+      "official_budget_utilization": null,
+      "incremental_paid_per_cost": null,
+      "incremental_buyers_per_cost": null,
+      "incremental_paid_less_incremental_send_fee_minor": "0",
+      "expected_revenue_roi_proxy": null,
+      "realized_roi": null,
+      "realized_roi_reason": "product_cost_and_roi_definition_unavailable",
+      "economic_comparison_scope": "descriptive_itt_vs_a_scaled_to_arm_size"
+    },
+    "B": {
+      "purchase_rate_itt": 0.0901,
+      "no_session_rate_itt": 0.5265,
+      "incremental_buyers_vs_a": "32",
+      "gross_purchase_minor": "10846258",
+      "incremental_gross_purchase_vs_a_minor": "1415677",
+      "paid_minor": "10814409",
+      "incremental_paid_vs_a_minor": "1383828",
+      "send_fee_minor": "109300",
+      "coupon_discount_minor": "31849",
+      "marketing_cost_minor": "141149",
+      "official_budget_utilization": "0.5113653242944992424566287399854650",
+      "incremental_paid_per_cost": "9.804022699416928210614315368865525",
+      "incremental_buyers_per_cost": "0.0002267107808060985200036840501880991",
+      "incremental_paid_less_incremental_send_fee_minor": "1274528",
+      "expected_revenue_roi_proxy": "3.260524001956860561212723488569164",
+      "realized_roi": null,
+      "realized_roi_reason": "product_cost_and_roi_definition_unavailable",
+      "economic_comparison_scope": "descriptive_itt_vs_a_scaled_to_arm_size"
+    },
+    "C": {
+      "purchase_rate_itt": 0.099,
+      "no_session_rate_itt": 0.5227,
+      "incremental_buyers_vs_a": "121",
+      "gross_purchase_minor": "11277155",
+      "incremental_gross_purchase_vs_a_minor": "1846574",
+      "paid_minor": "11214717",
+      "incremental_paid_vs_a_minor": "1784136",
+      "send_fee_minor": "116500",
+      "coupon_discount_minor": "62438",
+      "marketing_cost_minor": "178938",
+      "official_budget_utilization": "0.6482701853970563407938011142517421",
+      "incremental_paid_per_cost": "9.970693759849780370854709452436039",
+      "incremental_buyers_per_cost": "0.0006762118722686070035431266695727012",
+      "incremental_paid_less_incremental_send_fee_minor": "1667636",
+      "expected_revenue_roi_proxy": "9.141756671672835381444338828454192",
+      "realized_roi": null,
+      "realized_roi_reason": "product_cost_and_roi_definition_unavailable",
+      "economic_comparison_scope": "descriptive_itt_vs_a_scaled_to_arm_size"
+    },
+    "D1": {
+      "purchase_rate_itt": 0.0945,
+      "no_session_rate_itt": 0.5209,
+      "incremental_buyers_vs_a": "76",
+      "gross_purchase_minor": "13288308",
+      "incremental_gross_purchase_vs_a_minor": "3857727",
+      "paid_minor": "13156169",
+      "incremental_paid_vs_a_minor": "3725588",
+      "send_fee_minor": "98100",
+      "coupon_discount_minor": "132139",
+      "marketing_cost_minor": "230239",
+      "official_budget_utilization": "0.8341273469896436466710479313740337",
+      "incremental_paid_per_cost": "16.18139411654845616945869292344042",
+      "incremental_buyers_per_cost": "0.0003300917741998531960267374337101881",
+      "incremental_paid_less_incremental_send_fee_minor": "3627488",
+      "expected_revenue_roi_proxy": "12.35570091315568251400405444300701",
+      "realized_roi": null,
+      "realized_roi_reason": "product_cost_and_roi_definition_unavailable",
+      "economic_comparison_scope": "descriptive_itt_vs_a_scaled_to_arm_size"
+    },
+    "D2": {
+      "purchase_rate_itt": 0.0952,
+      "no_session_rate_itt": 0.5185,
+      "incremental_buyers_vs_a": "83",
+      "gross_purchase_minor": "12975764",
+      "incremental_gross_purchase_vs_a_minor": "3545183",
+      "paid_minor": "12859685",
+      "incremental_paid_vs_a_minor": "3429104",
+      "send_fee_minor": "96500",
+      "coupon_discount_minor": "116079",
+      "marketing_cost_minor": "212579",
+      "official_budget_utilization": "0.7701473568583578662419689896306043",
+      "incremental_paid_per_cost": "16.13096307725598483387352466612412",
+      "incremental_buyers_per_cost": "0.0003904430823364490377694880491487870",
+      "incremental_paid_less_incremental_send_fee_minor": "3332604",
+      "expected_revenue_roi_proxy": "12.21576823027790773407250849601172",
+      "realized_roi": null,
+      "realized_roi_reason": "product_cost_and_roi_definition_unavailable",
+      "economic_comparison_scope": "descriptive_itt_vs_a_scaled_to_arm_size"
+    }
+  },
+  "block_budget_cells": [
+    {
+      "block": "B01",
+      "arm": "B",
+      "official_budget": "55204.76",
+      "known_spend": "27585",
+      "realized_spend": "27585",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B01",
+      "arm": "C",
+      "official_budget": "55204.76",
+      "known_spend": "36939",
+      "realized_spend": "36939",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B01",
+      "arm": "D1",
+      "official_budget": "55204.76",
+      "known_spend": "47479",
+      "realized_spend": "47479",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B01",
+      "arm": "D2",
+      "official_budget": "55204.76",
+      "known_spend": "43399",
+      "realized_spend": "43399",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B02",
+      "arm": "B",
+      "official_budget": "55204.76",
+      "known_spend": "28977",
+      "realized_spend": "28977",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B02",
+      "arm": "C",
+      "official_budget": "55204.76",
+      "known_spend": "35189",
+      "realized_spend": "35189",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B02",
+      "arm": "D1",
+      "official_budget": "55204.76",
+      "known_spend": "46559",
+      "realized_spend": "46559",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B02",
+      "arm": "D2",
+      "official_budget": "55204.76",
+      "known_spend": "45329",
+      "realized_spend": "45329",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B03",
+      "arm": "B",
+      "official_budget": "55204.76",
+      "known_spend": "30793",
+      "realized_spend": "30793",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B03",
+      "arm": "C",
+      "official_budget": "55204.76",
+      "known_spend": "36775",
+      "realized_spend": "36775",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B03",
+      "arm": "D1",
+      "official_budget": "55204.76",
+      "known_spend": "52519",
+      "realized_spend": "52519",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B03",
+      "arm": "D2",
+      "official_budget": "55204.76",
+      "known_spend": "42670",
+      "realized_spend": "42670",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B04",
+      "arm": "B",
+      "official_budget": "55204.76",
+      "known_spend": "26543",
+      "realized_spend": "26543",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B04",
+      "arm": "C",
+      "official_budget": "55204.76",
+      "known_spend": "31772",
+      "realized_spend": "31772",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B04",
+      "arm": "D1",
+      "official_budget": "55204.76",
+      "known_spend": "47190",
+      "realized_spend": "47190",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B04",
+      "arm": "D2",
+      "official_budget": "55204.76",
+      "known_spend": "40622",
+      "realized_spend": "40622",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B05",
+      "arm": "B",
+      "official_budget": "55204.76",
+      "known_spend": "27251",
+      "realized_spend": "27251",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B05",
+      "arm": "C",
+      "official_budget": "55204.76",
+      "known_spend": "38263",
+      "realized_spend": "38263",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B05",
+      "arm": "D1",
+      "official_budget": "55204.76",
+      "known_spend": "36492",
+      "realized_spend": "36492",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    },
+    {
+      "block": "B05",
+      "arm": "D2",
+      "official_budget": "55204.76",
+      "known_spend": "40559",
+      "realized_spend": "40559",
+      "known_excess": "0",
+      "status": "within_budget",
+      "verified_within": true
+    }
+  ],
+  "all_block_arm_costs_within_official_budget": true,
+  "block_receipt_sha256": {
+    "B01": "81e27c5f6d89e7b35bd93b56900443fefbca964f605955a0f24c8b2a19271033",
+    "B02": "3c79082a00cdf534a97a217cb84856e8b646e34def4c0d1674d0d3292aa92146",
+    "B03": "2bf065d1445570ab1b4a95cec148578ae8c951e7e2b61f2ee0417f64cef02f92",
+    "B04": "c5b661139d7065141c8dcba933705ff030d6f5ffb32952fbefc610030c81e1e2",
+    "B05": "db2ee9f22ed992f2c2b855ac0665daab961be6b8de51e209d4deb9bb487efe25"
+  }
+}

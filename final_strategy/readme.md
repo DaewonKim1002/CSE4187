@@ -1,6 +1,229 @@
 # KIT Final Strategy
 
-## 1. 개요
+## 빠른 안내
+
+- [아키텍처와 모듈 구조](#아키텍처와-모듈-구조)
+- [Weekly V2 운영 설계](#weekly-v2-운영-설계)
+- [실행 방법과 Dashboard 출력](#실행-방법과-dashboard-출력)
+- [검증 결과](#검증-결과)
+- [한계와 향후 개선](#한계와-향후-개선)
+- [상세 가이드](#상세-가이드)
+- [공용 API 및 개발 예제](#공용-api-및-개발-예제)
+
+## 아키텍처와 모듈 구조
+
+KIT!의 Final Strategy는 모델 예측을 제한된 마케팅 예산 안에서 실행 가능한 리텐션 계획으로 연결한다. Weekly V2는 검증된 Simulator 원장과 Feature, 동결 모델·정책·비용, 적격성·쿠폰 이력 및 공식 예산을 받아 고객별 계획, 예산 시나리오와 감사 자료를 만든다.
+
+```mermaid
+flowchart LR
+    A["Simulator 원장과 Weekly Feature"] --> B["공식 Retention · Uplift · CLV 추론"]
+    A --> C["동결 비용 모델과 보정표로 고객별 비용 재현"]
+    B --> D["고객·snapshot·출처 검증 및 예측 통합"]
+    D --> E["12개 세그먼트와 P0 적격성"]
+    E --> F["4주 예상 순가치"]
+    C --> F
+    C --> G["공식 예산에 예비비 적용"]
+    F --> H["MILP와 50% · 100% · 200% What-if"]
+    G --> H
+    H --> I["계획 · 고객 선정 · 감사 · manifest"]
+    I --> J["Dashboard 인계 파일"]
+```
+
+공식 실험은 별도 경로다. 비용 동결과 정책 개발 결과를 Run Spec 및 블록 선언에 고정하고, 블록별 A 미발송·B Random·C Uplift-only MILP·D1 P0 Greedy·D2 P0 MILP를 계획한다. Runner는 Baseline과 Replay의 사전 상태를 대조하고 성공 영수증을 만든다. 블록 분석기는 다섯 영수증을 검증하고 전체 ITT를 층화 분석한다. 완료된 V2는 기존 V1 Baseline과 군 배정을 재사용했다.
+
+```text
+final_strategy/
+├── readme.md
+├── weekly_handoff.md
+├── __init__.py, __main__.py
+├── weekly_v2.py, weekly_planning.py, weekly_prediction_adapter.py
+├── segmentation.py, retention_strategy.py, policy_*.py
+├── customer_coupon_costs.py, extended_coupon_costs.py, coupon_cost_calibration.py
+├── budget.py, hybrid.py, what_if.py, exact_budget_audit.py
+├── run_spec.py, run_workflow.py, experiment_*.py, block_*.py
+├── pipeline.py, plots.py
+├── dashboard_handoff/
+│   ├── GUIDE.md, SCHEMA.md, config.example.json, output-fields.json
+│   ├── runtime-artifacts.json, FILES.md, SHA256SUMS
+│   └── weekly/, ab/, benchmark/
+└── tests/
+```
+
+| 역할 | 모듈 및 진입점 | 검증·문서 |
+| --- | --- | --- |
+| CLI와 호환 계획 | [__main__.py](__main__.py)에서 `weekly-v2`, `run`, 기존 `--engine-plan` 분기. [weekly_inputs.py](weekly_inputs.py), [profile_adapter.py](profile_adapter.py), [strategy_profiles.py](strategy_profiles.py)가 일반 진입점의 입력·프로필 지원 | [Weekly 계약](weekly_handoff.md), [통합 테스트](tests/test_integration.py) |
+| 입력 및 예측 | [inputs.py](inputs.py) · [validation.py](validation.py), [weekly_prediction_adapter.py](weekly_prediction_adapter.py)의 `predict_weekly_inputs()` · `adapt_weekly_predictions()`. 독립 [Retention](retention_prediction_adapter.py) · [Uplift](uplift_prediction_adapter.py) Adapter도 유지 | [Weekly Adapter 테스트](tests/test_weekly_prediction_adapter.py) |
+| 분류 및 발송 정책 | [segmentation.py](segmentation.py)의 `segment_customers()` → [retention_strategy.py](retention_strategy.py)의 `build_retention_strategy()`. [policy_persistence.py](policy_persistence.py)가 동결 설정을 복원 | [분류](tests/test_segmentation.py) · [정책](tests/test_retention_strategy.py) 테스트, [리텐션 설계](../docs/retention_strategy.md) |
+| 정책 개발 및 감사 | [policy_search.py](policy_search.py), [policy_value.py](policy_value.py), [policy_model.py](policy_model.py) · [policy_candidates.py](policy_candidates.py), [policy_bandit.py](policy_bandit.py) · [simulator_policy_value_inputs.py](simulator_policy_value_inputs.py). [policy_execution.py](policy_execution.py)가 공식 계획을 재현 | [Phase A–D 연결](../docs/simulator_policy_value.md), [정책 비교](../docs/policy_comparison.md) · [민감도](../docs/policy_sensitivity.md) · [저장](../docs/policy_persistence.md) |
+| 비용 및 보정 | [simulator_cost_inputs.py](simulator_cost_inputs.py), [coupon_cost_estimation.py](coupon_cost_estimation.py) · [coupon_cost_validation.py](coupon_cost_validation.py)는 원장 비용 추정과 검증. [customer_coupon_costs.py](customer_coupon_costs.py), [extended_coupon_costs.py](extended_coupon_costs.py), [coupon_cost_calibration.py](coupon_cost_calibration.py), [experiment_sources.py](experiment_sources.py)는 V2 개인 비용 재현 | [비용 설계](../docs/customer_coupon_cost_reserve_v2.md), [비용 및 경제성 테스트](tests/test_calibration_economics.py) |
+| Solver 및 What-if | [allocation_objective.py](allocation_objective.py) → [budget.py](budget.py)의 `optimize_budget()`, [what_if.py](what_if.py)의 `run_what_if()`. [hybrid.py](hybrid.py), [budget_quality.py](budget_quality.py) · [budget_quality_integration.py](budget_quality_integration.py)는 진단과 품질 인증 | [예산](tests/test_budget.py) · [What-if](tests/test_what_if.py) 테스트 |
+| Weekly 운영과 출력 | [weekly_v2.py](weekly_v2.py) → [weekly_planning.py](weekly_planning.py) → [pipeline.py](pipeline.py)의 `write_outputs()`, [plots.py](plots.py) | [Weekly V2 테스트](tests/test_weekly_v2.py), [Dashboard 가이드](dashboard_handoff/GUIDE.md) |
+| 실험 실행 및 분석 | [run_spec.py](run_spec.py) → [run_workflow.py](run_workflow.py), [experiment_runner.py](experiment_runner.py) · [block_runner.py](block_runner.py) · [block_experiment.py](block_experiment.py). [experiment_analysis.py](experiment_analysis.py), [block_experiment_analysis.py](block_experiment_analysis.py), [experiment_economics.py](experiment_economics.py), [experiment_report.py](experiment_report.py), [experiment_power.py](experiment_power.py)의 `plan_sample_size()` | [Run Spec](../docs/run_spec.md), [블록 실험](../docs/blocked_experiment.md), [블록 테스트](tests/test_block_experiment.py) |
+| 독립 최적성 검증 | [exact_budget_audit.py](exact_budget_audit.py)의 정확 분기 한정법 | [최적성 보고서](../docs/final_strategy_exact_optimality.md), [완전 탐색 대조 테스트](tests/test_exact_budget_audit.py) |
+
+## Weekly V2 운영 설계
+
+### 입력, 분류와 정책
+
+| 입력 | 역할 |
+| --- | --- |
+| Weekly Feature와 raw schema 6 | 동일 `dataset_id`, 문자열 `customer_id`, UTC `as_of_at` 및 `snapshot_id`에 연결한다. 원장·Feature·쿠폰 이력의 SHA와 cutoff를 대조한다. |
+| Retention | 향후 28일 무세션 위험 확률. 모델 제외 고객과 사유를 명부에 보존한다. |
+| Uplift | 28일 구매확률 `p0`(무처치), `p1`(처치), `p1 − p0`. |
+| 52주 CLV | 고객 가치 그룹 분류 및 Priority Score에 사용한다. 기존 필드 `predicted_clv_12m`의 계약은 52주다. |
+| 4주 구매 조건부 총구매액 | 양 행동에서 구매 조건부 금액이 같다는 가정 아래 4주 증분 구매액을 추정한다. |
+| 고객별 비용 | 고정 발송비, 요청 대비 사용 확률, 사용 조건부 할인액과 보정 출처. 금액은 게시본의 minor 단위이며 통화·`amount_unit`과 함께 읽는다. |
+
+모델별 cutoff 및 예측 기간을 검증한다. 명시적인 모델 제외는 감사에 남기며 예측값을 0으로 채우지 않는다. 필수 명부·금액·비용의 누락 또는 출처 불일치는 승인된 정상 계획으로 처리하지 않는다.
+
+P0(`weekly-dev-v1`)는 Churn 0.5 이상/미만, Uplift 음수·0(임계값 0)·양수, CLV 상위 20%/나머지의 **2×3×2 정책 세그먼트**를 사용한다. CLV 순위 동률은 고객 ID로 정렬한다. 별도의 **6개 업무 세그먼트**는 기존 보고용 분류다. `priority_score = uplift_score × predicted_clv_12m`는 고객 우선순위이자 기존 엔진의 목적 점수다. V2 배분에는 아래의 4주 순가치를 적용한다.
+
+Phase A는 후보별 계획을 생성하고, Phase B는 고정 로그 IPS를 평가한다. Phase C는 개발 자료에서 후보를 생성하며 Phase D에서 고정 로그·전체 ITT 기준으로 비교한다. P0는 양수 Uplift 기준의 재현 가능한 참조 정책이다. 탐색이 대체 정책의 확증적 우위를 보이지 않아 P0를 명시적으로 선택해 동결했다. Weekly는 P0와 고객 적격성·미사용 쿠폰 이력을 확인하고, 양수 순가치와 예산으로 즉시 발송 후보를 선정한다. 제외와 선정 사유는 감사 CSV에서 확인한다.
+
+### 비용, 예비비 및 목적함수
+
+V1의 균일 비용은 정책이 골라낸 고객의 높은 사용·할인 비용을 충분히 반영하지 못했고 일부 발송군이 실현 예산을 초과했다. V2는 `extended_linear`의 Logistic Regression으로 쿠폰 사용 확률을, Ridge로 사용 조건부 할인액을 추정한다. COST-FIT의 외부 fold 예측으로 비용 구간별 기대 할인 성분을 보정한다. 표본이 희소한 구간은 전체 풀로 수축하거나 대체하고 고정 발송비는 보정에서 제외한다. 모델·보정표의 파일과 내용 지문을 확인하고 고객별 비용을 재현한다.
+
+```text
+예상비용[i] = 발송비[i] + 보정 기대 할인비용[i]
+4주 예상 증분 구매액[i] = 구매 Uplift[i] × 구매 조건부 4주 총구매액[i]
+4주 예상 순가치[i] = 4주 예상 증분 구매액[i] − 예상비용[i]
+계획 예산 = floor_to_tick(공식 예산 × 0.55)
+maximize Σ (4주 예상 순가치[i] × 선정[i])
+subject to Σ (예상비용[i] × 선정[i]) ≤ 계획 예산
+```
+
+목적함수 식별자는 `expected_net_value_4w_v1`이다. 비율이 큰 소수 고객만 선호하는 선택과 경제적 가치 총합을 최대화하는 선택은 달라질 수 있다. 운영 목적함수는 예산 안에서 총 예상 순가치를 직접 최대화한다. **45% 예비비**는 개발 자료의 비용 과소추정과 블록별 변동을 고려한 V2 동결 설정이다. 실험의 네 발송군에 동일하게 적용했고 실현 사용률은 공식 예산으로 계산했다. 기대비용 제약으로는 새 모집단의 실현 지출 상한을 보장할 수 없다.
+
+### 알고리즘과 승인
+
+- **MILP**는 Weekly V2 기본이며 제한은 **30초**다. 공용 `SolverConfig`와 공식 블록 Runner는 **10초**, 공용 `optimize_budget()`의 인자 기본값은 `both`다. 운영 MILP는 상대 Gap 0, `allow_unproven=False`, presolve를 유지한다.
+- 수치 승인에는 정상 종료·유효 이진값·목적함수 재계산·원본 Decimal 예산 준수가 필요하다. Gap 0 또는 기존 제한적 인접 binary64 경계 조건을 검사한다. 미승인 계획은 보류한다. 30초 안에 모든 입력의 계획 승인이 보장되지는 않는다.
+- **Greedy**는 빠른 대안과 비교 기준이다. 기존 **Hybrid**는 Greedy에 품질 인증과 제한 개선·선택적 backend를 적용하는 진단 경로다. **Exact Branch and Bound**는 원본 Decimal의 전역 최적값을 별도로 증명하는 도구다.
+
+## 실행 방법과 Dashboard 출력
+
+공식 실행은 WSL Python 3.12.3에서 검증했다. [운영 계약](weekly_handoff.md#v2-공식-설정으로-weekly-계획-실행)과 [아티팩트 지문 및 런타임 버전](dashboard_handoff/runtime-artifacts.json)에 맞는 모델·Feature·원장·동결 비용/보정표·P0·이력 자료를 팀에서 받아 준비한다. [설정 템플릿](dashboard_handoff/config.example.json)의 경로와 데이터 출처 자리표시자를 채운 뒤 저장소 루트에서 실행한다.
+
+```bash
+PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
+  --config config/weekly-v2.json --output runs/new-plan
+```
+
+출력에는 아직 존재하지 않는 경로를 사용한다. 종료 코드 0 및 `accepted_for_planning=true`인 정상 계획에서 선정 인원이 0일 수 있다. 보류 출력은 비정상 종료와 `accepted_for_planning=false`를 확인한다. `manifest.status=complete`는 파일 기록 완료를 뜻한다. `dispatch_authorized=False`이며 실제 쿠폰 발송은 연결하지 않는다.
+
+보존된 예측 배치를 받는 기존 `--engine-plan`은 [Weekly 계약](weekly_handoff.md)의 기존 CLI/Python API 예시를 사용한다. 50%·100%·200% 전환은 기존 CSV에서 읽을 수 있다. 임의 공식 예산으로 `weekly-v2`를 다시 실행하면 추론부터 수행한다. 같은 검증 입력을 별도로 보존한 Python 호출은 `run_what_if()`로 예산만 다시 풀 수 있다. 임의 예산용 캐시 로더와 재최적화 전용 CLI는 후속 연결 범위다.
+
+| 파일 | 화면과 역할 |
+| --- | --- |
+| `customers.csv` | 고객별 예측, 우선순위와 계획 발송 |
+| `policy_segment_summary.csv` / `segment_summary.csv` | 정책 12개 / 업무 6개 집계. 분모는 각각 채점 고객 / 전체 명부 |
+| `decision_audit.csv` / `availability.csv` | 고객별 비용·선정·제외, 모델 가용성과 보류 |
+| `budget_summary.json` / `budget_what_if.csv` | 기본 계획과 50%·100%·200% 한도, 선정, 기대비용, 예상 ROI 대리지표, 한계효율 |
+| `metadata.json` / `manifest.json` | 입력 및 정책 지문, 승인·시간과 파일 목록 및 해시 |
+
+[Dashboard 연동 가이드](dashboard_handoff/GUIDE.md), [출력 스키마](dashboard_handoff/SCHEMA.md), [필드 카탈로그](dashboard_handoff/output-fields.json), [Weekly 예시](dashboard_handoff/weekly/budget_what_if.csv)를 사용한다. 개발용 고객 CSV는 식별자를 치환한 소량 예시다.
+
+## 검증 결과
+
+### 10,000명 Weekly B01 운영 계획
+
+공식 모델 기반 전체 CLI는 종료 코드 **0**, **7분 55초**였으며 출력 29개의 SHA를 검증했다. 세 시나리오 모두 수치 승인과 원본 Decimal 예산 검증을 통과했고 기본 계획은 100% 행과 일치했다. 10초 제한 진단에서는 전처리 중 제한에 도달했다.
+
+| 공식 예산 | 선정 | 예상 비용 (minor) | 예상 순가치 (minor) | 예상 ROI 대리지표 | MILP (초) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50% | 485 | 75,904.071889 | 1,150,589.455960 | 15.158468 | 11.27 |
+| 100% | 981 | 151,812.610051 | 1,843,116.842753 | 12.140736 | 12.64 |
+| 200% | 1,987 | 303,626.140672 | 2,800,984.626248 | 9.225110 | 19.20 |
+
+추가 예상비용 1 minor당 예상 순가치 증가는 50→100%에서 **9.123182**, 100→200%에서 **6.309502**다. 이 코호트에서 예산을 늘리면 예상 순가치 총합은 커지고 비용 대비 효율과 한계효율은 낮아졌다. [Weekly 집계 CSV](dashboard_handoff/weekly/budget_what_if.csv)
+
+### 동일 입력 최적성 벤치마크
+
+5개 블록의 D1·D2 모집단 각 2,000명에 세 예산 수준을 적용한 **30건**에서 정확 전역 최적값을 모두 증명했다. 기존 MILP는 정확 최적값과 **29/30** 일치했고 수치 승인도 **29/30**이었다. 후보 해까지 포함하면 Greedy 대비 MILP의 예상 순가치는 29건 높고, 1건 같으며, 열위는 0건이다.
+
+| 항목 | 결과 |
+| --- | ---: |
+| Greedy 평균 / 최저 최적값 달성률 | 99.89952% / 99.62750% |
+| Greedy / MILP 실행시간 중앙값 | 0.048초 / 1.395초 |
+| 반올림 중앙값 시간 비 | 약 29.1배 |
+
+B02 D1 100%는 비영 수치 Gap으로 보류됐지만 동일 선택의 정확 최적성을 별도 증명했다. B04 D1 100%는 수치 승인됐고 binary64에서 구별되지 않는 약 2.096 × 10⁻¹³ minor의 정확값 차이가 있었다. MILP는 예상 순가치 최적화 품질, 검증 규모에서 실용적인 실행 시간, 추가 제약을 표현할 수 있는 모형을 근거로 선택했다. 실현 경제적 효율의 우위는 별도 실험 지표로 평가한다. [정확 최적성 보고서](../docs/final_strategy_exact_optimality.md) · [벤치마크 집계](dashboard_handoff/benchmark/algorithm-comparison.json)
+
+### 공식 V2 A/B 실험과 검정력
+
+기존 Baseline 재사용 후속 비교의 ITT는 **50,000명**, 5블록, 군별 **10,000명**, 검열 **0명**이다. **20개 블록·발송군 조합**이 각각의 공식 예산을 준수했다.
+
+| 군 | 구매율 | 비용당 증분 결제액 | 실현 예산 사용률 |
+| --- | ---: | ---: | ---: |
+| A 미발송 | 8.69% | 산출 불가 | 해당 없음 |
+| B Random | 9.01% | 9.80배 | 51.14% |
+| C Uplift-only | 9.90% | 9.97배 | 64.83% |
+| D1 Greedy | 9.45% | 16.18배 | 83.41% |
+| D2 MILP | 9.52% | 16.13배 | 77.01% |
+
+D2의 비용당 증분 결제액은 B 대비 약 **64.5%**, C 대비 약 **61.8%** 높았다. D2의 미발송 대비 증분 결제액에서 증분 발송비를 뺀 금액은 A 결제액의 **35.34%**였다. 비용 효율은 관측된 탐색 지표다.
+
+| 28일 구매율 주 비교 | 블록 층화 차이 | 명목 95% CI | 원시 p | Holm p |
+| --- | ---: | ---: | ---: | ---: |
+| D2 − B | +0.51%p | −0.29~+1.31%p | 0.2136 | 0.4271 |
+| D2 − C | −0.38%p | −1.20~+0.44%p | 0.3642 | 0.4271 |
+
+두 주 비교에서 통계적 유의성을 확보하지 못했다. 블록 층화 위험차를 계산하고 두 비교에 Holm을 적용했다. 설계 단계에서 B 9.248%, C 10.370%, MDE +2.0%p, 가족 α=0.05(설계 비교별 0.025), 검열 5%, 비교별 목표 검정력 80%를 적용한 근사 필요 표본은 **25,165명**(군당 5,033명)이었다. 실제 배정은 50,000명이며 기존 모집단을 재사용했다.
+
+D2−D1 실현 비용 효율의 추가 탐색 부트스트랩은 20,000회 반복에서 통합 95% 백분위 구간 **−12.76~+11.47배**였다. 각 블록·군 안에서 표본을 재추출하고 공통 A군은 반복당 블록별 한 번만 재추출했다. 고정된 관측 블록·계획에 조건부인 분석이며 블록 간 일반화와 정책 재학습 불확실성은 반영하지 않는다. 이 구간은 두 전략의 통계적 동등성을 입증하지 않는다. [공식 집계](dashboard_handoff/ab/v2-aggregate.json) · [통계 설계](../docs/blocked_experiment.md#statistical-analysis)
+
+### 경제 지표 읽기
+
+| 지표 | 계산과 단위 |
+| --- | --- |
+| 예상 증분 구매액, 예상 비용, 예상 순가치 | 선택 고객의 4주 증분 추정액, 고정 발송비와 기대 할인비용의 합, 두 금액의 차이. 모두 minor. |
+| 예상 ROI 대리지표 | 예상 순가치 ÷ 양수 예상 비용. 분모가 0이면 산출 불가. |
+| 실제 결제액 및 실제 마케팅 비용 | ITT 28일 할인 후 결제액 합. 비용은 실제 발송비 + 실제 적용 할인액. 모두 minor. |
+| 미발송 대비 증분 결제액 | 비교군 결제액 − A군 1인당 결제액 × 비교군 ITT 수. 모두 minor. |
+| 비용당 증분 결제액 | 증분 결제액 ÷ 실현 마케팅 비용. A군은 비용 0으로 산출 불가. |
+| 발송비 차감 후 증분 결제액 | 증분 결제액 − 증분 발송비. 할인은 결제액에 이미 반영된다. |
+| 실현 예산 사용률 | 실현 마케팅 비용 ÷ 공식 예산. 계획 비용에는 예비비 적용 계획 한도를 별도로 표시한다. |
+| 한계효율 | 연속 승인 시나리오 사이의 예상 순가치 증가 ÷ 추가 예상비용. |
+
+상품 원가가 없어 실현 순이익과 순이익 기반 ROI는 보류한다.
+
+### 재현과 실행 검증 범위
+
+```bash
+export PYTHONPATH=simulator/src:.
+python -m final_strategy weekly-v2 --help
+python -m final_strategy run report --spec runs/example/select/run-spec.json
+python -m final_strategy.block_runner _report --declaration blocks.json --sha256 "$DECLARATION_SHA"
+python -m final_strategy.exact_budget_audit planning-snapshot.json --time-limit 120
+python -m pytest -q final_strategy/tests
+```
+
+블록은 순차 실행이 완료되면 공식 보고서를 자동으로 작성한다. 위 `_report`는 보존된 선언·영수증에서 보고서를 작성하는 내부 명령이다. 보고 명령에는 동결 선언과 영수증이 필요하며, 최적성 감사 명령에는 저장된 계획 입력이 필요하다. 단일 실험·블록 실험의 옵션은 [Run Spec](../docs/run_spec.md)과 [블록 실행 가이드](../docs/blocked_experiment.md), 감사 입력과 종료 코드는 [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)을 참고한다.
+
+근거는 기존의 WSL·Windows 관련 회귀 검증, 축소 문제의 완전 탐색 대조, 정확 최적값 30건, 공식 V2 성공 영수증 5개, B01 Weekly CLI의 승인 및 출력 해시다. 환경별·시점별 테스트를 합산하지 않는다. GitHub [Smoke CI](../.github/workflows/smoke.yml)는 팀 Dashboard와 Docker 배포의 종단 검증과 범위가 다르다.
+
+## 한계와 향후 개선
+
+- Simulator 고정 Baseline에서 관측된 경제성은 신규 독립 실험이나 상용 환경의 성과를 보장하지 않는다. 상품 원가와 경제성의 확증적 통계 근거가 필요하다.
+- 실현 예산의 엄격한 관리에는 예측 불확실성과 검증된 최대비용 제약을 검토할 필요가 있다. 최소 ROI 제약과 상품 원가 기반 이익 최적화도 후속 설계 범위다.
+- 대규모 Solver 확장성은 모집단에 따라 달라진다. B01 10,000명 100% 진단에서 Greedy **0.328초**, 정확 분기 한정 **0.272초**, MILP **17.394초**였다. 정확 상·하한과 MILP 선정 981명이 일치했다. **0.600초**는 입력이 준비된 상태에서 각각 측정한 Greedy와 정확 탐색의 합이다. 결합 최적화 전체와 더 큰 모집단의 성능은 별도 검증이 필요하다.
+- 실제 발송 승인, 팀 Dashboard·배포 통합, 예측을 재사용하는 임의 예산 최적화는 별도 범위다.
+
+## 상세 가이드
+
+- [Weekly 운영 및 데이터 계약](weekly_handoff.md)
+- [비용 V2 설계 및 실험](../docs/customer_coupon_cost_reserve_v2.md) · [개발 이력](../docs/final_strategy_development_history.md) · [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)
+- [정책 비교](../docs/policy_comparison.md) · [Run Spec](../docs/run_spec.md) · [공식 블록 실행·검증](../docs/blocked_experiment.md)
+- [Dashboard 가이드](dashboard_handoff/GUIDE.md) · [출력 스키마](dashboard_handoff/SCHEMA.md) · [입력 설정 예시](dashboard_handoff/config.example.json)
+- [Weekly 예시](dashboard_handoff/weekly/budget_summary.excerpt.json) · [공식 V2 경량 집계](dashboard_handoff/ab/v2-aggregate.json) · [정확 최적성 벤치마크](dashboard_handoff/benchmark/algorithm-comparison.json)
+- [외부 아티팩트](dashboard_handoff/runtime-artifacts.json) · [인계 파일 목록](dashboard_handoff/FILES.md) · [SHA-256](dashboard_handoff/SHA256SUMS)
+
+## 공용 API 및 개발 예제
+
+아래 기존 레퍼런스는 독립 Adapter, 52주 Priority Score 기반 배분, 명시적 `--engine-plan` 등 공용 경로를 설명한다. 현재 Weekly V2의 고정 설정은 위 운영 설계를 따른다.
+
+### API 개요
 
 `final_strategy`는 Simulator Feature Store와 Churn·Uplift·CLV 예측을 검증하고, 고객 분류, 리텐션 후보, 예산 배분 및 What-if를 제공한다. 별도 실행기는 Simulator 기반 5군 실험과 영수증 검증을 수행한다.
 
@@ -17,9 +240,9 @@
 | 품질 인증 | [budget_quality.py](budget_quality.py), [budget_quality_integration.py](budget_quality_integration.py) | 정확한 L/U 및 인증 결과 |
 | 예산 시나리오 | [what_if.py](what_if.py)의 `run_what_if()` | `WhatIfResult` |
 
-## 2. 입력 데이터 계약
+### 2. 입력 데이터 계약
 
-### Feature Store
+#### Feature Store
 
 현재 시뮬레이터 계약은 KIT39 `kit39-review-cart-v3`, 행동 Feature `behavior_review_cart_v3`이다. Python 패키지 경로는 계속 `simulate.v4`를 사용한다. [시뮬레이터 registry](../simulator/src/simulate/v4/features.py)의 `EXPANDED_FEATURES` 39개와 [storage](../simulator/src/simulate/v4/storage.py)의 `FEATURE_KEYS` 12개를 재사용하며, 여기에서 원시 데이터의 Feature를 다시 계산하지 않는다.
 
@@ -39,7 +262,7 @@ feature_set_version, behavior_feature_set_version, expanded_feature_set_version
 - `validate_feature_frame(frame)`은 메모리의 컬럼·버전·값·시점·출처 계약을 검사한다. 정상적인 Feature NULL을 유지한다. 파일 manifest 검증을 대신하지 않는다.
 - 미래 정답·실험 배정·사후 결과·잠재 반응 유형은 입력 Feature가 아니다. 허용 컬럼만 사용하며 `evaluation_only` 입력을 거절한다. 생산자가 Feature를 실제로 과거 정보만으로 만들었는지까지 소비자 검증만으로 증명하지는 못한다.
 
-### 모델별 예측
+#### 모델별 예측
 
 `PredictionMetadata(model_version, target_definition_id, horizon_value, horizon_unit, value_semantics)`는 내부 소비 계약이다. `PredictionBatch(frame, metadata)`의 frame에는 `CONTEXT_COLUMNS` 8개, `input_cutoff_at`, `prediction_end_at`, 해당 모델의 값 컬럼이 필요하다.
 
@@ -57,7 +280,7 @@ feature_set_version, behavior_feature_set_version, expanded_feature_set_version
 
 `integrate_inputs(features, predictions)`는 `churn`, `uplift`, `clv`의 `PredictionBatch`를 모두 요구한다. 각 batch는 같은 고객·시각 모집단을 정확히 덮어야 한다. 누락 예측을 0으로 채우거나 고객 교집합을 조용히 취하지 않는다. 반환 `IntegratedInputs`에는 `data`, 모델별 `prediction_metadata`, `prediction_context`가 들어간다.
 
-## 3. Segmentation
+### 3. Segmentation
 
 `segment_customers(inputs, config=None, eligibility=None)`는 검증된 `IntegratedInputs`를 다시 검사한다. `SegmentationConfig()`의 개발용 기본값은 Churn 0.5, Uplift 0.0, CLV 상위 비율 0.2다. 검증된 사업 정책을 뜻하지 않는다.
 
@@ -75,9 +298,9 @@ feature_set_version, behavior_feature_set_version, expanded_feature_set_version
 
 `export_segments(result, csv_path)`는 고객 CSV와 같은 stem의 `_summary.csv`, `_excluded.csv`, `_metadata.json`을 기록하며 기존 파일을 덮어쓰지 않는다. `plot_segments(result, dataset_id, as_of_at)`는 선택한 cohort의 Figure를 반환한다.
 
-## 4. Prediction Adapter
+### 4. Prediction Adapter
 
-### Retention
+#### Retention
 
 `adapt_retention_predictions(predictions, features, *, expected_policy_condition="observed_experiment_mix")`는 Retention 공개 API 형태의 DataFrame을 받는다. 모델 패키지나 학습 라이브러리를 import하지 않는다.
 
@@ -87,7 +310,7 @@ feature_set_version, behavior_feature_set_version, expanded_feature_set_version
 - `RetentionPredictionResult`는 `features`, `batch`, `excluded`, `producer_metadata`, 입력·예측·제외 고객 수를 제공한다. 전원 제외 시 `batch=None`이므로 입력 통합을 호출하지 않는다. 빈 원본 입력은 거절한다.
 - 정책 조건은 생산자 메타데이터에 보존한다. `observed_experiment_mix`는 무쿠폰 조건의 이탈 확률이 아니다. 다른 조건은 호출자의 명시적 기대값과 일치해야 한다.
 
-### Uplift
+#### Uplift
 
 `adapt_uplift_predictions(model, features, metadata, *, input_cutoff_at, eligibility=None)`는 호출자가 제공한 `model.predict(X)`를 사용한다. 실제 모델 파일을 찾거나 다른 브랜치 코드를 복사하지 않는다.
 
@@ -99,7 +322,7 @@ feature_set_version, behavior_feature_set_version, expanded_feature_set_version
 
 `UpliftPredictionResult`도 batch·대상 Feature·제외 감사·생산자 메타데이터를 반환한다. 제외는 명시적 eligibility로만 결정한다. 예측 누락은 오류다. 두 Adapter의 `producer_metadata`와 `excluded`는 별도로 보존해야 한다. `PredictionMetadata`에 없는 정책·학습 출처가 `integrate_inputs()`로 자동 전달되지는 않는다. 모델별 적격 모집단이 다르면 감사 정보를 유지하면서 사용할 모집단을 명시적으로 합의해야 한다.
 
-## 5. Retention Strategy
+### 5. Retention Strategy
 
 `build_retention_strategy(segmentation, eligibility, coupons, redemptions, cost_inputs, cost_metadata, *, dataset_id, as_of_at, currency, amount_unit, history_context, history_policy, policies=None)`는 한 cohort를 평가한다. 원래 segment·점수·순위와 제외 고객을 보존한다.
 
@@ -121,7 +344,7 @@ expected_cost = send_cost + redemption_probability * expected_discount_if_redeem
 
 `audit_observed_coupon_order(items, *, purchase_at, as_of_at, actual_discount_minor, actual_paid_minor)`는 과거 주문의 최고 단가 품목 한 unit에 10% 할인하는 회계를 검사한다. 동률이면 line 번호로 결정하고 minor 단위 반올림 규칙을 적용한다. `paid_minor`는 이미 할인 후 결제액이므로 할인액을 다시 차감하지 않는다. 실제 할인 감사와 미래 예상 비용은 별개다.
 
-## 6. Budget Optimization와 Hybrid
+### 6. Budget Optimization와 Hybrid
 
 `optimize_budget(segmentation, costs, budget, cost_metadata, *, dataset_id, as_of_at, config=None, algorithm="both", hybrid_config=None)`는 `Budget(amount, currency, amount_unit)` 안에서 이진 선정값을 구한다.
 
@@ -144,7 +367,7 @@ Budget 비용표의 필수 `COST_COLUMNS`는 `dataset_id`, `customer_id`, `as_of
 
 `BudgetComparison.results`에는 알고리즘별 `AllocationResult(decisions, summary)`가 들어가며 `comparison`, `metadata`를 함께 제공한다. 유효해 여부, 선정 고객 수·점수 합계·예상 총비용·잔여 예산·예산 준수·실행시간·솔버 상태/gap을 확인한다. MILP의 `optimal_numeric`은 수치 솔버 검사 결과이고 `limit_feasible`, `gap_feasible`, `feasible_uncertified`, 해 없음·오류·무효해와 구분한다. 미확정 MILP는 기본적으로 계획 승인되지 않는다. `allow_unproven=True`는 명시적 정책 변경이다.
 
-### 정확한 품질 인증
+#### 정확한 품질 인증
 
 `prepare_quality_problem()`, `fractional_upper_bound()`, `certify_selection()`은 원래 비용과 실제 이진64 Priority Score를 정확한 Fraction으로 표현한다. 십진수로 반올림한 다른 목적함수로 바꾸지 않는다. L은 실행 가능한 선택의 점수, U는 Fractional Knapsack 완화의 유효 상한이다.
 
@@ -161,7 +384,7 @@ Hybrid의 `accepted_for_planning`은 인증 성공과 무관하게 **False**다.
 
 선택적 `HybridConfig(backend="highspy")`는 인증 미달일 때만 추가 솔버를 사용한다. 현재 실행기는 Windows Job Object를 이용한다. 부모 프로세스가 검증된 최상 해를 보존하고, 자식의 순서 fingerprint·이진성·정확한 비용·점수를 다시 검사한다. 낮거나 동점인 해, timeout·crash·무효 응답은 기존 해를 대체하지 않는다. 초기해 제출과 실제 수락은 구분해 기록한다. 외부 timeout도 준비·인증·정리 전체를 포함한 API 상한은 아니다.
 
-### 공식 실험의 4주 예상 순가치
+#### 공식 실험의 4주 예상 순가치
 
 Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합을
 극대화한다. 고객별 순가치는 `4주 구매 Uplift × 구매 조건부 4주 예상 총구매액 − 예상 쿠폰 비용`이다.
@@ -173,7 +396,7 @@ Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합�
 예상 순가치는 계획 지표이며 실현 ROI는 보류한다. 고객 ID 접두어와 schema 6의 무세션 해석
 상태는 [Run Spec](../docs/run_spec.md)을 참고한다.
 
-## 7. What-if와 사후 Budget Quality
+### 7. What-if와 사후 Budget Quality
 
 고객별 비용과 공식 예산에서 분리한 예비비의 개발 검증은 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)를 참고한다.
 
@@ -185,11 +408,11 @@ Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합�
 
 `certify_budget_result(segmentation, costs, budget, cost_metadata, comparison, *, dataset_id, as_of_at, epsilon="0.0001")`는 기존 결과의 **Greedy** 선택을 원래 입력과 대조해 사후 인증한다. `certify_what_if_result(..., result, ...)`는 이를 시나리오별로 수행한다. Greedy 결과가 없는 MILP-only 또는 Hybrid-only 결과를 임의로 대체 인증하지 않는다. 원래 비교 결과나 승인 상태도 변경하지 않는다. Hybrid 자체의 인증은 해당 결과 메타데이터에서 읽는다.
 
-## 8. 실행 가능한 합성 데이터 예시
+### 8. 실행 가능한 합성 데이터 예시
 
 저장소 루트에서 아래 Python 블록을 **순서대로 같은 프로세스**에서 실행한다. `PYTHONPATH`에 `simulator/src`가 필요하다. 모델 파일과 테스트 fixture를 import하지 않는다. 모든 예측·학습 출처·비용·완전한 빈 이력은 예제용 선언이다. 실제 Feature Store는 `load_feature_store(path)`로 읽어야 하며, 아래 메모리 자료는 manifest/Parquet 검증 사례가 아니다.
 
-### 입력과 Adapter → Segmentation
+#### 입력과 Adapter → Segmentation
 
 ```python
 from decimal import Decimal
@@ -271,7 +494,7 @@ assert len(segments.customers) == 3 and len(audit["retention_excluded"]) == 1
 assert segments.summary.customer_count.sum() == 3
 ```
 
-### 명시적 후보·비용 → Budget·What-if
+#### 명시적 후보·비용 → Budget·What-if
 
 ```python
 from final_strategy.retention_strategy import (
@@ -330,13 +553,13 @@ print("Synthetic outputs:", output.resolve())
 
 이 예시는 scored 모집단만의 통합을 보여준다. 제외 고객의 최종 마케팅 정책을 확정하지 않으며, 감사 정보를 버리지 않는다. 실제 데이터에서는 비용 근거, 모델별 모집단, 정책 조건과 학습·추론 출처를 먼저 확보해야 한다.
 
-## 9. 환경, 테스트 및 검증 범위
+### 9. 환경, 테스트 및 검증 범위
 
 [simulator/pyproject.toml](../simulator/pyproject.toml)은 Python >=3.10, NumPy·pandas·SciPy·PyArrow 등을 선언한다. 테스트에 pytest, 시각화에 Matplotlib이 필요하다. 기존 가상환경을 우선 사용한다.
 
 Budget은 `scipy.optimize.milp`를 최상위 import하므로 **SciPy >=1.9**가 필요하다. 시뮬레이터의 선언 하한 `scipy>=1.7.3`만으로는 충분하지 않다. Greedy만 호출해도 Budget 모듈 import에 이 조건이 적용된다. 실제 확인 환경은 Python 3.12.10, SciPy 1.18.1이다.
 
-[requirements-highspy.txt](requirements-highspy.txt)의 `highspy==1.16.0`은 선택적 Windows backend용이다. 기본 Greedy·SciPy MILP·backend 없는 Hybrid에는 설치할 필요가 없다. highspy 자체의 지원 OS와 이 모듈의 Windows 전용 외부 실행기를 구분한다. Linux 등에서 기본 코드 import와 선택적 backend 실행 지원은 별개이며 현재 검증 기록은 Windows 기준이다.
+[requirements-highspy.txt](requirements-highspy.txt)의 `highspy==1.16.0`은 선택적 Windows backend용이다. 기본 Greedy·SciPy MILP·backend 없는 Hybrid에는 설치할 필요가 없다. highspy 자체의 지원 OS와 이 모듈의 Windows 전용 외부 실행기를 구분한다. Linux 등에서 기본 코드 import와 선택적 backend 실행 지원은 별개이며 이 선택적 backend의 해당 검증 기록은 Windows 기준이다.
 
 저장소 루트의 PowerShell에서 실행한다. 고유한 pytest 임시 경로와 Matplotlib 설정 경로를 사용하고 로그·JUnit·durations를 남긴다. publisher 테스트를 제외하지 않는다.
 
@@ -362,9 +585,9 @@ if ($LASTEXITCODE -ne 0) { throw "pytest failed: $LASTEXITCODE" }
 
 위 수치는 기존 실행 기록이며 README를 편집할 때마다 전체 회귀를 재실행했다는 뜻이 아니다. 독립 fixture, 실제 시뮬레이터 publisher, 모의 모델과 솔버 경계 검증을 포함하지만 실제 Retention·Uplift·CLV 학습 모델의 end-to-end 실행은 아니다. 과거 대규모 실험 시간은 호출 경로·설정이 달라 현재 API의 성능 보장으로 기재하지 않는다.
 
-향후 실제 데이터 연동에는 Retention 학습 bundle과 실행 상태, Uplift bundle 및 36개 Feature의 수치 호환성, CLV 출력 Adapter와 52주·출처·회계 계약, 동일한 v5 raw/Feature Store가 필요하다. 세 모델을 연결한 최종 실행, 사업 적격 조건·비용 근거·ROI 정의, 팀 main 통합 후 전체 회귀는 별도로 검증한다.
+이 문단의 실행 기록은 당시 공용 API의 검증 범위다. 동결 공식 모델을 사용한 후속 Weekly V2 검증은 위 운영 설계와 B01 결과를 참고한다.
 
-## 주간 생산자 입력 통합
+### 주간 생산자 입력 통합
 
 기존 전략 엔진은 `final_strategy.inputs.integrate_inputs()`에서 세 배치를 받아
 `IntegratedInputs`를 반환한다. PR #11의 부분 역할 결합은
@@ -397,7 +620,7 @@ Retention 번들, 원장 데이터셋, 저장 Uplift 모델, CLV 모델 디렉�
 증거 수준이 다르며, 이 단계에서는 정책 발송을 승인하지 않는다.
 
 
-### 전략 엔진으로 주간 계획 출력하기
+#### 전략 엔진으로 주간 계획 출력하기
 
 `final_strategy.weekly_planning.build_strategy_decisions()`에 위 handoff, 정식
 `PolicyCandidate`, `ReportingConfig`, `Budget`, 사업 적격표, 쿠폰 및 사용 이력,
@@ -441,7 +664,7 @@ python -m final_strategy --features features --predictions batches.json --config
 `metadata.json`에는 시나리오별 솔버·품질 근거와 최초/분석 고객 수가 들어간다.
 `manifest.json`의 complete는 파일 작성 완료를 가리킨다.
 
-기준 계획은 100% What-if 할당을 그대로 사용한다. Budget은 Uplift × 52주 CLV로
+이 절의 기존 엔진 모드에서 기준 계획은 100% What-if 할당을 그대로 사용한다. Budget은 Uplift × 52주 CLV로
 선정한다. 4주 경제성은 두 행동에서 조건부 구매금액이 같다는 가정 아래 선정 고객의
 예상 증분 매출에서 요청비·예상 할인을 한 번 차감한다. 4주 금액이 없으면 경제성만
 보류한다. 기준시각 이후로 발송이 계획된 고객에게도 같은 시각의 4주 효과를 대입하지 않는다. 예상 비용이 0이면 ROI는 NULL이다. 승인 상태는 Budget에서 전달되며 실제
@@ -455,7 +678,7 @@ python -m final_strategy --features features --predictions batches.json --config
 
 기존 상세 결과 객체는 `write_outputs(..., comparison=..., sensitivity=...)`에 전달할 수 있다. 데이터셋·시각·원장·단위를 대조한 뒤 Pareto·IPS를 포함한 `policy_comparison.json`과 `policy_sensitivity.json`을 개별 보존한다. 각 결과의 모집단·시나리오·근거와 판정은 해당 파일의 감사 기록을 따른다.
 
-## 단계별 실험 실행
+### 단계별 실험 실행
 
 최종 실행은 고객 분류와 쿠폰 후보 선정, 예산 계획, 오프라인 탐색, 새 모집단의 5군 시뮬레이션 검증을 연결한다. 주간 주기와 28일 결과 창은 위의 생산자 계약을 따라간다. 기존 단일 계획 CLI와 `--engine-plan` 예시는 그대로 사용할 수 있다.
 
@@ -468,20 +691,4 @@ python -m final_strategy --features features --predictions batches.json --config
 
 공식 세 모델과 Simulator 원장을 연결한 V2 고정 Baseline 비교는 50,000명과 다섯 블록 영수증을 검증했다. 블록별 실현 예산과 5군 비교 결과는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에 정리했다. 독립 모집단 재현과 상품 원가 기반 실현 ROI는 후속 검증 범위다.
 
-별도 [동일 입력 전역 최적성 검증](../docs/final_strategy_exact_optimality.md)에서
-V2의 30개 계획 문제와 Greedy·MILP 품질·실행 시간을 비교했다. 검증 도구는 저장된
-계획 입력에서 원본 Decimal 최적값을 증명하며 기존 Solver 승인을 변경하지 않는다.
-
-최종 설계는 제한된 예산에서 예상 순가치를 최대화하기 위해 MILP를 기본으로
-선정했다. 2,000명 단위 30개 문제에서 기존 MILP는 정확 최적값과 29건에서
-일치했고, 실행 시간 중앙값은 1.395초였다. Greedy는 정확 최적값의 평균
-99.89952%, 최소 99.62750%를 달성해 고속 대안으로 유지한다. 정확 분기 한정법은
-독립 검증용이며, Greedy를 초기 해로 사용하는 결합 방식은 후속 과제다.
-현재 optimize_budget()의 기본값 both와 공식 5군의 D1·D2 설정은 유지한다.
-
-공식 V2 설정으로 주간 계획을 실행하려면 `python -m final_strategy weekly-v2`를 사용한다.
-동결 모델·P0·보정 비용, 공통 예비비 45%, 4주 예상 순가치, MILP 및 What-if를 연결한다.
-Weekly V2의 MILP 제한은 30초다. B01 10,000명 검증에서 10초 제한은 전처리
-중에 도달했고, 30초 제한은 세 예산 시나리오 모두 승인됐다. 규모와 입력에 따라
-실행 시간은 달라지며, Solver가 해를 승인하지 않으면 발송 계획을 보류한다.
-입력과 Dashboard 인계 파일은 [V2 Weekly 실행 계약](weekly_handoff.md#v2-공식-설정으로-weekly-계획-실행)에 정리했다.
+최신 Weekly V2 설정, 공식 실험 결과, 동일 입력 최적성 벤치마크는 위 [검증 결과](#검증-결과)에서 확인한다.

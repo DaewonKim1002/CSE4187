@@ -1,0 +1,45 @@
+{
+  "features": "data/weekly/features",
+  "raw_dataset": "data/weekly/dataset",
+  "models": {
+    "retention_bundle": "artifacts/retention/bundle.joblib",
+    "uplift_model": "artifacts/uplift/hlearner.pkl",
+    "clv_model_dir": "artifacts/clv"
+  },
+  "policy": "artifacts/policy/00-P0.json",
+  "calibrated_cost": {
+    "version": "calibrated_customer_cost_v2",
+    "family": "extended_linear",
+    "model_path": "artifacts/cost/frozen-cost-models.json",
+    "calibration_path": "artifacts/cost/calibrators.json",
+    "model_file_sha256": "6be579ef5c3bf8cf9bcf1a5172039e66b8776e537153545900d410ee4c752552",
+    "calibration_file_sha256": "d981575abb49fae2a31b12fa33034ddba514751f676bbf0a3687a10b142443ba",
+    "model_sha256": "75a3ed6e148743ba3e7720927dd7b0b064961a5d76405df1fde671a8206baa27",
+    "calibration_sha256": "fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160"
+  },
+  "budget": {
+    "amount": "276023.800000",
+    "currency": "SOURCE_UNSPECIFIED",
+    "amount_unit": "0.01"
+  },
+  "eligibility": {
+    "path": "data/planning/eligibility.parquet",
+    "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+  },
+  "coupons": {
+    "path": "data/planning/coupons.parquet",
+    "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+  },
+  "redemptions": {
+    "path": "data/planning/redemptions.parquet",
+    "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+  },
+  "history_context": {
+    "dataset_id": "REPLACE_WITH_DATASET_ID",
+    "raw_database_sha256": "REPLACE_WITH_RAW_SHA256",
+    "observed_until_at": "2028-01-09T15:00:00+00:00",
+    "known_at": "2028-01-09T15:00:00+00:00",
+    "source_id": "REPLACE_WITH_HISTORY_PRODUCER",
+    "version": "REPLACE_WITH_HISTORY_VERSION"
+  }
+}
