@@ -555,7 +555,7 @@ print("Synthetic outputs:", output.resolve())
 
 ### 9. 환경, 테스트 및 검증 범위
 
-[simulator/pyproject.toml](../simulator/pyproject.toml)은 Python >=3.10, NumPy·pandas·SciPy·PyArrow 등을 선언한다. 테스트에 pytest, 시각화에 Matplotlib이 필요하다. 기존 가상환경을 우선 사용한다.
+[simulator/pyproject.toml](../simulator/pyproject.toml)은 Python >=3.10, NumPy·pandas·SciPy·PyArrow 등을 선언한다. 테스트에 pytest, 시각화에 Matplotlib이 필요하다. 프로젝트 공통 환경은 저장소 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다.
 
 Budget은 `scipy.optimize.milp`를 최상위 import하므로 **SciPy >=1.9**가 필요하다. 시뮬레이터의 선언 하한 `scipy>=1.7.3`만으로는 충분하지 않다. Greedy만 호출해도 Budget 모듈 import에 이 조건이 적용된다. 실제 확인 환경은 Python 3.12.10, SciPy 1.18.1이다.
 

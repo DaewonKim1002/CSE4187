@@ -31,11 +31,14 @@
 
 ## 설치
 
+저장소 루트에서 프로젝트 공통 환경을 설치한다([README](../README.md#설치)).
+
 ```bash
-pip install -r clv/requirements.txt      # numpy, pandas 2.x, pyarrow, scipy, xgboost, PyYAML, pytest
+python -m pip install -r requirements.txt -c requirements-lock.txt
 ```
 
-- 전달 번들은 xgboost 3.4.1로 학습했다. 같은 예측값이 필요하면 `pip install xgboost==3.4.1`을 쓴다. 학습 때보다 오래된
+- CLV가 직접 쓰는 라이브러리는 numpy, pandas 2.x, pyarrow, scipy, xgboost, PyYAML, pytest다.
+- 전달 번들은 xgboost 3.4.1로 학습했다. `requirements-lock.txt`가 이 버전으로 고정한다. 학습 때보다 오래된
   xgboost는 금액을 잘못 읽을 수 있어 XGBoost 모델을 불러올 때 오류와 설치 명령을 낸다.
 - pandas 3.x에서는 시뮬레이터 `fit_shopping`이 copy-on-write 때문에 실패한다. pandas 2.x를 쓴다.
 - xgboost가 없으면 XGBoost 계열 모델만 `skipped`로 남기고 나머지는 학습한다.

@@ -36,20 +36,28 @@ jobs:
           python-version: "3.12"  # clv needs xgboost>=3.4.1, which requires Python>=3.12
           cache: pip
           cache-dependency-path: |
+            requirements.txt
+            requirements-lock.txt
             simulator/pyproject.toml
-            clv/requirements.txt
-            retention/requirements.txt
-            uplift/requirements.txt
+
+      - name: One dependency file
+        run: |
+          # Libraries are declared in the root requirements.txt only (see README).
+          extra=$(git ls-files '*requirements*.txt' | grep -vxE \
+            'requirements(-lock)?\.txt|simulator/requirements\.txt|final_strategy/requirements-highspy\.txt' || true)
+          if [ -n "$extra" ]; then
+            echo "Move these into the root requirements.txt: $extra"; exit 1
+          fi
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # CPU-only torch keeps the install small; the default wheel pulls CUDA.
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          # numpy is pinned to the version in the shipped CLV bundle's model card, so the smoke
+          # The same command as in the README. Every version comes from requirements-lock.txt;
+          # its numpy (2.5.5) is the one in the shipped CLV bundle's model card, so the smoke
           # data is generated with the same numpy as the trained models.
-          python -m pip install "numpy==2.5.5" -e "./simulator[dev]" -r clv/requirements.txt \
-            -r retention/requirements.txt -r uplift/requirements.txt
+          # The extra index gives the CPU-only torch build; the default Linux wheel pulls CUDA.
+          python -m pip install -r requirements.txt -c requirements-lock.txt \
+            --extra-index-url https://download.pytorch.org/whl/cpu
           python -m pip check
 
       - name: Simulator - generate, validate, features

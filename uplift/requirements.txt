@@ -1,5 +1,0 @@
-numpy
-pandas
-pyarrow
-scikit-learn>=1.4
-pytest

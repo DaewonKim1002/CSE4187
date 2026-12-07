@@ -26,7 +26,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
   --config /deployment/weekly-v2.json --output /output/new-run-id
 ```
 
-경로는 배포 환경의 예시다. `config.example.json`은 전체 설정 필드를 담은 템플릿이며, 경로·원천 식별자·cutoff·테이블 체크섬의 자리표시자를 실제 값으로 교체해야 실행할 수 있다. 상대 입력 경로는 설정 JSON 디렉터리 기준이다. `runtime-artifacts.json`에는 공식 모델 버전, Python 및 동결 패키지 버전, 파일 지문이 있다. 배포 시 프로젝트의 Simulator 패키지와 `retention/requirements.txt`, `uplift/requirements.txt`, `clv/requirements.txt`를 사용하고 공식 런타임 핀과 대조한다. Retention·Uplift·CLV 런타임에는 각각의 모델 의존성이 필요하며, 승인된 실제 실행은 WSL Python에서 검증됐다.
+경로는 배포 환경의 예시다. `config.example.json`은 전체 설정 필드를 담은 템플릿이며, 경로·원천 식별자·cutoff·테이블 체크섬의 자리표시자를 실제 값으로 교체해야 실행할 수 있다. 상대 입력 경로는 설정 JSON 디렉터리 기준이다. `runtime-artifacts.json`에는 공식 모델 버전, Python 및 동결 패키지 버전, 파일 지문이 있다. 배포 시 저장소 루트의 `requirements.txt`와 `requirements-lock.txt`로 설치하고(Simulator 패키지 포함) 공식 런타임 핀과 대조한다. Retention·Uplift·CLV 런타임에는 각각의 모델 의존성이 필요하며, 승인된 실제 실행은 WSL Python에서 검증됐다.
 
 | 입력 | 필요한 내용과 준비 책임 |
 | --- | --- |

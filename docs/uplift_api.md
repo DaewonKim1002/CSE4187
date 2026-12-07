@@ -7,7 +7,7 @@
 저장소 루트에서 실행한다. 학습 데이터에는 고객당 한 번의 1:1 무작위 배정(`treatment=1` 발송군, `0` 미발송군)과 배정 후 28일 구매 결과가 필요하다.
 
 ```bash
-python -m pip install -r uplift/requirements.txt
+python -m pip install -r requirements.txt -c requirements-lock.txt   # 프로젝트 공통 환경
 python -m uplift.train --data simulator/artifacts/features \
   --out uplift/artifacts/handoff --seed 0
 ```
