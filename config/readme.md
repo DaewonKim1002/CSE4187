@@ -19,7 +19,7 @@ python -m clv run         --config config/config.yaml
 | `data` | `src/main.py`, Uplift, Retention, CLV | 시뮬레이터 실행 하나의 출력 위치. `dataset_dir`(`raw.sqlite`가 있는 폴더)와 `feature_dir`(Feature Store, 주간 패널). `--mode simulate`가 여기에 쓴다 |
 | `simulator` | `src/main.py --mode simulate` | 데이터 생성 조건. 시뮬레이터 기본 설정 파일(`config`), 규모 표기(`mode`), 고객 수(`customers`), 주 수(`weeks`), 생성 seed(`seed`), 쿠폰 배정 방식(`coupon_mode`) |
 | `monitor` | `src/main.py --mode monitor` | Retention 모델을 평가할 독립 실행. 생성 seed(`seed`), 고객 수(`customers`), 데이터 위치(`dataset_dir`, `feature_dir`), `retention evaluate`의 출력 폴더(`output_dir`). 나머지 생성 조건은 `simulator`와 같다 |
-| `optimize` | `src/main.py --mode optimize` | 최종 전략 계획. 계획 코호트의 생성 seed(`seed`), 고객 수(`customers`), 고객 ID 접두어(`customer_id_prefix`), 생성 시작 시각(`start_at`, 서울 월요일 0시), 데이터 위치(`dataset_dir`, `feature_dir`)와 총예산(`budget`). 나머지 생성 조건은 `simulator`와 같고 쿠폰은 보내지 않는다(`none`) |
+| `optimize` | `src/main.py --mode optimize` | 최종 전략 계획. 계획 코호트의 생성 seed(`seed`), 고객 수(`customers`), 고객 ID 접두어(`customer_id_prefix`), 생성 시작 시각(`start_at`, 서울 월요일 0시), 데이터 위치(`dataset_dir`, `feature_dir`)와 예산(고객 1명당 `budget_per_customer`, 총예산 `budget`). 나머지 생성 조건은 `simulator`와 같고 쿠폰은 보내지 않는다(`none`) |
 | `outputs` | `src/main.py` | 모듈의 결과를 모으는 폴더. `models_dir`(`models/<모듈>/<모델 버전>/`)와 `results_dir`(예측 CSV, 지표, 그림) |
 | `uplift` | `uplift.train` | 피처 묶음, 분할 seed와 평가 비율, 출력 폴더, base model과 H-learner 하이퍼파라미터 |
 | `retention` | `retention train`, `retention experiment` | 타깃과 정책 조건, 보정, 모니터링 임계값, 탐색 횟수와 신경망 크기, 출력 폴더 |
@@ -35,12 +35,18 @@ python -m clv run         --config config/config.yaml
   확인한다. `retention` 섹션은 기존 `retention/config.yaml`의 값이다. 값을 바꾸면 그 모듈의 다음 학습부터 적용된다.
 - 각 모듈은 `data`와 자기 섹션만 읽는다. Uplift와 CLV는 자기 섹션에 모르는 항목이 있으면 멈춘다. `src/main.py`도 `simulator`,
   `monitor`, `optimize`, `outputs`에 모르는 항목이나 값이 빈 항목(`null`)이 있으면 멈춘다. 기본값을 쓰려면 항목을 지운다.
-- `optimize.budget`은 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 `SOURCE_UNSPECIFIED`)로 적은 총예산이다.
-  기본값 `"50000000"`은 표시 단위로 500,000이다. 따옴표로 감싼 숫자나 정수로 적는다. 따옴표 없는 소수(`55204.76`)는
-  YAML이 부동소수점으로 읽으므로 받지 않는다. `--budget`이 이 값보다 우선한다. 이 항목을 지우면 `--mode all`은
-  `optimize`를 빼고 다섯 단계만 실행한다. 코드 기본값이 없는 항목은 이것 하나다.
-- `optimize.seed`는 `simulator.seed`, `monitor.seed`와 달라야 한다. 계획 기준 시점(`start_at`의 52주 뒤)은 학습 데이터의
-  관측 종료 시각과 최종 전략의 비용 동결 시각(2025-12-29 서울 0시)보다 앞서면 안 된다.
+- 예산은 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 `SOURCE_UNSPECIFIED`)다. 총예산은 `--budget` >
+  `optimize.budget`(총예산) > `optimize.budget_per_customer` x `optimize.customers` 순서로 정하고, 곱은 반올림하지 않는다.
+  공용 설정은 `budget_per_customer: "27.60238"`(최종 전략이 Weekly V2에서 확인한 고객 1명당 예산)만 적어, 계획 코호트
+  10,000명의 총예산은 276023.8(표시 단위 2,760.238)이다. 고객 수를 바꾸면 총예산도 같은 비율로 바뀐다(2,000명이면
+  55204.76). `optimize.budget`은 주석으로만 보여 준다. 두 항목 모두 따옴표로 감싼 숫자나 정수로 적는다. 따옴표 없는
+  소수(`27.60238`)는 YAML이 부동소수점으로 읽으므로 받지 않는다. 두 항목이 모두 없고 `--budget`도 없으면 `--mode all`은
+  `optimize`를 빼고 다섯 단계만 실행한다. 코드 기본값이 없는 항목은 이 둘이다.
+- `optimize.seed`는 `simulator.seed`, `monitor.seed`와 달라야 한다. 기본값 49는 Retention의 기존 대표 모델이 학습(42, 44,
+  45, 47, 48)과 독립 평가(43, 46)에 쓴 seed를 피한 값이다([retention/readme.md](../retention/readme.md)). 계획 기준
+  시점(`start_at`의 52주 뒤)은 학습 데이터의 관측 종료 시각과 최종 전략의 비용 동결 시각(2025-12-29 서울 0시)보다 앞서면 안 된다.
+- `optimize.customers`의 기본값은 10,000명이다. weekly-plan은 계획 코호트 전체를 MILP 하나로 30초 제한 안에 풀어야 계획을
+  승인하는데, 최종 전략이 확인한 크기가 10,000명이다. 더 크면 계획이 보류될 수 있다([README](../README.md#최종-전략-계획optimize)).
 - `simulator`의 기본값은 팀 표준 실행(20,000명, 104주, seed 42, `coupon_mode: auto`)이다. `coupon_mode`는 `auto`(1:1 무작위 배정),
   `none`(미발송), `assign`(일부 고객에게 배정)이다. `assign`이면 `coupon_ratio`(배정 비율)를 함께 적고, 필요하면
   `coupon_assignment_seed`를 적는다. Uplift는 배정군과 미배정군이 모두 있어야 학습한다.
@@ -65,7 +71,7 @@ python -m clv run         --config config/config.yaml
   받고 `data.feature_dir`를 쓰면 원장도 `--ledger`가 없을 때 `data.dataset_dir`를 쓴다.
 - Retention은 `retention` 섹션에 `input_dir`, `feature_dir`를 적으면 `data` 대신 그 값을 쓴다.
 - CLV의 출력 위치는 `--output`, `--predictions`로 준다(기본 `results/clv`, `results/clv_predictions.csv`).
-- `src/main.py`는 `--customers`, `--seed`(`simulator`), `--models-dir`, `--results-dir`(`outputs`), `--budget`(`optimize.budget`)을
+- `src/main.py`는 `--customers`, `--seed`(`simulator`), `--models-dir`, `--results-dir`(`outputs`), `--budget`(총예산. `optimize`의 두 예산 항목보다 우선)을
   받는다. 예: `python src/main.py --mode simulate --customers 300`. 모듈 섹션의 값은 파일에서 바꾼다.
 - 섹션 없이 한 모듈의 값만 적은 기존 설정 파일(Retention의 평면 YAML, `clv/configs/*.json`)도 그대로 읽는다.
 

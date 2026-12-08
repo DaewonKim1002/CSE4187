@@ -47,8 +47,9 @@ python src/main.py --mode train       # Retention(이탈 예측) 학습
 python src/main.py --mode uplift      # Uplift 학습과 4분면 분류
 python src/main.py --mode clv         # CLV 학습, 평가, 예측
 python src/main.py --mode monitor     # 독립 실행으로 Retention 평가, 분포 변화(PSI/KS) 점검
-python src/main.py --mode optimize    # 계획 코호트 생성, 학습한 세 모델로 최종 전략의 예산 계획(예산: optimize.budget)
-python src/main.py --mode all         # 위 여섯 단계를 순서대로(optimize.budget이 없으면 optimize를 뺀 다섯 단계)
+python src/main.py --mode optimize    # 계획 코호트 생성, 학습한 세 모델로 최종 전략의 예산 계획
+python src/main.py --mode all         # 위 여섯 단계를 순서대로(예산 항목이 없으면 optimize를 뺀 다섯 단계)
+python src/main.py --mode optimize --budget 50000000   # 총예산을 직접 줄 때(설정의 예산보다 우선)
 ```
 
 | 모드 | 실행하는 모듈 명령 | 결과 |
@@ -61,11 +62,11 @@ python src/main.py --mode all         # 위 여섯 단계를 순서대로(optimi
 | `optimize` | `python -m cli v4 generate`, `validate`, `features`(계획 코호트), `python src/model_versions.py`, `python -m final_strategy weekly-plan` | `data/plan/`, `results/strategy/`(계획 입력 `planning.json`, `model_declaration.json`과 weekly-plan의 결과 폴더 `weekly_plan/`), `results/segments_6plus.csv`(고객별 6+ 세그먼트, `priority_score`, `priority_rank`), `results/segments_6plus_summary.csv`(세그먼트별 고객 수와 우선순위 점수), `results/strategy_segment_summary.csv`(업무 세그먼트별 고객 수와 발송 수), `results/strategy_budget_summary.json`(예산, 계획 한도, 발송 수, 예상 비용, 예상 순가치, 예상 ROI), `results/strategy_budget_what_if.csv`(예산 50%, 100%, 200%의 발송 수와 예상 ROI) |
 
 - 값은 `config/config.yaml`에서 바꾼다. 고객 수와 seed는 `simulator`, 결과 폴더는 `outputs`, 모델 설정은 각 모듈의 섹션이다. `--customers`, `--seed`, `--models-dir`, `--results-dir`, `--budget`을 주면 파일의 값보다 우선하고, `--config`로 다른 설정 파일을 쓸 수 있다.
-- 기본값은 팀 표준 실행(20,000명, 104주, seed 42)이다. 기본 설정의 `all`은 시뮬레이터 데이터를 세 번 만든다. 학습 20,000명(`simulator`), monitor 10,000명(`monitor`), 계획 20,000명(`optimize`)이다. 20,000명의 생성은 99분, 검증과 피처 생성은 16분이 걸린 [기록](uplift/models/population-104w-n20000-seed42-562b16e/README.md)이 있어, 10,000명을 그 절반으로 잡으면 데이터를 만드는 데만 5시간 가까이 걸린다(어림값이고 기본 크기로 재지 않았다). 모델 학습과 계획은 이 밖이다. `--customers`는 학습 데이터의 고객 수만 줄이고, monitor와 계획 코호트의 고객 수와 Retention의 모델 탐색은 그대로다.
+- 기본값은 팀 표준 실행(20,000명, 104주, seed 42)이다. 기본 설정의 `all`은 시뮬레이터 데이터를 세 번 만든다. 학습 20,000명(`simulator`), monitor 10,000명(`monitor`), 계획 10,000명(`optimize`)이다. 20,000명의 생성은 99분, 검증과 피처 생성은 16분이 걸린 [기록](uplift/models/population-104w-n20000-seed42-562b16e/README.md)이 있어, 10,000명을 그 절반으로 잡으면 데이터를 만드는 데만 4시간 가까이 걸린다(이 기록에서 어림한 값이고 기본 크기로 재지 않았다). 모델 학습과 계획은 이 밖이다. `--customers`는 학습 데이터의 고객 수만 줄이고, monitor와 계획 코호트의 고객 수와 Retention의 모델 탐색은 그대로다.
 - 연결만 빨리 확인하려면 `config/config.yaml`을 복사해 아래처럼 바꾼 파일을 `--config`로 준다. CI는 이렇게 줄인 자체 설정(300명, Retention 탐색 1회)으로 실행한다([smoke.yml](.github/workflows/smoke.yml)).
   1. `clv.final_model`과 `clv.gross_4w_final_model`을 `auto`로 둔다. 기본 설정이 고정한 두 모델은 학습 분할에 구매 고객이 20명 이상 있어야 학습되고, 수백 명에서는 CLV가 멈춘다.
   2. `simulator.customers`, `monitor.customers`, `optimize.customers`를 줄인다.
-  3. `optimize.budget`을 지운다. `all`은 다섯 단계를 마치고 `optimize`를 실행하지 않았다고 한 줄로 알린다.
+  3. `optimize.budget_per_customer`(와 적었다면 `optimize.budget`)를 지운다. `all`은 다섯 단계를 마치고 `optimize`를 실행하지 않았다고 한 줄로 알린다.
   4. `retention`의 `trials`, `iterations`, `epochs`, `bootstrap_repeats`를 낮추고 `ablation: false`로 둔다.
 
   `optimize`까지 확인하려면 1과 3은 하지 않고 세 고객 수를 2,000명 이상으로 둔다. 300명에서는 CLV가 4주 구매액 모델을 학습하지 못해 `optimize`가 할 일을 알려 주고 멈춘다. 2,000명은 이 구성으로 `optimize`까지 끝나는 것을 확인한 크기다.
@@ -86,32 +87,33 @@ python src/main.py --mode all         # 위 여섯 단계를 순서대로(optimi
 
 `optimize`는 이 실행이 학습한 세 모델로 [최종 전략](final_strategy/readme.md)의 주간 계획 명령 `python -m final_strategy weekly-plan`을 실행한다([인계 문서](final_strategy/weekly_plan_handoff.md)). 공식 모델과 공식 자료로 하는 실행(`weekly-v2`)과는 다른 명령이다.
 
-- 계획 코호트: 학습과 monitor에 쓰지 않은 고객을 새로 만든다(`optimize` 섹션: seed 44, 20,000명, 고객 ID 접두어 `PLAN`, 2026-01-05 서울 0시 시작, 104주, 쿠폰 미발송). 나머지 생성 조건은 `simulator`와 같다. 시뮬레이터는 시작 시각을 설정 파일에서만 읽으므로 `simulator.config`의 사본(`results/strategy/planning_simulator.yaml`)에 시작 시각만 바꿔 쓴다. 계획 기준 시점은 시작의 52주 뒤(기본 2027-01-04)다. 이 시점이 학습 데이터의 관측 종료 시각(기본 설정으로 2025-12-29)이나 최종 전략의 비용 동결 시각(2025-12-29)보다 앞서면 멈춘다. `optimize.seed`는 학습 데이터의 seed, `monitor.seed`, 이미 있는 monitor 데이터의 seed와 달라야 한다.
-- 예산: `optimize.budget`(기본 `"50000000"`)이나 `--budget`으로 준다. 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 `SOURCE_UNSPECIFIED`)라 `50000000`은 표시 단위로 500,000이다. `planning.json`에는 지수 표기 없는 십진수 문자열로 넘긴다(`5e7`은 `50000000`). weekly-plan은 예산의 45%를 예비분으로 남기고(최종 전략 코드의 고정값) 나머지 계획 한도 안에서 발송 고객을 고른다.
+- 계획 코호트: 학습과 monitor에 쓰지 않은 고객을 새로 만든다(`optimize` 섹션: seed 49, 10,000명, 고객 ID 접두어 `PLAN`, 2026-01-05 서울 0시 시작, 104주, 쿠폰 미발송). seed 49는 Retention의 기존 대표 모델이 학습과 독립 평가에 쓴 seed(42~48, [retention/readme.md](retention/readme.md))를 피한 값이다. 나머지 생성 조건은 `simulator`와 같다. 시뮬레이터는 시작 시각을 설정 파일에서만 읽으므로 `simulator.config`의 사본(`results/strategy/planning_simulator.yaml`)에 시작 시각만 바꿔 쓴다. 계획 기준 시점은 시작의 52주 뒤(기본 2027-01-04)다. 이 시점이 학습 데이터의 관측 종료 시각(기본 설정으로 2025-12-29)이나 최종 전략의 비용 동결 시각(2025-12-29)보다 앞서면 멈춘다. `optimize.seed`는 학습 데이터의 seed, `monitor.seed`, 이미 있는 monitor 데이터의 seed와 달라야 한다.
+- 계획 코호트 크기: 기본 10,000명이다. weekly-plan은 코호트 전체를 MILP 하나로 풀고, 30초 제한 안에 최적임을 증명하지 못하면 계획을 보류한다(상태 `limit_feasible`이나 `limit_no_incumbent`, `accepted_for_planning: false`, 종료 코드 2). [최종 전략](final_strategy/readme.md)이 확인한 크기가 10,000명이고(MILP 11~17초), 그보다 큰 코호트는 확인하지 않아 제한 안에 끝나지 않을 수 있다. 이 이유로 보류되면 `main.py`가 알려 준다. 그때는 `optimize.customers`를 줄이고 `python src/main.py --mode optimize --overwrite`로 다시 만든다.
+- 예산: 기본은 고객 1명당 예산 `optimize.budget_per_customer: "27.60238"`(최종 전략이 Weekly V2에서 확인한 값)에 계획 코호트 고객 수를 곱한 총예산이다. 10,000명이면 276023.8, 2,000명이면 55204.76이고, 고객 수에 비례한다. 총예산을 직접 정하려면 설정의 `optimize.budget`(주석 처리된 줄)이나 `--budget`을 쓴다. 우선순위는 `--budget` > `optimize.budget` > `budget_per_customer` x `customers`이고, 실행할 때 쓴 총예산과 출처를 한 줄로 보여 준다. 금액은 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 `SOURCE_UNSPECIFIED`)라 `--budget 50000000`은 표시 단위로 500,000이다. `planning.json`에는 반올림 없이 지수 표기 없는 십진수 문자열로 넘긴다(`5e7`은 `50000000`). weekly-plan은 예산의 45%를 예비분으로 남기고(최종 전략 코드의 고정값) 나머지 계획 한도 안에서 발송 고객을 고른다.
 - 모델: `models/`에 내보낸 Retention 번들(`bundle.joblib`), Uplift H-learner(`hlearner.pkl`), CLV 폴더를 쓴다. 아무것도 만들기 전에 세 모델이 있는지, CLV에 4주 구매액 모델이 학습됐는지(`model_card.json`의 `gross_4w.status: trained`), CLV의 학습 모집단이 `control_no_coupon`인지, 모델 카드가 적은 파일이 모두 있는지 확인하고, 아니면 할 일을 알려 주고 멈춘다.
 - 모델 선언: `src/model_versions.py`가 인계 문서의 방법(새 프로세스에서 Retention 번들을 먼저 읽고, 계획 코호트로 Uplift 공개 API를 부른다)으로 Retention과 Uplift의 버전을 읽는다. `main.py`는 그 버전과 모델 파일의 SHA-256으로 모델 선언(`results/strategy/model_declaration.json`)을, 계획 코호트와 예산으로 `planning.json`을 쓰고, 선언의 SHA-256을 weekly-plan에 넘긴다. 보호 코호트(계획 고객과 겹치면 안 되는 고객)는 학습 데이터와, 있으면 monitor 데이터다. 정책과 비용 모형은 저장소에 고정된 파일(`final_strategy/artifacts/`)을 쓴다.
 - 이 SHA-256은 계획이 어떤 모델 파일을 썼는지 기록할 뿐, 독립된 승인이 아니다. 같은 `main.py`가 자기가 학습한 모델로 선언을 쓰고 그 값을 스스로 넘기기 때문이다. 선언을 따로 검토해 승인한 SHA-256으로 계획해야 하면 `python -m final_strategy weekly-plan`을 직접 실행한다(인계 문서의 절차).
-- weekly-plan이 계획을 승인하면(`budget_summary.json`의 `accepted_for_planning: true`) 위 표의 파일을 `results/`에 복사하고 계획을 한 줄로 요약한다. 보류하면 종료 코드 2로 끝나고 결과는 `results/strategy/weekly_plan/`에만 남는다. 어느 쪽이든 실제 발송을 승인하지는 않는다(`dispatch_authorized: false`).
+- weekly-plan이 계획을 승인하면(`budget_summary.json`의 `accepted_for_planning: true`) 위 표의 파일을 `results/`에 복사하고 계획을 한 줄로 요약한 뒤, 모델 선언은 이 실행이 쓴 것이라 독립된 승인이 아니고 계획이 발송을 승인하지 않는다는 줄을 출력한다. 보류하면 종료 코드 2로 끝나고 결과는 `results/strategy/weekly_plan/`에만 남는다. 어느 쪽이든 실제 발송을 승인하지는 않는다(`dispatch_authorized: false`).
 - 고객 수를 줄인 실행의 계획(발송 고객, 예상 비용, 예상 ROI)은 단계가 이어지는지 확인한 결과이고 전략 결과가 아니다.
-- `--resume`은 승인된 계획이 있으면 건너뛰고, 계획이 없으면 끝난 계획 코호트(데이터셋, 피처)를 그대로 쓴다. 기록한 값(위의 `pipeline_state.json` 항목)이 바뀌었으면 아무것도 바꾸지 않고 멈춘다. 예산만 바꿔 다시 계획하려면 `results/strategy/weekly_plan/`을 지우고 `python src/main.py --mode optimize --resume --budget <예산>`을 실행한다. 계획 코호트는 그대로 쓰고 모델 버전 읽기와 계획만 다시 한다. `--overwrite`는 계획 코호트부터 다시 만든다.
+- `--resume`은 승인된 계획이 있으면 건너뛰고, 계획이 없으면 끝난 계획 코호트(데이터셋, 피처)를 그대로 쓴다. 기록한 값(위의 `pipeline_state.json` 항목)이 바뀌었으면 아무것도 바꾸지 않고 멈춘다. 예산은 두 예산 항목이나 `--budget` 중 무엇을 바꿔도 "예산(총액)"으로, `optimize.customers`를 바꾸면 계획 코호트와 총예산이 함께 바뀌어 둘 다 알린다. 예산만 바꿔 다시 계획하려면 `results/strategy/weekly_plan/`을 지우고 `python src/main.py --mode optimize --resume --budget <예산>`을 실행한다. 계획 코호트는 그대로 쓰고 모델 버전 읽기와 계획만 다시 한다. `--overwrite`는 계획 코호트부터 다시 만든다.
 
 ### Docker
 
-Docker와 Docker Compose가 있으면 [설치](#설치) 없이 저장소 루트에서 한 명령으로 `python src/main.py --mode all`을 실행한다. 기본 설정에는 `optimize.budget`이 있어 마지막 단계로 `optimize`까지 실행한다.
+Docker와 Docker Compose가 있으면 [설치](#설치) 없이 저장소 루트에서 한 명령으로 `python src/main.py --mode all`을 실행한다. 기본 설정에는 고객 1명당 예산(`optimize.budget_per_customer`)이 있어 마지막 단계로 `optimize`까지 실행한다.
 
 ```bash
 docker-compose up        # Compose v2: docker compose up
 ```
 
 - 이미지는 [Dockerfile](Dockerfile)로 만든다. Python 3.12.3 이미지에 [설치](#설치)와 같은 명령으로 라이브러리를 설치하고, 시스템 패키지는 LightGBM이 쓰는 OpenMP 런타임(`libgomp1`)만 더한다. 이미지는 첫 실행에서 만든다. 코드를 바꾼 뒤에는 `docker-compose up --build`로 다시 만든다.
-- [docker-compose.yml](docker-compose.yml)의 서비스는 `pipeline` 하나다. 컨테이너에서 `python src/main.py --mode all --resume`을 실행하고, 여섯 단계(`optimize.budget`이 없으면 다섯 단계)가 끝나면 종료한다.
+- [docker-compose.yml](docker-compose.yml)의 서비스는 `pipeline` 하나다. 컨테이너에서 `python src/main.py --mode all --resume`을 실행하고, 여섯 단계(예산 항목이 없으면 다섯 단계)가 끝나면 종료한다.
 - 결과는 저장소 폴더에 남는다. `data/`, `models/`, `results/`와 모듈 작업 폴더 `retention/artifacts/`, `uplift/artifacts/`를 컨테이너에 연결하므로 파일 위치는 [실행](#실행)의 표와 같다. `optimize`가 쓰는 `data/plan/`, `results/strategy/`와 `results/`의 계획 파일도 이 안이다. `optimize`가 읽는 정책과 비용 모형(`final_strategy/artifacts/`의 Git이 추적하는 파일)은 이미지에 들어 있다.
 - 설정은 저장소의 `config/config.yaml`을 읽기 전용으로 연결해 읽는다. 값을 바꿔도 이미지를 다시 만들지 않는다. 경로(`data`, `monitor`, `optimize`, `outputs`, `retention.output_dir`, `uplift.output_dir`)는 기본값으로 둔다. 연결한 폴더 밖을 가리키면 결과가 컨테이너에만 남는다.
-- 기본 설정은 세 번의 데이터 생성(학습 20,000명, monitor 10,000명, 계획 20,000명)을 포함해 몇 시간이 걸린다. 데이터를 만드는 데만 5시간 가까이 걸린다고 어림한다([실행](#실행)). 연결만 확인하려면 [실행](#실행)의 목록대로 `config/config.yaml`을 바꾼다(CLV 두 값 `auto`, 세 고객 수 줄이기, `optimize.budget` 지우기). CI의 `docker` 작업은 300명에 Retention 탐색 횟수도 줄여 실행하고, `optimize`는 실행하지 않는다.
+- 기본 설정은 세 번의 데이터 생성(학습 20,000명, monitor 10,000명, 계획 10,000명)을 포함해 몇 시간이 걸린다. 데이터를 만드는 데만 4시간 가까이 걸린다고 어림한다([실행](#실행)). 연결만 확인하려면 [실행](#실행)의 목록대로 `config/config.yaml`을 바꾼다(CLV 두 값 `auto`, 세 고객 수 줄이기, `optimize.budget_per_customer` 지우기). CI의 `docker` 작업은 300명에 Retention 탐색 횟수도 줄여 실행하고, `optimize`는 실행하지 않는다.
 - 다시 `docker-compose up`을 실행하면 끝난 단계는 건너뛰고(`[simulate] 이미 끝나 건너뛴다`) 끝나지 않은 단계부터 실행한다. 끝난 단계의 설정이나 학습 데이터가 바뀌었으면 실행하지 않고 바뀐 것을 알려 주며 멈춘다([실행](#실행)의 `--resume`). 고객 수나 모델 설정을 바꿔 다시 만들려면 `docker-compose run --rm pipeline python src/main.py --mode all --overwrite`를 실행하거나 아래처럼 결과를 지운다.
 - 실행 중에 멈추면(Ctrl+C) Compose는 10초 뒤 컨테이너를 강제 종료한다. Retention 학습 중이었다면 잠금 파일 `retention/artifacts/simulator_run_001.lock`이 남고, 다음 실행은 이 파일을 알려 주며 멈춘다. 이 파일을 지우고 다시 실행한다.
 - 컨테이너는 root로 실행된다. Linux에서는 위 폴더에 생긴 파일의 주인이 root이고, `data/`의 데이터와 Retention 작업 폴더는 root만 읽을 수 있다. 직접 열거나 지우려면 `sudo chown -R "$(id -u):$(id -g)" data models results retention/artifacts uplift/artifacts`로 주인을 바꾼다.
-- `optimize`만 실행하려면(예: `optimize.budget`을 지운 설정으로 다섯 단계를 마친 뒤) `docker-compose run --rm pipeline python src/main.py --mode optimize --budget <예산>`을 실행한다. 예산은 minor 단위다([최종 전략 계획](#최종-전략-계획optimize)). 이미 계획이 있으면 멈추므로, 다른 예산으로 다시 계획하려면 그 절의 방법대로 `results/strategy/weekly_plan/`을 지우고 `--resume`을 붙이거나 `--overwrite`를 붙인다.
+- `optimize`만 실행하려면(예: 예산 항목을 지운 설정으로 다섯 단계를 마친 뒤) `docker-compose run --rm pipeline python src/main.py --mode optimize --budget <총예산>`을 실행한다. 예산은 minor 단위다([최종 전략 계획](#최종-전략-계획optimize)). 이미 계획이 있으면 멈추므로, 다른 예산으로 다시 계획하려면 그 절의 방법대로 `results/strategy/weekly_plan/`을 지우고 `--resume`을 붙이거나 `--overwrite`를 붙인다.
 
 처음부터 다시 만들려면 결과를 지우고 실행한다(Linux에서는 `sudo rm -rf ...`).
 

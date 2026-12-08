@@ -1,6 +1,6 @@
 # docker-compose up (or docker compose up) builds the image from ./Dockerfile and runs the whole
-# pipeline in it: python src/main.py --mode all --resume (README "Docker"). With optimize.budget in
-# config/config.yaml (the default), the last step is optimize.
+# pipeline in it: python src/main.py --mode all --resume (README "Docker"). With a budget in
+# config/config.yaml (by default optimize.budget_per_customer), the last step is optimize.
 # Settings come from the host's config/config.yaml, so editing it needs no rebuild. Data, models,
 # results and the module work folders that --resume checks are host folders: they outlive the
 # container, and the next run skips the finished steps. optimize writes into the same folders
