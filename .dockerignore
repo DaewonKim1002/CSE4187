@@ -33,6 +33,7 @@
 data/dataset
 data/features
 data/monitor
+data/plan
 models
 results
 retention/**/artifacts
@@ -46,7 +47,16 @@ retention/no-upload
 retention/*.pdf
 retention/*.pptx
 retention/*.txt
+# final_strategy/.gitignore: of final_strategy/artifacts only the frozen policy and cost files and their
+# checksums are tracked. --mode optimize reads them in the image (README "Docker"). The second line also
+# matches each file, for builders that do not apply a folder's pattern to the files of a folder they walk into.
 final_strategy/**/artifacts
+final_strategy/**/artifacts/**
+!final_strategy/artifacts/readme.md
+!final_strategy/artifacts/SHA256SUMS
+!final_strategy/artifacts/policy/00-P0.json
+!final_strategy/artifacts/cost/frozen-cost-models.json
+!final_strategy/artifacts/cost/calibrators.json
 simulator/output
 simulator/notebooks
 simulator/docs
