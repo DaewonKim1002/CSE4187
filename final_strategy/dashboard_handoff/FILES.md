@@ -3,7 +3,7 @@
 | 파일 | 크기 (바이트) |
 | --- | ---: |
 | .gitattributes | 104 |
-| GUIDE.md | 10,135 |
+| GUIDE.md | 10,110 |
 | SCHEMA.md | 9,853 |
 | ab/v2-aggregate.json | 30,757 |
 | benchmark/algorithm-comparison.json | 9,513 |
