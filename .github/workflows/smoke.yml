@@ -91,7 +91,7 @@ jobs:
           # 4-week model need at least 20 buyers in the training split, and no optimize budget, so
           # src/main.py --mode all runs the five training steps only.
           config["clv"].update(final_model="auto", gross_4w_final_model="auto")
-          del config["optimize"]["budget"]
+          del config["optimize"]["budget_per_customer"]
           (run / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
           EOF
 
@@ -287,7 +287,7 @@ jobs:
           # Smoke size (as in the smoke job's Config step): automatic CLV model selection and no optimize
           # budget, so docker compose up runs the five training steps only.
           config["clv"].update(final_model="auto", gross_4w_final_model="auto")
-          del config["optimize"]["budget"]
+          del config["optimize"]["budget_per_customer"]
           # Reduced search: the smoke test checks that the modules connect, not model quality.
           config["retention"].update(ablation=False, trials=1, iterations=20, epochs=1, bootstrap_repeats=10)
           Path("/smoke/config.yaml").write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
