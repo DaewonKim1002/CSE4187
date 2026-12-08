@@ -1,12 +1,13 @@
 """Verified weekly allocation for explicitly approved model releases."""
 import argparse
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import asdict
 from decimal import Context, Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 import json
 from pathlib import Path
-from pickle import UnpicklingError
+from pickle import UnpicklingError, loads
 import re
 import sqlite3
 import warnings
@@ -23,7 +24,7 @@ from .pipeline import write_outputs
 from .policy_execution import file_sha256
 from .segmentation import DERIVED_COLUMNS, SegmentationResult
 from .validation import CONTEXT_COLUMNS, PREDICTION_COLUMNS
-from .weekly_prediction_adapter import _predict_weekly_batches, adapt_weekly_predictions
+from .weekly_prediction_adapter import _predict_weekly_batches, _uplift_bundle_declaration, adapt_weekly_predictions
 from .weekly_v2 import (COST_PINS, POLICY_SHA256, _input_path, _load_frozen_inputs, _load_prices,
                         _load_snapshot, _plan_core, _verify)
 from .weekly_validation import require
@@ -181,7 +182,7 @@ def _model_inputs(document, directory, resolve, cohorts):
                 and (role == "retention" or len(entry["sources"]) == 1),
                 f"invalid {role} version or model source references")
         path = resolve(directory, entry["path"])
-        if role != "clv":
+        if role == "retention":
             _verify(path, _digest(entry["sha256"]), role)
         paths[role] = path
     up = models["uplift"]
@@ -219,18 +220,48 @@ def _check_retention_bundle(path, declared, sources):
             "Retention bundle target or policy differs from declaration")
 
 
-def _verify_predictions(batches, models, cohorts, card):
+def _check_uplift_bundle(path, declared, source):
+    from uplift.common.schema import features_for_contract
+    from uplift.Hlearner.model import HLearner
+
+    content = _pinned_bytes(path, declared["sha256"], "Uplift model")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InconsistentVersionWarning)
+        model = loads(content)
+    require(type(model) is HLearner, "Uplift model must be a fitted H-learner")
+
+    expected = weekly_metadata()
+    # The maintained KIT36 producer represents its 36 inputs with the unextended Weekly contract.
+    if declared["feature_set"] != "kit36":
+        expected["uplift_feature_set"] = declared["feature_set"]
+    fitted = getattr(model, "uplift_input_contract_", None)
+    require(fitted == expected, "Uplift fitted Feature contract differs from declaration")
+    names = features_for_contract(expected)
+    rounds = getattr(getattr(model, "booster_", None), "trees_", ())
+    require(getattr(model, "uplift_input_features_", None) == names and bool(rounds)
+            and all(len(pair) == 2 and all(getattr(tree, "n_features_in_", None) == len(names)
+                                           for tree in pair) for pair in rounds),
+            "Uplift fitted Feature order or count differs from declaration")
+
+    training = getattr(model, "uplift_training_", None)
+    require(isinstance(training, dict) and _origin_tuple(training) == _origin_tuple(source),
+            "Uplift fitted training origin differs from declaration")
+    trained = training.get("training_customers")
+    selected = training.get("selection_customers")
+    require(isinstance(trained, list) and bool(trained) and isinstance(selected, list)
+            and set(trained).union(selected) <= source["ids"],
+            "Uplift fitted training or selection customers differ from the approved roster")
+    return model, expected, deepcopy(training)
+
+
+def _verify_predictions(batches, models, cohorts, card, uplift_contract, uplift_training):
     for role, batch in (("retention", batches["retention"]), ("uplift", batches["uplift"]), ("clv", batches["clv"])):
         require(batch.metadata["model_version"] == models[role]["version"],
                 f"{role} producer version differs from declaration")
     up = batches["uplift"].producer_metadata
-    fit = cohorts[models["uplift"]["sources"][0]]
-    actual_training = up["training"]
-    fitted_ids = set(actual_training["training_customers"]) | set(actual_training["selection_customers"])
     require(up["model"] == "H-learner" and up.get("source_ledger_verified") is True
-            and _origin_tuple(actual_training) == _origin_tuple(fit)
-            and up["fitted_input_contract"].get("uplift_feature_set") == models["uplift"]["feature_set"]
-            and fitted_ids <= fit["ids"],
+            and up["training"] == uplift_training
+            and up["fitted_input_contract"] == uplift_contract,
             "Uplift producer learner, Feature set or training origin differs from declaration")
     clv = batches["clv"]
     clv_producer = clv.producer_metadata
@@ -293,10 +324,14 @@ def run_weekly_plan(config_path, output, *, model_declaration_sha256):
         context = tables.pop("history_context")
         retention = doc["models"]["retention"]
         _check_retention_bundle(paths["retention"], retention, [cohorts[name] for name in retention["sources"]])
+        uplift = doc["models"]["uplift"]
+        model, uplift_contract, uplift_training = _check_uplift_bundle(
+            paths["uplift"], uplift, cohorts[uplift["sources"][0]])
         batches = _predict_weekly_batches(features, features_dir, retention_bundle=paths["retention"],
-                                           raw_dataset=raw_dir, uplift_model=paths["uplift"],
-                                           clv_model_dir=paths["clv"], require_gross_4w=True)
-        _verify_predictions(batches, doc["models"], cohorts, card)
+                                           raw_dataset=raw_dir, uplift_model=model,
+                                           clv_model_dir=paths["clv"], require_gross_4w=True,
+                                           uplift_origin=_uplift_bundle_declaration(paths["uplift"]))
+        _verify_predictions(batches, doc["models"], cohorts, card, uplift_contract, uplift_training)
         handoff = adapt_weekly_predictions(features, **batches, expected_retention_policy=retention["policy_condition"])
         result, summary, segmentation = _plan_core(handoff, policy, prices, amounts, cost_metadata,
                                                     tables, context, budget)

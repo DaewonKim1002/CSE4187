@@ -105,7 +105,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-plan \
 
 `protected_cohorts`에는 배포 승인자가 확인한 **학습, 선택, 개발, 평가에 사용된 모든 코호트**를 등록한다. 예시는 세 모델이 하나의 학습 데이터셋을 공유하는 경우다. 모델별 실제 출처가 다르면 각각 별도 키로 등록하고 `sources`에 연결한다. 풀링한 Retention은 모든 학습 원천을 선언한다. Uplift와 CLV의 현재 API는 각각 단일 학습 dataset의 출처를 제공한다. 전체 Feature 명부의 고객 ID·dataset ID·raw SHA와 raw manifest의 행 수를 대조한다. 신고되지 않은 훈련·평가 이력까지 자동으로 찾을 수는 없다.
 
-Uplift의 version에는 학습 CSV의 공통 버전이나 pickle 파일 SHA 대신 공개 predict_for_strategy()가 반환한 prediction metadata의 model_version을 넣는다. 모델 배포자가 승인된 학습 외 데이터에서 이 값을 확인하고 선언에 고정한다. 범용 경로에는 명시적 fitted Feature set을 기록한 학습 번들을 사용한다. 이전 공식 KIT36 번들의 기존 호환 경로는 weekly-v2에 유지된다.
+Uplift의 version에는 학습 CSV의 공통 버전이나 pickle 파일 SHA 대신 공개 predict_for_strategy()가 반환한 prediction metadata의 model_version을 넣는다. 모델 배포자는 동일한 Planning 환경의 새 Python 프로세스에서, SHA를 확인한 Retention 번들을 먼저 읽고 Uplift 번들은 미리 읽지 않은 상태에서 승인된 학습 외 데이터로 공개 Uplift API를 한 번 호출한다. 이렇게 얻은 버전을 선언에 고정한다. API가 Uplift 모델을 다시 직렬화해 버전을 계산하므로, 번들 역직렬화 순서가 달라지면 같은 Uplift 파일에서도 버전 접미사가 달라질 수 있다. 파일 SHA와 API 버전을 모두 검증한다. 범용 경로는 `kit36`과 `shopping-funnel-v2`를 지원한다. KIT36은 공식 학습기가 기록한 Weekly 계약 전체와 순서가 있는 36개 입력 목록, fitted H-learner 트리의 입력 폭을 검증한다. 명시적 `uplift_feature_set` 키가 없는 KIT36 계약도 이 검증을 모두 통과해야 한다. Shopping Funnel V2는 명시적 Feature set과 순서가 있는 41개 입력을 검증한다. 런타임은 선언 SHA로 확인한 번들을 공식 Uplift API에 넘기고, 반환한 버전·Feature 계약·학습 명부와 원장 검증 결과를 다시 대조한다.
 
 Retention·Uplift 직렬화 파일은 외부 선언과 파일 지문 검증을 통과한 후에만 읽는다. Retention 번들 학습 provenance, H-learner 종류·fitted Feature 계약·추론 버전, CLV 카드·registry·파일·출처를 대조한다. CLV는 `control_no_coupon` 및 `gross_4w.status=trained`가 필요하다. 팀 래퍼 `src/main.py --mode clv`는 `--require-gross-4w`를 전달하지 않는다. 4주 모델 생성이 필수인 배포 준비에서는 기존 CLV CLI를 직접 호출하고 생성된 카드의 4주 모델 상태를 확인한다. 운영은 `require_gross_4w=True`로 추론한다.
 
@@ -122,20 +122,37 @@ python -m clv train --config training-config.yaml --require-gross-4w --output mo
 
 4주 조건부 총구매액 학습에는 CLV 분할에서 구매한 학습 고객 20명과 검증 고객 2명 이상이 필요하다. 승인자는 모델 파일을 고정하고 Retention의 `run_status.json`, Uplift 공개 추론 API 메타데이터, CLV 카드와 registry, 학습 및 선택 자료의 전체 출처를 대조한 뒤 선언을 작성한다.
 
+### KIT36과 XGBoost CLV를 고정하는 팀 설정
+
+공식 V2의 Uplift·CLV 모델 계열로 신규 학습할 때 공용 설정의 실행용 사본에 다음 값을 적용한다. Retention은 기존 자동 선택을 사용한다.
+
+```yaml
+uplift:
+  feature_set: kit36
+clv:
+  population_policy: control_no_coupon
+  feature_set: extended
+  final_model: xgboost_two_part
+  gross_4w_final_model: xgboost_gross_4w
+```
+
+위 학습 명령에서 Uplift는 `--feature-set kit36 --learner hlearner`, CLV는 `--require-gross-4w`를 사용한다. 선언의 Uplift `feature_set`은 `kit36`으로 적고 공개 API가 반환한 `kit36-purchase28d:…` 버전을 고정한다. CLV는 지정한 두 모델이 카드와 registry에 기본 모델로 기록됐는지 확인한다. 기존 카드나 registry를 직접 바꾸지 않는다. CLV에 `auto`를 사용하는 번들과 Shopping Funnel V2 경로도 지원한다.
+
 ## 계획 코호트와 동결 아티팩트
 
 - 팀이 승인한 seed·접두어·시작 시각을 먼저 선택한다. 서울 월요일 자정 시작, 104주, 52주 시점 cutoff, schema 6과 `none` 배정이 필요하다. 계획 원장·Feature는 같은 출처이며 전체 명부를 대조한다. 선언한 보호 자료와 dataset ID·raw SHA·seed·고객 ID가 겹치면 거부하며, 계획 cutoff는 모델 학습·선택 자료의 마지막 관측 시각과 비용 동결 시각 **2025-12-29 00:00 KST** 이후 또는 같아야 한다. `monitor` 기본 출력은 날짜와 쿠폰 모드를 그대로 상속하므로 자동 승인 대상이 아니다.
-- 별도 생성이 승인됐을 때의 팀 실행 예시는 아래와 같다. `PLAN_CONFIG`는 승인된 시작 시각이 적용된 Simulator 설정 사본이다. 현재 백업과 공식 실험 자료는 계획 입력으로 자동 지정되지 않는다.
+- 별도 생성이 승인됐을 때의 팀 실행 예시는 아래와 같다. `PLAN_CONFIG`는 승인된 시작 시각이 적용된 Simulator 설정 사본이다. `SIMULATOR_ASSETS`는 번들 자산 디렉터리이며 기본 예시는 `simulator/src/simulate/v4/config`다.
 
 ```bash
 export PYTHONPATH=simulator/src:.
-python -m cli v4 generate --config "$PLAN_CONFIG" --weeks 104 --mode full \
+python -m cli v4 generate --config "$PLAN_CONFIG" --assets-root "$SIMULATOR_ASSETS" --weeks 104 --mode full \
   --n-customers "$APPROVED_N" --seed "$APPROVED_SEED" --customer-id-prefix "$APPROVED_PREFIX" \
   --coupon-mode none --output cohort/dataset
 python -m cli v4 validate --data cohort/dataset/raw.sqlite
 python -m cli v4 features --data cohort/dataset --output cohort/features
 ```
 
+- 독립 실행 검증 예시는 `APPROVED_N=2000`, `APPROVED_SEED=381202`, `APPROVED_PREFIX=WK38-E2E-PLAN`, 시작일 2026-01-05 00:00 KST다. 별도 신규 계획에는 승인된 미사용 seed와 접두어를 사용한다.
 - 실행기가 읽기 전용 SQLite에서 cutoff 전 최근 28일 세션과 최소 이력, 과거 쿠폰 발송 및 사용 내역을 준비한다. 미래 Outcome을 정책에 연결하지 않는다. `none`은 이력표를 빈 것으로 가정하는 설정이 아니다. metadata에는 실제 조회한 표의 정규화 CSV SHA-256, 행 수, `HistoryContext`와 원장·Feature manifest 해시가 남는다.
 - P0와 비용 파일은 [저장소 동결 아티팩트](artifacts/readme.md)에서 제공한다. 위 경로는 설정 JSON이 저장소 루트에 있을 때의 예시다. 다른 위치에서는 설정 파일을 기준으로 상대 경로를 조정한다. 원본 바이트와 [SHA-256 목록](artifacts/SHA256SUMS)을 유지한다. 비용 모델의 고객 명부는 Simulator 가상 식별자다.
 
@@ -161,7 +178,18 @@ final_strategy:
   budget_input_unit: minor
 ```
 
-`src/main.py`는 위 CLI를 호출해 상태와 manifest를 확인하고 검증된 `segments_6plus.csv` 등만 팀 `results/` 계약에 게시한다. 승인 SHA는 운영자의 배포 설정 또는 CI 파라미터처럼 독립된 경로에서 전달한다. Docker는 팀 모델과 선언을 `./approved-model-release:/app/releases:ro` 같은 방식으로 연결한다. 저장소에 포함된 동결 정책·비용은 Docker 이미지의 `/app/final_strategy/artifacts`를 사용한다. 실행 설정과 코호트는 각각 ./planning.json:/app/planning.json:ro, ./cohort:/app/cohort:ro에 연결하면 위 예시 상대 경로가 그대로 동작한다.
+`src/main.py --mode optimize`에서 저장소 루트를 작업 디렉터리로 설정해 아래와 같은 인자 목록으로 서브프로세스를 실행한다. `planning_config`는 위 YAML에 연결하고 `run_directory`는 `output_root` 아래에 생성할 새 경로다. 승인 SHA는 운영자의 배포 설정 또는 CI 파라미터처럼 독립된 경로에서 전달한다.
+
+```python
+[
+    sys.executable, "-m", "final_strategy", "weekly-plan",
+    "--config", str(planning_config),
+    "--model-declaration-sha256", approved_model_declaration_sha256,
+    "--output", str(run_directory),
+]
+```
+
+종료 코드, 계획 승인 상태와 manifest의 파일별 SHA를 확인한 뒤 검증된 `segments_6plus.csv` 및 예산·감사 파일을 팀 `results/` 계약에 게시한다. Docker는 팀 모델과 선언을 `./approved-model-release:/app/releases:ro` 같은 방식으로 연결한다. 저장소에 포함된 동결 정책·비용은 Docker 이미지의 `/app/final_strategy/artifacts`를 사용한다. 실행 설정과 코호트는 각각 ./planning.json:/app/planning.json:ro, ./cohort:/app/cohort:ro에 연결하면 위 예시 상대 경로가 그대로 동작한다.
 
 Final Strategy는 새 출력 경로에만 쓴다. 팀 `--resume`은 설정·모델 선언·데이터 지문 및 완료 manifest가 일치하는 경우에만 재사용한다. 팀 `--overwrite`는 공식 산출물이나 입력에 손대지 않고 새 실행 폴더를 생성해 게시 포인터를 갱신한다.
 
@@ -174,3 +202,15 @@ CLI의 동작과 실제 학습 모델을 사용하는 전체 실행 실적은 �
 계획 CLI는 1분 41.87초에 종료 코드 0을 반환했다. 기본 공식 예산은 55,204.760000 minor, 계획 한도는 30,362.618000 minor였다. 세 What-if 모두 기존 MILP 수치 승인 기준을 충족했고 100% 결과는 기본 계획과 일치했다. 선택 인원은 50% 133명, 100% 265명, 200% 525명이었다. 2,000명 모두 채점됐으며 12개 정책 세그먼트, 6개 업무 그룹과 33개 출력 파일의 지문을 확인했다. 이 수치는 로컬 통합 테스트 결과이며 팀 배포 모델 승인이나 실현 경제적 성과를 나타내지 않는다.
 
 팀 연동 시 `--mode optimize`에서 위 CLI를 호출하고, 종료 코드 0과 완료 manifest를 확인한 뒤 `segments_6plus.csv`와 필요한 요약 파일을 게시한다. PR #35의 Dashboard 인계 파일 목록은 `GUIDE.md` 크기를 10,135에서 10,110바이트로 바로잡고 변경된 `FILES.md`의 SHA-256을 `SHA256SUMS`에 반영해야 한다. [팀 진입점 PR #37](https://github.com/HansDavidKim/CSE4187/pull/37) · [Dashboard 인계 PR #35](https://github.com/HansDavidKim/CSE4187/pull/35)
+
+### KIT36·XGBoost 구성 추가 검증
+
+같은 학습·계획 원장과 기존 자동 선택 Retention을 사용해 KIT36 H-learner 및 지정한 XGBoost CLV 번들을 검증했다. CLI는 2분 0.71초에 종료 코드 0을 반환했다. 세 What-if 모두 `optimal_numeric`, Gap 0이었고 Decimal 비용이 계획 한도를 지켰다. 선택 인원은 50% 111명, 100% 218명, 200% 435명이었다. 4주 조건부 구매액의 2,000행 중 고유값은 1,332개였다. Shopping Funnel V2와 Mean 번들도 변경된 로더에서 재실행했고 이전 결정 지문과 What-if가 일치했다.
+
+| 예산 | Shopping Funnel V2 + Mean 예상 순가치 | KIT36 + XGBoost 예상 순가치 |
+| --- | ---: | ---: |
+| 50% | 118774.07 | 149563.12 |
+| 100% | 216173.14 | 248473.11 |
+| 200% | 389622.55 | 400010.07 |
+
+표의 단위는 `minor`다. 두 계획은 동일한 독립 2,000명 계획 코호트에 서로 다른 예측값을 적용한 통합 검증이다. Uplift 입력과 4주 구매액 모델이 동시에 달라, 이 차이로 개별 모델의 우월성이나 실현 경제적 성과를 판단할 수 없다. 공식 V2의 50,000명 A/B 결과는 기존 별도 실험 기록에 있다.

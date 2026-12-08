@@ -12,6 +12,8 @@ import pandas as pd
 import pytest
 
 from clv.bundle import GROSS_TARGET, TARGET
+from uplift.common.schema import features_for_contract
+from uplift.Hlearner.model import HLearner
 from final_strategy import weekly_plan as plan, weekly_v2
 from final_strategy.__main__ import main
 from final_strategy.budget import CostMetadata
@@ -116,9 +118,10 @@ def planning_run(tmp_path, monkeypatch, cases, request):
         ret.frame.loc[second, ["status", "churn_prob"]] = ["scored", .75]
         ret.producer_metadata.update(status_counts={"scored": 2, "no_recent_session": 1}, excluded_rows=1)
         up.frame.loc[up.frame.customer_id.eq(ids["002"]), ["p0", "p1", "uplift_score"]] = [.2, .5, .3]
-    up.metadata["model_version"] = "kit36-purchase28d:fixture"
+    contract = {**weekly_metadata(), "uplift_feature_set": "shopping-funnel-v2"}
+    up.metadata["model_version"] = "shopping-funnel-v2-purchase28d:fixture"
     up.producer_metadata.update(model="H-learner", source_ledger_verified=True,
-                                fitted_input_contract={"uplift_feature_set": "kit36"},
+                                fitted_input_contract=contract,
                                 training={**fit, "training_customers": ["FIT-0000001"], "selection_customers": []})
     clv.gross_4w = clv.frame.drop(columns="predicted_clv_12m").assign(
         predicted_gross_4w_if_purchase=100., prediction_end_at=cutoff + pd.Timedelta(weeks=4))
@@ -172,12 +175,18 @@ def planning_run(tmp_path, monkeypatch, cases, request):
     joblib.dump(dict(training_provenance=fit, model_version="v1",
                      config=dict(input_mode="simulator", target="visit", horizon_weeks=4)), bundle)
     h = tmp_path / "hlearner.pkl"
-    h.write_bytes(b"fixture producer")
+    model = HLearner()
+    model.uplift_input_contract_ = dict(contract)
+    model.uplift_input_features_ = features_for_contract(contract)
+    model.uplift_training_ = dict(up.producer_metadata["training"])
+    tree = SimpleNamespace(n_features_in_=len(model.uplift_input_features_))
+    model.booster_ = SimpleNamespace(trees_=[(tree, tree)])
+    model.save(h)
     doc = dict(schema_version=1, models={
         "retention": dict(path=bundle.name, sha256=plan.file_sha256(bundle), version="v1", sources=["fit"],
                           policy_condition="observed_experiment_mix"),
         "uplift": dict(path=h.name, sha256=plan.file_sha256(h), version=up.metadata["model_version"],
-                       sources=["fit"], learner="H-learner", feature_set="kit36"),
+                       sources=["fit"], learner="H-learner", feature_set="shopping-funnel-v2"),
         "clv": dict(path=clv_dir.name, files=clv_files, version="v1", gross_4w_version="gross-fixture", sources=["fit"]),
     }, protected_cohorts={"fit": {
         "raw_manifest": {"path": fitted_manifest.relative_to(tmp_path).as_posix(),
@@ -191,7 +200,7 @@ def planning_run(tmp_path, monkeypatch, cases, request):
         calls.append("retention")
         return ret
     def predict_uplift(model, features, *, ledger, allow_training_customers):
-        assert (model, features) == (h, fd) and ledger == db.parent and not allow_training_customers
+        assert type(model) is HLearner and features == fd and ledger == db.parent and not allow_training_customers
         calls.append("uplift")
         return up
     def predict_clv(features, *, model_dir, ledger, allow_training_customers, require_control_only, require_gross_4w):
@@ -219,7 +228,7 @@ def planning_run(tmp_path, monkeypatch, cases, request):
         return plan.run_weekly_plan(cfg_path, output, model_declaration_sha256=declaration_sha)
     return SimpleNamespace(run=run, cfg=cfg, doc=doc, output=output, source=source, raw=raw, raw_path=raw_path,
                            fitted_manifest=fitted_manifest, fitted_roster=fitted_roster, calls=calls, ledger=ledger,
-                           batches=batches, clv_dir=clv_dir, card=card)
+                           batches=batches, clv_dir=clv_dir, card=card, uplift=h, uplift_model=model)
 
 
 def test_weekly_plan_selects_and_publishes_original_export(planning_run, capsys):
@@ -246,6 +255,78 @@ def test_weekly_plan_selects_and_publishes_original_export(planning_run, capsys)
     assert manifest["file_sha256"]["segments_6plus.csv"] == plan.file_sha256(out / "segments_6plus.csv")
     with pytest.raises(InputValidationError, match="already exists"):
         fixture.run()
+
+
+def _use_kit36(f):
+    model = f.uplift_model
+    model.uplift_input_contract_ = weekly_metadata()
+    model.uplift_input_features_ = features_for_contract(model.uplift_input_contract_)
+    pair = model.booster_.trees_[0]
+    for tree in pair:
+        tree.n_features_in_ = 36
+    model.save(f.uplift)
+    version = "kit36-purchase28d:fixture"
+    f.batches["uplift"].metadata["model_version"] = version
+    f.batches["uplift"].producer_metadata["fitted_input_contract"] = weekly_metadata()
+    f.doc["models"]["uplift"].update(feature_set="kit36", version=version,
+                                     sha256=plan.file_sha256(f.uplift))
+
+
+def test_weekly_plan_accepts_fitted_kit36_without_a_feature_set_key(planning_run):
+    f = planning_run
+    _use_kit36(f)
+    f.run()
+    metadata = json.loads((f.output / "metadata.json").read_bytes())
+    assert metadata["models"]["uplift"]["feature_set"] == "kit36"
+    assert "uplift_feature_set" not in metadata["producer_metadata"]["uplift"]["fitted_input_contract"]
+
+
+@pytest.mark.parametrize(("fault", "message"), [
+    ("wrong_model", "fitted H-learner"),
+    ("wrong_set", "fitted Feature contract"),
+    ("wrong_clock", "fitted Feature contract"),
+    ("wrong_order", "fitted Feature order or count"),
+    ("missing_name", "fitted Feature order or count"),
+    ("wrong_tree_width", "fitted Feature order or count"),
+    ("wrong_origin", "fitted training origin"),
+    ("wrong_customer", "fitted training or selection customers"),
+    ("wrong_sha", "Uplift model SHA-256"),
+    ("producer_contract", "Uplift producer"),
+    ("producer_training", "Uplift producer"),
+])
+def test_weekly_plan_rejects_inconsistent_kit36(planning_run, fault, message):
+    f = planning_run
+    _use_kit36(f)
+    entry = f.doc["models"]["uplift"]
+    model = f.uplift_model
+    if fault == "wrong_model":
+        from uplift.Tlearner.model import TLearner
+        model = TLearner()
+        model.name = "H-learner"
+    elif fault == "wrong_set":
+        model.uplift_input_contract_["uplift_feature_set"] = "shopping-funnel-v2"
+    elif fault == "wrong_clock":
+        model.uplift_input_contract_["feature_version"] = "unknown"
+    elif fault == "wrong_order":
+        model.uplift_input_features_.reverse()
+    elif fault == "missing_name":
+        model.uplift_input_features_.pop()
+    elif fault == "wrong_tree_width":
+        model.booster_.trees_[0][0].n_features_in_ = 35
+    elif fault == "wrong_origin":
+        model.uplift_training_["raw_database_sha256"] = "a" * 64
+    elif fault == "wrong_customer":
+        model.uplift_training_["selection_customers"] = ["unapproved"]
+    elif fault == "producer_contract":
+        f.batches["uplift"].producer_metadata["fitted_input_contract"] = {"time_spec": "other"}
+    elif fault == "producer_training":
+        f.batches["uplift"].producer_metadata["training"] = {"dataset_id": "other"}
+    model.save(f.uplift)
+    entry["sha256"] = "a" * 64 if fault == "wrong_sha" else plan.file_sha256(f.uplift)
+    with pytest.raises(InputValidationError, match=message):
+        f.run()
+    assert not f.output.exists()
+    assert f.calls == (["retention", "uplift", "clv"] if fault.startswith("producer_") else [])
 
 
 @pytest.mark.parametrize(("fault", "message"), [
