@@ -124,6 +124,10 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
 
 [Dashboard 연동 가이드](dashboard_handoff/GUIDE.md), [출력 스키마](dashboard_handoff/SCHEMA.md), [필드 카탈로그](dashboard_handoff/output-fields.json), [Weekly 예시](dashboard_handoff/weekly/budget_what_if.csv)를 사용한다. 개발용 고객 CSV는 식별자를 치환한 소량 예시다.
 
+### 신규 학습 모델의 Weekly 운영
+
+승인된 신규 모델과 독립 계획 코호트에는 `python -m final_strategy weekly-plan`을 사용한다. 선언 SHA와 모델·원장·학습 출처를 확인하고 cutoff 이전 이력을 조회한다. 실행 JSON, `segments_6plus.csv`, 종료 코드와 팀 CLI 연결은 [범용 Weekly 운영 인계](weekly_plan_handoff.md)에 있다. P0와 보정 비용은 [동결 아티팩트](artifacts/readme.md)에서 제공한다.
+
 ## 검증 결과
 
 ### 10,000명 Weekly B01 운영 계획

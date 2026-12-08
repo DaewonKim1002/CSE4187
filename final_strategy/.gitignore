@@ -1,1 +1,10 @@
-artifacts/
+/artifacts/*
+!/artifacts/readme.md
+!/artifacts/SHA256SUMS
+!/artifacts/policy/
+/artifacts/policy/*
+!/artifacts/policy/00-P0.json
+!/artifacts/cost/
+/artifacts/cost/*
+!/artifacts/cost/frozen-cost-models.json
+!/artifacts/cost/calibrators.json
