@@ -1,5 +1,6 @@
 """통합 진입점(src/main.py): 모듈 명령 구성, 설정 우선순위, 폴더 배치, 다시 실행 규칙, 실행 기록, 결과 내보내기."""
 import errno
+import hashlib
 import importlib.util
 import json
 import os
@@ -30,6 +31,12 @@ def _monitor(tmp_path, **changes):
             "feature_dir": str(tmp_path / "data/monitor/features"), "output_dir": str(tmp_path / "work/monitor"), **changes}
 
 
+def _optimize(tmp_path, **changes):
+    """계획 코호트 폴더가 tmp_path 안인 optimize 섹션. 예산은 주지 않는다(--mode all은 다섯 단계)."""
+    return {"dataset_dir": str(tmp_path / "data/plan/dataset"), "feature_dir": str(tmp_path / "data/plan/features"),
+            **changes}
+
+
 def _config(tmp_path, drop=(), **sections):
     """결과 위치가 모두 tmp_path 안인 설정 파일. drop의 섹션은 뺀다."""
     document = {
@@ -39,6 +46,7 @@ def _config(tmp_path, drop=(), **sections):
         "retention": {"output_dir": str(tmp_path / "work/retention")},
         "clv": {"seed": 42},
         "monitor": _monitor(tmp_path),
+        "optimize": _optimize(tmp_path),
         **sections,
     }
     for name in drop:
@@ -57,17 +65,25 @@ def _data(tmp_path):
 class Modules:
     """모듈 명령 대신 실행 순서를 기록하고, 명령이 준 출력 폴더(--output, --out)에 모듈이 남기는 파일을 쓴다.
 
-    실제 모듈처럼 시뮬레이터, retention train, uplift.train은 비어 있지 않은 출력 폴더에 쓰지 않는다.
+    실제 모듈처럼 시뮬레이터, retention train, uplift.train, weekly-plan은 비어 있지 않은 출력 폴더에 쓰지 않는다.
     fail은 명령 이름이나 (명령 이름, 출력 폴더)다. 실패하는 명령은 partial의 파일만 출력 폴더에 쓰고 7로 끝난다.
+    gross는 clv run이 모델 카드에 적는 4주 모델 상태, accepted는 weekly-plan의 계획 승인 여부(아니면 2로 끝난다)다.
+    weekly-plan은 실제 명령처럼 --model-declaration-sha256이 선언 파일의 SHA-256과 다르면 1로 끝난다.
     """
 
-    def __init__(self, tmp_path, fail=None, skip=(), partial=(), version="abc123"):
+    def __init__(self, tmp_path, fail=None, skip=(), partial=(), version="abc123", gross="trained", accepted=True):
         self.tmp_path, self.fail, self.skip, self.partial, self.version = tmp_path, fail, skip, partial, version
+        self.gross, self.accepted = gross, accepted
         self.calls = []
 
     def __call__(self, argv):
-        assert argv[0] == sys.executable and argv[1] == "-m"
-        name = " ".join(argv[2:5 if argv[2] == "cli" else 4 if argv[2] in ("retention", "clv") else 3])
+        assert argv[0] == sys.executable
+        if argv[1].endswith("model_versions.py"):
+            name = "model_versions"
+        else:
+            assert argv[1] == "-m"
+            name = " ".join(argv[2:5 if argv[2] == "cli" else 4 if argv[2] in ("retention", "clv", "final_strategy")
+                                 else 3])
         self.calls.append(name)
         option = lambda flag: M.ROOT / argv[argv.index(flag) + 1] if flag in argv else None
         output = option("--out") or option("--output")
@@ -79,12 +95,20 @@ class Modules:
             return 1
         if name == "retention evaluate" and not option("--bundle").is_file():
             return 1
+        if name == "cli v4 generate" and not option("--config").is_file():   # optimize는 설정 사본을 먼저 쓴다
+            return 1
+        if name == "final_strategy weekly-plan":
+            return self._plan(option("--config"), argv[argv.index("--model-declaration-sha256") + 1], output)
         value = lambda flag: argv[argv.index(flag) + 1]
         files = {
             "cli v4 generate": lambda: {
                 "raw.sqlite": f"seed {value('--seed')}", "manifest.json": "{}",
                 "raw.manifest.json": json.dumps({"database_sha256": f"sha-{value('--seed')}-{value('--n-customers')}",
-                                                 "metadata": {"seed": int(value("--seed"))}})},
+                                                 "metadata": {"seed": int(value("--seed")),
+                                                              "observation_end_at": "2025-12-28T15:00:00+00:00"}})},
+            "model_versions": lambda: {"": json.dumps({
+                "retention": {"version": self.version, "policy_condition": "observed_experiment_mix"},
+                "uplift": {"version": "kit36-purchase28d:0123456789abcdef", "model": "H-learner"}})},
             "cli v4 features": lambda: {"feature_store.parquet": "", "manifest.json": "{}"},
             "retention evaluate": lambda: {
                 "monitoring_report.json": '{"alerts": []}', "evaluation.json": "{}", "ab_test_report.json": "{}",
@@ -101,12 +125,32 @@ class Modules:
                 "registry.json": "{}", "splits.csv": "customer_id\n", "models/baseline.json": "{}",
                 "model_card.json": json.dumps(
                     {"final_model": "xgboost", "model_versions": {"baseline": "clv-0.5.0+baseline.1",
-                                                                  "xgboost": "clv-0.5.0+xgboost.150492653b2f"}}),
+                                                                  "xgboost": "clv-0.5.0+xgboost.150492653b2f"},
+                     "policy_condition": "control_no_coupon",
+                     "gross_4w": {"status": self.gross, "model_version": "clv-0.5.0+xgboost_gross_4w.1"},
+                     "files_sha256": dict.fromkeys(["registry.json", "splits.csv", "models/baseline.json",
+                                                    "models/xgboost/xgboost_model.json"], "x" * 64)}),
                 "models/xgboost/xgboost_model.json": "{}", "reports/evaluation.json": "{}",
                 option("--predictions"): "customer_id\n"},
         }.get(name, dict)()
         self._write({output / relative: text for relative, text in files.items()})
         return 0
+
+    def _plan(self, config, digest, output):
+        """weekly-plan: 선언의 SHA-256을 확인하고 출력 폴더에 계획 파일을 쓴다. 이미 있는 출력 폴더에는 쓰지 않는다."""
+        planning = json.loads(config.read_text(encoding="utf-8"))
+        declaration = config.parent / planning["model_declaration"]
+        if output.exists() or hashlib.sha256(declaration.read_bytes()).hexdigest() != digest:
+            return 1
+        amount = planning["budget"]["amount"]
+        summary = {"accepted_for_planning": self.accepted, "official_budget": amount, "planning_budget": amount,
+                   "send_count": 3, "expected_cost": "300", "expected_net_value": "900", "expected_roi": "3"}
+        self._write({output / name: text for name, text in {
+            "segments_6plus.csv": "customer_id,priority_score\n", "segments_6plus_summary.csv": "segment_id\n",
+            "segment_summary.csv": "segment,sends\n", "budget_summary.json": json.dumps(summary),
+            "budget_what_if.csv": f"scenario_id,official_budget\nbudget_100,{amount}\n", "customers.csv": "x\n",
+            "manifest.json": json.dumps({"status": "complete"})}.items()})
+        return 0 if self.accepted else 2
 
     def _write(self, files):
         for path, text in files.items():
@@ -135,7 +179,11 @@ def test_shared_config_sections_equal_code_defaults():
     assert document["simulator"] == M.SIMULATOR_DEFAULTS
     assert document["outputs"] == M.OUTPUT_DEFAULTS
     assert document["monitor"] == M.MONITOR_DEFAULTS
+    # 예산만 코드 기본값이 없다. 공용 설정은 과제의 예시 예산을 정확한 십진수 문자열로 적는다.
+    assert document["optimize"] == {**M.OPTIMIZE_DEFAULTS, "budget": "50000000"}
     settings = M.load_settings(SHARED)
+    assert settings.optimize["budget"] == M.Decimal("50000000")
+    assert settings.optimize["dataset_dir"] == ROOT / "data/plan/dataset"
     assert settings.dataset_dir == ROOT / "data/dataset" and settings.feature_dir == ROOT / "data/features"
     assert settings.models_dir == ROOT / "models" and settings.results_dir == ROOT / "results"
     assert settings.retention_dir == ROOT / document["retention"]["output_dir"]
@@ -176,6 +224,20 @@ def test_sections_missing_from_an_old_config_use_defaults(tmp_path):
     ({"outputs": {"models_dir": None}}, r"outputs 설정에 값이 비어 있는 항목이 있다: \['models_dir'\]"),
     ({"simulator": {"customers": None}}, "simulator 설정에 값이 비어"),
     ({"monitor": {"seed": None}}, "monitor 설정에 값이 비어"),
+    ({"optimize": {"budget": None}}, "optimize 설정에 값이 비어"),
+    ({"optimize": {"cohort_seed": 1}}, "알 수 없는 optimize 설정"),
+    ({"optimize": {"seed": "44"}}, "optimize.seed는 0 이상의 정수"),
+    ({"optimize": {"customers": 0}}, "optimize.customers는 1 이상의 정수"),
+    ({"optimize": {"customer_id_prefix": "plan"}}, "optimize.customer_id_prefix"),
+    ({"optimize": {"start_at": "2026-01-06T00:00:00+09:00"}}, "월요일 0시"),       # 화요일
+    ({"optimize": {"start_at": "2026-01-05T00:00:00+00:00"}}, "월요일 0시"),       # 서울 시각 오전 9시
+    ({"optimize": {"start_at": "2026-01-05T00:00:00"}}, "시간대가 있는 시각"),
+    ({"optimize": {"start_at": "2024-12-23T00:00:00+09:00"}}, "비용 동결 시각"),  # 기준 시점이 2025-12-29보다 앞선다
+    ({"optimize": {"budget": 55204.76}}, r"따옴표 없는 소수\(55204\.76\)"),
+    ({"optimize": {"budget": True}}, "optimize.budget: 정수나 따옴표로 감싼 숫자"),
+    ({"optimize": {"budget": "50,000,000"}}, "optimize.budget: 숫자가 아니다"),
+    ({"optimize": {"budget": "0"}}, "optimize.budget: 0보다 커야 한다"),
+    ({"optimize": {"budget": "NaN"}}, "optimize.budget: 0보다 커야 한다"),
     ({"uplift": {"output_dir": None}}, "uplift.output_dir가 비어 있다"),
     ({"retention": ["output_dir"]}, "retention 섹션은"),
 ])
@@ -193,6 +255,10 @@ def test_invalid_settings_are_rejected(tmp_path, sections, message):
      "monitor.output_dir와 retention.output_dir가 한쪽이 다른 쪽 안에 있다"),
     (lambda t: {"monitor": _monitor(t, dataset_dir=str(t / "data/dataset"))},
      "data.dataset_dir와 monitor.dataset_dir가 같은 폴더다"),
+    (lambda t: {"optimize": _optimize(t, feature_dir=str(t / "data/monitor/features"))},
+     "monitor.feature_dir와 optimize.feature_dir가 같은 폴더다"),
+    (lambda t: {"optimize": _optimize(t, dataset_dir=str(t / "results/plan"))},
+     "optimize.dataset_dir와 outputs.results_dir가 한쪽이 다른 쪽 안에 있다"),
     (lambda t: {"uplift": {"output_dir": str(t / "results/uplift")}}, "uplift.output_dir와 outputs.results_dir"),
     (lambda t: {"outputs": {"models_dir": str(t / "models"), "results_dir": str(t / "models/results")}},
      "outputs.models_dir와 outputs.results_dir"),
@@ -330,8 +396,40 @@ def test_commands_for_the_shared_config_are_the_documented_module_commands():
         ["-m", "uplift.train", "--config", config, "--out", path("uplift/artifacts")]]
     assert [argv[1:] for argv in M.commands("clv", settings)] == [
         ["-m", "clv", "run", "--config", config, "--output", path("results/clv"),
-         "--predictions", path("results/clv_predictions.csv")]]
-    assert all(argv[0] == sys.executable for mode in M.PIPELINE for argv in M.commands(mode, settings))
+         "--predictions", path("results/clv_predictions.csv"), "--require-gross-4w"]]
+    generate, validate, features, versions, plan = (argv[1:] for argv in M.commands("optimize", settings))
+    assert generate == ["-m", "cli", "v4", "generate", "--config", path("results/strategy/planning_simulator.yaml"),
+                        "--mode", "full", "--n-customers", "20000", "--weeks", "104", "--seed", "44",
+                        "--coupon-mode", "none", "--assets-root", path("simulator/src/simulate/v4/config"),
+                        "--customer-id-prefix", "PLAN", "--output", path("data/plan/dataset")]
+    assert validate == ["-m", "cli", "v4", "validate", "--data", path("data/plan/dataset/raw.sqlite")]
+    assert features == ["-m", "cli", "v4", "features", "--data", path("data/plan/dataset"),
+                        "--output", path("data/plan/features")]
+    assert versions[0] == path("src/model_versions.py") and versions[versions.index("--output") + 1] == path(
+        "results/strategy/model_versions.json")
+    assert plan == ["-m", "final_strategy", "weekly-plan", "--config", path("results/strategy/planning.json"),
+                    "--model-declaration-sha256", M.DECLARATION_SHA, "--output", path("results/strategy/weekly_plan")]
+    assert all(argv[0] == sys.executable for mode in M.MODES for argv in M.commands(mode, settings))
+
+
+@pytest.mark.parametrize("clv, required", [
+    ({}, False),                                                            # 코드 기본값 auto
+    ({"gross_4w_final_model": "auto", "final_model": "xgboost_two_part"}, False),
+    ({"gross_4w_final_model": "xgboost_gross_4w"}, True),
+    ({"gross_4w_final_model": "mean_gross_4w", "final_model": "auto"}, True),
+])
+def test_clv_requires_the_4_week_model_exactly_when_one_is_configured(tmp_path, clv, required):
+    argv = M.commands("clv", M.load_settings(_config(tmp_path, clv={"seed": 42, **clv})))[0]
+    assert ("--require-gross-4w" in argv) is required
+
+
+@pytest.mark.parametrize("clv, hint", [({"gross_4w_final_model": "xgboost_gross_4w"}, True), ({}, False)])
+def test_a_failed_clv_run_that_required_the_4_week_model_says_what_to_do(tmp_path, capsys, clv, hint):
+    config = _config(tmp_path, clv={"seed": 42, **clv})
+    _data(tmp_path)
+    assert M.main(["--mode", "clv", "--config", config], runner=Modules(tmp_path, fail="clv run")) == 7
+    error = capsys.readouterr().err
+    assert ("clv.final_model과 clv.gross_4w_final_model을 auto로 둔다" in error) is hint
 
 
 def test_coupon_assignment_is_passed_to_the_simulator(tmp_path):
@@ -391,7 +489,10 @@ def test_all_runs_every_connected_step_in_order_and_exports(tmp_path, capsys):
         "uplift_predictions.csv", "uplift_qini_curve.csv", "uplift_qini_decile_curve.csv"]
     assert (tmp_path / "results/shap_summary.png").read_text() == "png"            # 모듈 파일 그대로
     assert (tmp_path / "work/monitor/monitoring_report.json").is_file()            # 명령이 준 폴더에 썼다
-    assert "[optimize] 연결되지 않아 실행하지 않았다" in capsys.readouterr().out
+    # 예산이 설정에도 명령행에도 없으면 optimize를 빼고, 어떻게 실행하는지 한 줄로 알린다.
+    out = capsys.readouterr().out
+    assert out.count("[optimize]") == 1 and M.OPTIMIZE_SKIPPED in out.splitlines()
+    assert not (tmp_path / "data/plan").exists() and not (tmp_path / "results/strategy").exists()
 
 
 def test_first_failure_stops_the_run_and_shows_the_command(tmp_path, capsys):
@@ -541,24 +642,13 @@ def test_a_leftover_training_lock_stops_train_before_anything_runs(tmp_path, cap
     assert lock.exists()                                                           # 직접 지우게 둔다
 
 
-def test_optimize_reports_what_is_missing_and_runs_nothing(tmp_path, capsys):
-    modules = Modules(tmp_path)
-    assert M.main(["--mode", "optimize", "--budget", "50000000", "--config", _config(tmp_path)],
-                  runner=modules) == M.NOT_CONNECTED == 3
-    error = capsys.readouterr().err
-    assert modules.calls == [] and not (tmp_path / "results").exists()
-    for evidence in ("final_strategy/weekly_v2.py", "final_strategy/weekly_prediction_adapter.py",
-                     "python -m final_strategy weekly-v2"):
-        assert evidence in error
-    for name in ("weekly_v2.py", "weekly_prediction_adapter.py", "readme.md"):
-        assert (ROOT / "final_strategy" / name).is_file()
-
-
 @pytest.mark.parametrize("argv", [
-    ["--mode", "optimize"],                              # 예산 없음
     ["--mode", "optimize", "--budget", "0"],
+    ["--mode", "optimize", "--budget", "-5"],
     ["--mode", "optimize", "--budget", "many"],
+    ["--mode", "all", "--budget", "Infinity"],
     ["--mode", "train", "--budget", "100"],
+    ["--mode", "monitor", "--budget", "100"],
     ["--mode", "train", "--seed", "7"],
     ["--mode", "clv", "--customers", "300"],
     ["--mode", "deploy"],
@@ -774,3 +864,337 @@ def test_resume_and_overwrite_cannot_be_combined():
     with pytest.raises(SystemExit) as stopped:
         M.main(["--mode", "all", "--resume", "--overwrite"])
     assert stopped.value.code == 2
+
+
+# --- optimize ---
+
+PLAN_CALLS = ["cli v4 generate", "cli v4 validate", "cli v4 features", "model_versions", "final_strategy weekly-plan"]
+PLAN_RESULTS = ["segments_6plus.csv", "segments_6plus_summary.csv", "strategy_budget_summary.json",
+                "strategy_budget_what_if.csv", "strategy_segment_summary.csv"]
+
+
+def _planned(tmp_path, budget="100", **changes):
+    """예산을 적은 설정으로 --mode all(여섯 단계)을 실행하고 설정 파일 경로를 돌려준다."""
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget=budget, **changes))
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path)) == 0
+    return config
+
+
+def _results(tmp_path):
+    return {path: path.read_bytes() for path in (tmp_path / "results").rglob("*") if path.is_file()}
+
+
+def test_all_with_a_configured_budget_plans_last_with_the_trained_models(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="55204.760", customers=500))
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config], runner=modules) == 0
+    assert modules.calls == ALL_CALLS + PLAN_CALLS
+    out = capsys.readouterr().out
+    assert M.OPTIMIZE_SKIPPED not in out
+    assert ("[optimize] 계획(minor 단위, 예상값): 예산 55204.76 중 계획 한도 55204.76, 발송 3명, 비용 300.00, "
+            "순가치 900.00, ROI 3.0000") in out
+    results = tmp_path / "results"
+    assert all((results / name).is_file() for name in PLAN_RESULTS)
+    assert not (results / "customers.csv").exists()                              # 나머지는 계획 폴더에만 있다
+    strategy = results / "strategy"
+    planning = json.loads((strategy / "planning.json").read_text(encoding="utf-8"))
+    assert planning["budget"] == {"amount": "55204.76", "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01",
+                                  "input_unit": "minor"}
+    assert planning["cohort"] == {"seed": 44, "customer_id_prefix": "PLAN", "start_at": "2026-01-05T00:00:00+09:00",
+                                  "as_of_at": "2027-01-04T00:00:00+09:00"}
+    at = lambda relative: (strategy / relative).resolve()                         # 경로는 planning.json의 폴더 기준이다
+    assert at(planning["features"]) == (tmp_path / "data/plan/features").resolve()
+    assert at(planning["raw_dataset"]) == (tmp_path / "data/plan/dataset").resolve()
+    assert at(planning["policy"]) == (ROOT / "final_strategy/artifacts/policy/00-P0.json").resolve()
+    assert at(planning["calibrated_cost"]["model_path"]) == (ROOT / "final_strategy/artifacts/cost/frozen-cost-models.json")
+    declaration = json.loads((strategy / planning["model_declaration"]).read_text(encoding="utf-8"))
+    models = declaration["models"]
+    assert at(models["retention"]["path"]) == (tmp_path / "models/retention/abc123/bundle.joblib").resolve()
+    assert models["retention"]["sha256"] == hashlib.sha256(b"bundle").hexdigest()
+    assert (models["retention"]["version"], models["retention"]["policy_condition"]) == ("abc123", "observed_experiment_mix")
+    # Uplift 버전은 학습 결과의 공통 버전이 아니라 src/model_versions.py가 공개 API로 읽은 값이다.
+    assert at(models["uplift"]["path"]) == (tmp_path / "models/uplift/kit36-purchase28d-v1/hlearner.pkl").resolve()
+    assert models["uplift"]["version"] == "kit36-purchase28d:0123456789abcdef" and models["uplift"]["feature_set"] == "kit36"
+    clv = models["clv"]
+    assert at(clv["path"]) == (tmp_path / "models/clv/clv-0.5.0+xgboost.150492653b2f").resolve()
+    assert (clv["version"], clv["gross_4w_version"]) == ("clv-0.5.0+xgboost.150492653b2f", "clv-0.5.0+xgboost_gross_4w.1")
+    assert sorted(clv["files"]) == ["model_card.json", "models/baseline.json", "models/xgboost/xgboost_model.json",
+                                    "registry.json", "splits.csv"]
+    assert clv["files"]["splits.csv"] == hashlib.sha256(b"customer_id\n").hexdigest()   # 파일에서 계산한 값
+    assert {role: model["sources"] for role, model in models.items()} == dict.fromkeys(models, ["training"])
+    cohorts = declaration["protected_cohorts"]
+    assert sorted(cohorts) == ["monitor", "training"]
+    assert at(cohorts["monitor"]["raw_manifest"]["path"]) == (tmp_path / "data/monitor/dataset/raw.manifest.json")
+    assert at(cohorts["training"]["feature_store"]["path"]) == (tmp_path / "data/features/feature_store.parquet")
+    record = _state(tmp_path)["optimize"]["built_from"]
+    assert record["budget"] == "55204.76" and record["optimize"]["customers"] == 500 and "budget" not in record["optimize"]
+    assert record["retention_model_version"] == "abc123" and record["clv_model_version"] == "clv-0.5.0+xgboost.150492653b2f"
+    assert record["uplift_model_sha256"] == hashlib.sha256(b"h").hexdigest()
+    assert record["simulator"] == {"config": M.SIMULATOR_DEFAULTS["config"], "mode": "full", "weeks": 104}
+
+
+def test_an_unquoted_start_time_is_read_as_the_same_plan_start(tmp_path):
+    start = M.datetime(2026, 1, 5, tzinfo=M.KST)                                  # YAML: start_at: 2026-01-05 00:00:00+09:00
+    config = _planned(tmp_path, start_at=start)
+    assert "start_at: 2026-01-05 00:00:00+09:00" in Path(config).read_text(encoding="utf-8")
+    assert _state(tmp_path)["optimize"]["built_from"]["optimize"]["start_at"] == "2026-01-05T00:00:00+09:00"
+    planning = json.loads((tmp_path / "results/strategy/planning.json").read_text(encoding="utf-8"))
+    assert planning["cohort"]["start_at"] == "2026-01-05T00:00:00+09:00"
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", _config(tmp_path, optimize=_optimize(tmp_path, budget="100")),
+                   "--resume"], runner=modules) == 0 and modules.calls == []   # 따옴표로 감싼 같은 시각
+
+
+def test_the_monitor_cohort_is_protected_only_when_it_exists(tmp_path):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    for mode in ("simulate", "train", "uplift", "clv", "optimize"):
+        assert M.main(["--mode", mode, "--config", config], runner=Modules(tmp_path)) == 0
+    declaration = json.loads((tmp_path / "results/strategy/model_declaration.json").read_text(encoding="utf-8"))
+    assert list(declaration["protected_cohorts"]) == ["training"]
+
+
+@pytest.mark.parametrize("given, text", [
+    ("50000000", "50000000"), (50000000, "50000000"), ("5e7", "50000000"), ("55204.760", "55204.76"),
+    ("0.5", "0.5"), ("1E-2", "0.01"), (" 12 ", "12"),
+    ("123456789012345678901234567890.01", "123456789012345678901234567890.01"),
+])
+def test_budget_is_passed_as_an_exact_decimal_string(given, text):
+    assert M.budget_text(M.parse_budget(given)) == text
+
+
+def test_the_command_line_budget_overrides_the_configured_one(tmp_path):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget=50000000))
+    assert M.load_settings(config).optimize["budget"] == M.Decimal("50000000")
+    assert M.load_settings(config, budget=M.Decimal("7")).optimize["budget"] == M.Decimal("7")
+    assert M.load_settings(_config(tmp_path)).optimize["budget"] is None
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--budget", "1234.50", "--config", _config(tmp_path)], runner=modules) == 0
+    assert modules.calls == ALL_CALLS + PLAN_CALLS
+    planning = json.loads((tmp_path / "results/strategy/planning.json").read_text(encoding="utf-8"))
+    assert planning["budget"]["amount"] == "1234.5"
+
+
+def test_optimize_needs_a_budget_from_the_config_or_the_command_line(tmp_path, capsys):
+    modules = Modules(tmp_path)
+    for dry_run in ([], ["--dry-run"]):
+        assert M.main(["--mode", "optimize", "--config", _config(tmp_path), *dry_run], runner=modules) == 1
+        assert "optimize에는 예산이 필요하다" in capsys.readouterr().err
+    assert modules.calls == []
+
+
+def test_dry_run_shows_the_plan_commands_and_writes_nothing(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    assert M.main(["--mode", "all", "--dry-run", "--config", config], runner=Modules(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "[optimize]" in out and M.OPTIMIZE_SKIPPED not in out and not (tmp_path / "results").exists()
+    assert f"--model-declaration-sha256 '{M.DECLARATION_SHA}'" in out and "--customer-id-prefix PLAN" in out
+    assert "-> " + str(tmp_path / "results/segments_6plus.csv") in out
+
+
+@pytest.mark.parametrize("seed, message", [
+    (42, "optimize.seed는 simulator.seed와 달라야 한다(둘 다 42)"),
+    (43, "optimize.seed는 monitor.seed와 달라야 한다(둘 다 43)"),
+])
+def test_optimize_seed_differs_from_the_training_and_monitor_seeds(tmp_path, capsys, seed, message):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100", seed=seed))
+    for argv in (["--mode", "all"], ["--mode", "all", "--dry-run"], ["--mode", "optimize"]):
+        modules = Modules(tmp_path)
+        assert M.main([*argv, "--config", config], runner=modules) == 1 and modules.calls == []
+        assert message in capsys.readouterr().err
+
+
+def test_optimize_seed_is_compared_with_the_existing_cohorts(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100", seed=45))
+    assert M.main(["--mode", "simulate", "--config", config, "--seed", "45"], runner=Modules(tmp_path)) == 0
+    capsys.readouterr()
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "optimize.seed는 학습 데이터의 생성 seed" in capsys.readouterr().err
+    manifest = tmp_path / "data/monitor/dataset/raw.manifest.json"            # monitor.seed(43)와 다른 seed로 만든 데이터
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"metadata": {"seed": 46}}), encoding="utf-8")
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100", seed=46))
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "optimize.seed는 monitor 데이터의 생성 seed" in capsys.readouterr().err
+
+
+def test_plan_cutoff_must_not_precede_the_end_of_the_training_data(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100", start_at="2025-12-29T00:00:00+09:00"))
+    assert M.main(["--mode", "simulate", "--config", config], runner=Modules(tmp_path)) == 0
+    manifest = tmp_path / "data/dataset/raw.manifest.json"
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document["metadata"]["observation_end_at"] = "2026-12-28T15:00:00+00:00"   # 2026-12-29 서울 0시
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    capsys.readouterr()
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert ("계획 기준 시점(optimize.start_at의 52주 뒤, 2026-12-28T00:00:00+09:00)이 학습 데이터의 관측 종료 시각"
+            "(2026-12-29T00:00:00+09:00)보다 앞선다") in capsys.readouterr().err
+
+
+def test_optimize_stops_before_planning_when_the_trained_models_cannot_be_used(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    _data(tmp_path)
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    error = capsys.readouterr().err
+    assert "optimize에 쓸 모델이 없다" in error and str(Path("retention/<버전>/bundle.joblib")) in error
+    shutil.rmtree(tmp_path / "data")
+    # CLV가 4주 구매액 모델을 학습하지 못한 실행(수백 명): 다섯 단계를 마치고 계획 코호트를 만들기 전에 멈춘다.
+    status = "failed: 4-week models need at least 20 train buyers and 2 validation buyers (got 8 and 2)"
+    modules = Modules(tmp_path, gross=status)
+    assert M.main(["--mode", "all", "--config", config], runner=modules) == 1 and modules.calls == ALL_CALLS
+    error = capsys.readouterr().err
+    assert f"CLV 모델에 학습된 4주 구매액 모델이 없다(gross_4w.status: {status})" in error
+    assert "simulator.customers를 늘려" in error and "Traceback" not in error
+    assert not (tmp_path / "data/plan").exists() and not (tmp_path / "results/strategy").exists()
+    assert "optimize" not in _state(tmp_path)
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "gross_4w.status" in capsys.readouterr().err
+    card_path = next((tmp_path / "models/clv").glob("*/model_card.json"))
+    card = json.loads(card_path.read_text(encoding="utf-8"))
+    card["gross_4w"]["status"] = "trained"
+    card_path.write_text(json.dumps({**card, "policy_condition": "observed_experiment_mix"}), encoding="utf-8")
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "학습 모집단이 control_no_coupon이 아니다(observed_experiment_mix)" in capsys.readouterr().err
+    card_path.write_text(json.dumps(card), encoding="utf-8")
+    (card_path.parent / "models/baseline.json").unlink()                         # 카드가 적은 파일이 내보내기에 없다
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "모델 카드가 적은 파일이 없다: ['models/baseline.json']" in capsys.readouterr().err
+
+
+def test_existing_plan_results_stop_a_new_plan(tmp_path, capsys):
+    config = _planned(tmp_path)
+    capsys.readouterr()
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config], runner=modules) == 1 and modules.calls == []
+    assert "이미 결과가 있어 멈춘다(optimize)" in capsys.readouterr().err
+
+
+def test_resume_skips_a_finished_plan_and_stops_when_its_inputs_changed(tmp_path, capsys):
+    config = _planned(tmp_path)
+    before = _results(tmp_path)
+    capsys.readouterr()
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config, "--resume"], runner=modules) == 0 and modules.calls == []
+    out = capsys.readouterr().out
+    assert out.count("이미 끝나 건너뛴다") == 6 and "[optimize] 이미 끝나 건너뛴다" in out
+    changed = lambda **section: _config(tmp_path, optimize=_optimize(tmp_path, **section))   # 같은 설정 파일을 바꾼다
+    changes = [(lambda: ["--mode", "all", "--budget", "200"], "  optimize: 예산"),
+               (lambda: ["--mode", "optimize", "--budget", "200"], "  optimize: 예산"),
+               (lambda: ["--mode", "optimize", "--config", changed(budget="300")], "  optimize: 예산"),
+               (lambda: ["--mode", "all", "--config", changed(budget="100", customers=10)], "  optimize: optimize 설정"),
+               (lambda: ["--mode", "optimize", "--config", changed(budget="100")], None)]
+    for argv, label in changes:
+        argv = argv()
+        argv = argv if "--config" in argv else [*argv, "--config", config]
+        modules = Modules(tmp_path)
+        code = M.main([*argv, "--resume"], runner=modules)
+        captured = capsys.readouterr()
+        assert modules.calls == [] and _results(tmp_path) == before                # 아무것도 바꾸지 않았다
+        if label is None:                                                           # 같은 설정이면 건너뛴다
+            assert code == 0 and "[optimize] 이미 끝나 건너뛴다" in captured.out
+        else:
+            assert code == 1 and label in captured.err and "--overwrite" in captured.err
+    (tmp_path / "work/uplift/hlearner.pkl").write_text("retrained by hand")
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config, "--resume"], runner=modules) == 1 and modules.calls == []
+    assert "  optimize: Uplift 모델(hlearner.pkl)" in capsys.readouterr().err
+    assert M.main(["--mode", "train", "--config", config, "--overwrite"], runner=Modules(tmp_path, version="v2")) == 0
+    capsys.readouterr()
+    assert M.main(["--mode", "optimize", "--config", config, "--resume"], runner=modules) == 1 and modules.calls == []
+    assert "Retention 모델 버전" in capsys.readouterr().err.split("  optimize:")[1]
+
+
+def test_resume_keeps_the_plan_cohort_and_plans_again_with_a_new_budget(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    failed = Modules(tmp_path, fail="final_strategy weekly-plan")
+    assert M.main(["--mode", "all", "--config", config], runner=failed) == 7
+    assert failed.calls == ALL_CALLS + PLAN_CALLS and not (tmp_path / "results/segments_6plus.csv").exists()
+    capsys.readouterr()
+    # 계획 코호트는 예산과 무관해 남기고, 예산을 바꿔도 모델 버전과 계획만 다시 만든다.
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config, "--resume", "--budget", "250"], runner=modules) == 0
+    assert modules.calls == ["model_versions", "final_strategy weekly-plan"]
+    out = capsys.readouterr().out
+    assert "[optimize] 끝난 데이터셋을 그대로 쓴다" in out and "[optimize] 끝난 피처를 그대로 쓴다" in out
+    summary = json.loads((tmp_path / "results/strategy_budget_summary.json").read_text(encoding="utf-8"))
+    assert summary["official_budget"] == "250" and _state(tmp_path)["optimize"]["built_from"]["budget"] == "250"
+
+
+def test_a_new_budget_reuses_the_plan_cohort_once_the_old_plan_is_removed(tmp_path, capsys):
+    config = _planned(tmp_path)
+    shutil.rmtree(tmp_path / "results/strategy/weekly_plan")                     # README: 예산만 바꿔 다시 계획
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config, "--resume", "--budget", "250"], runner=modules) == 0
+    assert modules.calls == ["model_versions", "final_strategy weekly-plan"]
+    summary = json.loads((tmp_path / "results/strategy_budget_summary.json").read_text(encoding="utf-8"))
+    assert summary["official_budget"] == "250" and _state(tmp_path)["optimize"]["built_from"]["budget"] == "250"
+
+
+def test_a_held_plan_is_not_published_or_treated_as_finished(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path, accepted=False)) == 2
+    assert "[optimize] weekly-plan이 계획을 보류했다(accepted_for_planning: false)" in capsys.readouterr().err
+    assert (tmp_path / "results/strategy/weekly_plan/manifest.json").is_file()
+    assert not any((tmp_path / "results" / name).exists() for name in PLAN_RESULTS)
+    assert "budget" not in _state(tmp_path)["optimize"]["built_from"]              # 계획 코호트의 기록만 있다
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config, "--resume"], runner=modules) == 0
+    assert modules.calls == ["model_versions", "final_strategy weekly-plan"]
+    assert all((tmp_path / "results" / name).is_file() for name in PLAN_RESULTS)
+
+
+def test_resume_copies_the_results_of_a_finished_plan(tmp_path, capsys):
+    config = _planned(tmp_path)
+    (tmp_path / "results/segments_6plus.csv").unlink()                            # 복사하다 멈췄다
+    capsys.readouterr()
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config, "--resume"], runner=modules) == 0 and modules.calls == []
+    assert "[optimize] 승인된 계획에서 결과만 복사한다" in capsys.readouterr().out
+    assert (tmp_path / "results/segments_6plus.csv").is_file()
+
+
+def test_overwrite_rebuilds_the_plan_cohort_and_the_plan_only(tmp_path):
+    config = _planned(tmp_path)
+    for leftover in ("results/strategy/weekly_plan/leftover.txt", "data/plan/dataset/leftover.txt",
+                     "data/plan/features/leftover.txt"):
+        (tmp_path / leftover).write_text("old")
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "optimize", "--config", config, "--overwrite", "--budget", "250"], runner=modules) == 0
+    assert modules.calls == PLAN_CALLS and not list(tmp_path.rglob("leftover.txt"))
+    summary = json.loads((tmp_path / "results/strategy_budget_summary.json").read_text(encoding="utf-8"))
+    assert summary["official_budget"] == "250" and _state(tmp_path)["optimize"]["built_from"]["budget"] == "250"
+    assert (tmp_path / "results/uplift_predictions.csv").is_file() and (tmp_path / "models/retention/abc123").is_dir()
+    assert (tmp_path / "data/monitor/dataset/raw.sqlite").is_file()
+
+
+def test_the_plan_cohort_uses_a_copy_of_the_simulator_config_with_the_plan_start(tmp_path):
+    settings = M.load_settings(_config(tmp_path, optimize=_optimize(tmp_path, start_at="2026-02-02T00:00:00+09:00")))
+    M.work_dir("optimize", settings).mkdir(parents=True)
+    M._write_plan_simulator(settings)
+    source = ROOT / M.SIMULATOR_DEFAULTS["config"]
+    original = yaml.safe_load(source.read_text(encoding="utf-8"))
+    copy = yaml.safe_load((tmp_path / "results/strategy/planning_simulator.yaml").read_text(encoding="utf-8"))
+    assert copy["simulation"] == {**original["simulation"], "start_at": "2026-02-02T00:00:00+09:00"}
+    # 모형 파일은 --assets-root(원본의 폴더)를 기준으로 읽고, toy의 파일은 사본 폴더 기준이라 절대 경로로 바꾼다.
+    assert copy["source_simulation"] == original["source_simulation"]
+    assert {key: Path(value).name for key, value in copy["toy"].items()} == original["toy"]
+    assert all(Path(value).is_absolute() and Path(value).is_file() for value in copy["toy"].values())
+    assert {key: value for key, value in copy.items() if key not in ("simulation", "toy")} == \
+        {key: value for key, value in original.items() if key not in ("simulation", "toy")}
+    generate = M.commands("optimize", settings)[0]
+    assert generate[generate.index("--assets-root") + 1] == str(Path("simulator/src/simulate/v4/config"))
+    assert all((source.parent / name).is_file() for key, name in original["source_simulation"].items()
+               if key.endswith("_path") and name)
+
+
+def test_frozen_policy_and_cost_files_match_the_repository_checksums():
+    sums = dict(reversed(line.split()) for line in (M.FROZEN / "SHA256SUMS").read_text().splitlines() if line.strip())
+    assert sums[M.PLAN_POLICY.relative_to(M.FROZEN).as_posix()] == hashlib.sha256(M.PLAN_POLICY.read_bytes()).hexdigest()
+    for name in ("model", "calibration"):
+        path = M.PLAN_COST[f"{name}_path"]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert sums[path.relative_to(M.FROZEN).as_posix()] == M.PLAN_COST[f"{name}_file_sha256"] == digest
+        assert M.PLAN_COST[f"{name}_sha256"] in (M.FROZEN / "readme.md").read_text(encoding="utf-8")

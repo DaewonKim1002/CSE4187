@@ -5,8 +5,11 @@
     python src/main.py --mode uplift      # Uplift 학습과 4분면 분류
     python src/main.py --mode clv         # CLV 학습, 평가, 예측
     python src/main.py --mode monitor     # 독립 실행으로 Retention 평가, 분포 변화(PSI/KS) 점검
-    python src/main.py --mode optimize --budget 50000000
-    python src/main.py --mode all         # simulate, train, uplift, clv, monitor 순서
+    python src/main.py --mode optimize    # 계획 코호트 생성, 학습한 모델로 Final Strategy 계획(weekly-plan)
+    python src/main.py --mode all         # simulate, train, uplift, clv, monitor, 예산이 있으면 optimize 순서
+
+optimize의 예산은 설정의 optimize.budget이나 --budget(우선)으로 준다. 시뮬레이터 금액의 최소 단위(minor, 단위 0.01,
+통화 SOURCE_UNSPECIFIED)다. 예: 50000000은 표시 단위 500,000이다. 예산이 어디에도 없으면 all은 optimize를 빼고 실행한다.
 
 이미 결과가 있으면 실행하지 않는다. --resume은 끝난 단계를 건너뛰고 이어서 실행하고, --overwrite는 지우고 다시 만든다.
 끝난 단계마다 무엇으로 만들었는지(설정과 데이터)를 <results_dir>/pipeline_state.json에 적는다. --resume은 끝난 단계의
@@ -14,15 +17,16 @@
 
 모델 로직은 여기에 없다. 모드마다 모듈의 명령(python -m ...)을 저장소 루트에서 실행하고, 모듈이 만든 파일을
 models/와 results/로 복사한다. 값의 우선순위는 명령행 인자 > 설정 파일 > 아래 기본값이다.
---dry-run은 설정만 검사하고(폴더 배치, 필요한 섹션, monitor seed) 실행할 명령과 결과 위치를 보여 준다.
+--dry-run은 설정만 검사하고(폴더 배치, 필요한 섹션, monitor와 optimize의 seed) 실행할 명령과 결과 위치를 보여 준다.
 
-종료 코드: 0 완료, 1 이 파일이 멈춤(설정 오류, 이미 있는 결과, 없는 입력, 설정이 바뀐 결과), 2 명령행 사용 오류,
-3 연결되지 않은 모드, 모듈 명령이 실패하면 그 명령의 종료 코드.
+종료 코드: 0 완료, 1 이 파일이 멈춤(설정 오류, 이미 있는 결과, 없는 입력, 설정이 바뀐 결과, 계획에 쓸 수 없는 모델),
+2 명령행 사용 오류, 모듈 명령이 실패하면 그 명령의 종료 코드(weekly-plan의 2는 계획 보류다).
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -31,14 +35,14 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "config" / "config.yaml"
-PIPELINE = ("simulate", "train", "uplift", "clv", "monitor")   # --mode all의 실행 순서
+PIPELINE = ("simulate", "train", "uplift", "clv", "monitor")   # --mode all의 실행 순서. 예산이 있으면 optimize가 뒤따른다
 MODES = (*PIPELINE, "optimize")
-NOT_CONNECTED = 3
 STATE_FILE = "pipeline_state.json"   # <results_dir>/에 두는 실행 기록
 # 저장소 파일이 있는 최상위 폴더. main.py가 쓰고 지우는 폴더는 이 폴더나 그 상위 폴더가 될 수 없다(테스트가 목록을 확인한다).
 REPOSITORY_DIRS = (".git", ".github", "clv", "common", "config", "dashboard", "data", "docs", "features",
@@ -64,6 +68,46 @@ MONITOR_DEFAULTS = {
     "output_dir": "retention/artifacts/monitor",
 }
 OUTPUT_DEFAULTS = {"models_dir": "models", "results_dir": "results"}
+# optimize는 학습과 monitor에 쓰지 않은 계획 코호트를 새로 만들어(쿠폰 미발송, 104주) 학습한 모델로 Final Strategy의
+# weekly-plan을 실행한다. 나머지 생성 조건(simulator.config, mode, weeks)은 simulator와 같다. budget은 기본값이 없다.
+OPTIMIZE_DEFAULTS = {
+    "seed": 44,
+    "customers": 20000,
+    "customer_id_prefix": "PLAN",
+    "start_at": "2026-01-05T00:00:00+09:00",   # Final Strategy 담당자가 확인한 값. 계획 기준 시점은 52주 뒤(2027-01-04)
+    "dataset_dir": "data/plan/dataset",
+    "feature_dir": "data/plan/features",
+}
+OPTIMIZE_KEYS = (*OPTIMIZE_DEFAULTS, "budget")
+
+# --- Final Strategy 계획(final_strategy/weekly_plan_handoff.md) ---
+KST = timezone(timedelta(hours=9))
+PLAN_CUTOFF = timedelta(weeks=52)                     # 기준 시점은 생성 시작 52주 뒤, 관측은 104주
+COST_FROZEN_AT = datetime(2025, 12, 29, tzinfo=KST)   # 비용 동결 시각. 계획 기준 시점은 이 시각과 같거나 뒤여야 한다
+PREFIX_PATTERN = r"[A-Z][A-Z0-9]*(-[A-Z0-9]+)*"     # 시뮬레이터의 customer_id_prefix 규칙(32자 이하)
+# 계획 작업 폴더 <results_dir>/strategy의 파일. weekly-plan은 이미 있는 출력 폴더에 쓰지 않는다.
+PLAN_SIMULATOR = "planning_simulator.yaml"   # 생성 시작 시각만 바꾼 simulator.config 사본
+PLAN_VERSIONS = "model_versions.json"        # src/model_versions.py가 읽은 Retention, Uplift 버전
+PLAN_DECLARATION = "model_declaration.json"  # 이번 실행이 학습한 모델과 보호 코호트의 선언
+PLAN_CONFIG = "planning.json"
+PLAN_OUTPUT = "weekly_plan"
+DECLARATION_SHA = "<모델 선언의 SHA-256>"     # --dry-run이 보여 주는 자리. 실행할 때 선언을 쓰고 그 SHA-256으로 바꾼다
+# 저장소의 동결 정책과 비용 파일(final_strategy/artifacts/SHA256SUMS). 지문은 weekly-plan이 확인하는 값과 같다.
+FROZEN = ROOT / "final_strategy" / "artifacts"
+PLAN_POLICY = FROZEN / "policy" / "00-P0.json"
+PLAN_COST = {
+    "version": "calibrated_customer_cost_v2",
+    "family": "extended_linear",
+    "model_path": FROZEN / "cost" / "frozen-cost-models.json",
+    "calibration_path": FROZEN / "cost" / "calibrators.json",
+    "model_file_sha256": "6be579ef5c3bf8cf9bcf1a5172039e66b8776e537153545900d410ee4c752552",
+    "calibration_file_sha256": "d981575abb49fae2a31b12fa33034ddba514751f676bbf0a3687a10b142443ba",
+    "model_sha256": "75a3ed6e148743ba3e7720927dd7b0b064961a5d76405df1fde671a8206baa27",
+    "calibration_sha256": "fdab55982115656ccad20075d1e491ac76d4368f64c379105f114dd92d203160",
+}
+PLAN_BUDGET_UNIT = {"currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01", "input_unit": "minor"}
+# 계획이 쓰는 모델: train, uplift, clv가 models/<모듈>/<버전>/에 내보낸 파일(clv는 폴더 전체)
+PLAN_MODELS = {"train": "bundle.joblib", "uplift": "hlearner.pkl", "clv": "model_card.json"}
 
 # 모드별로 내보내는 파일. models는 models/<module>/<버전>/으로, results는 results/의 새 이름으로 복사한다.
 EXPORTS = {
@@ -93,6 +137,17 @@ EXPORTS = {
                     "evaluation.json": "retention_independent_evaluation.json",
                     "ab_test_report.json": "ab_test_report.json", "ab_test_report.md": "ab_test_report.md"},
     },
+    # weekly-plan의 출력(<results_dir>/strategy/weekly_plan/)에서 고객별 세그먼트와 예산 결과만 복사한다.
+    # 나머지(고객별 발송 결정, 감사, 그래프)는 출력 폴더에 그대로 있다.
+    "optimize": {
+        "module": "final_strategy",
+        "models": (),
+        "results": {f"{PLAN_OUTPUT}/segments_6plus.csv": "segments_6plus.csv",
+                    f"{PLAN_OUTPUT}/segments_6plus_summary.csv": "segments_6plus_summary.csv",
+                    f"{PLAN_OUTPUT}/segment_summary.csv": "strategy_segment_summary.csv",
+                    f"{PLAN_OUTPUT}/budget_summary.json": "strategy_budget_summary.json",
+                    f"{PLAN_OUTPUT}/budget_what_if.csv": "strategy_budget_what_if.csv"},
+    },
 }
 # 폴더가 이 모드의 이전 결과인지(--overwrite와 --resume이 지워도 되는지) 확인하는 파일. 하나라도 있어야 한다.
 # 중간에 멈춘 실행이 남긴 폴더도 알아보도록 모듈이 처음 쓰는 파일을 넣고, 모듈 밖에서 흔한 이름은 넣지 않는다.
@@ -109,31 +164,29 @@ MARKERS = {
     "clv": ("registry.json", "model_card.json", "models/baseline.json"),
     # retention evaluate는 evaluated_predictions.parquet을 처음 쓴다(retention/api.py의 evaluate_retention).
     "monitor": ("monitoring_report.json", "evaluation.json", "evaluated_predictions.parquet"),
+    # optimize는 생성 설정 사본(데이터셋을 새로 만들 때), 모델 버전, 선언과 planning.json 순서로 쓴 뒤 weekly-plan을 실행한다.
+    "optimize": (PLAN_SIMULATOR, PLAN_VERSIONS, PLAN_DECLARATION, PLAN_CONFIG),
 }
 # 모드의 명령이 만드는 부분. validate는 피처를 만들기 전에 데이터셋을 확인하므로 features와 함께 다시 실행한다.
 PARTS = {"simulate": ("dataset", "features", "features"), "train": ("work",), "uplift": ("work",), "clv": ("work",),
-         "monitor": ("dataset", "features", "features", "work")}
+         "monitor": ("dataset", "features", "features", "work"),
+         "optimize": ("dataset", "features", "features", "work", "work")}
 KEPT = {"dataset": "[{mode}] 끝난 데이터셋을 그대로 쓴다: {folder}",
         "features": "[{mode}] 끝난 피처를 그대로 쓴다: {folder}",
-        "work": "[{mode}] 학습이 끝난 작업 폴더에서 결과만 복사한다: {folder}"}
+        "work": "[{mode}] 학습이 끝난 작업 폴더에서 결과만 복사한다: {folder}",
+        "plan": "[{mode}] 승인된 계획에서 결과만 복사한다: {folder}"}
+# 예산이 없어 --mode all이 optimize를 빼고 실행했을 때 알리는 줄. CI가 이 줄을 찾는다(.github/workflows/smoke.yml).
+OPTIMIZE_SKIPPED = ("[optimize] 예산이 없어 실행하지 않았다. 설정의 optimize.budget에 적거나 "
+                    "python src/main.py --mode optimize --budget <예산>으로 실행한다")
 
 # 실행 기록(pipeline_state.json)에 적는 값과 --resume이 바뀐 것을 알릴 때의 이름.
 CHANGE_LABELS = {"simulator": "simulator 설정", "monitor": "monitor 설정", "data": "data 설정",
                  "dataset_sha256": "학습 데이터(raw.sqlite)", "retention": "retention 설정", "uplift": "uplift 설정",
-                 "clv": "clv 설정", "retention_model_version": "Retention 모델 버전"}
+                 "clv": "clv 설정", "retention_model_version": "Retention 모델 버전", "optimize": "optimize 설정",
+                 "budget": "예산", "uplift_model_sha256": "Uplift 모델(hlearner.pkl)", "clv_model_version": "CLV 모델 버전"}
 MODULE_SECTIONS = {"train": "retention", "uplift": "uplift", "clv": "clv"}
-DATA_KEYS = {"simulate": ("simulator",), "monitor": ("monitor", "simulator")}   # 데이터셋과 피처를 정하는 값
-
-OPTIMIZE_NOT_CONNECTED = """\
-optimize는 아직 연결되지 않았다. 최종 전략(final_strategy)은 이 프로그램이 학습한 모델과 시뮬레이터 데이터만으로는 실행할 수 없다.
-  - 공식 실행(weekly-v2)은 공식 모델 파일의 SHA-256과 버전을 코드에 고정해 두어, 새로 학습한 모델을 받지 않는다
-    (final_strategy/weekly_v2.py의 MODEL_FILES, MODEL_VERSIONS).
-  - 발송 대상은 학습에 쓰지 않은 새 시뮬레이터 실행이어야 한다(final_strategy/weekly_prediction_adapter.py).
-  - 고객별 쿠폰 비용 모형과 보정표, P0 정책, 적격성·쿠폰·사용 이력 표는 저장소에 없고 팀에서 받아야 한다
-    (final_strategy/readme.md "실행 방법과 Dashboard 출력").
-  - --budget의 금액 단위가 정해지지 않았다. 시뮬레이터 금액은 통화 SOURCE_UNSPECIFIED, 단위 0.01이다.
-공식 자료를 받았다면 최종 전략의 명령으로 실행한다.
-  python -m final_strategy weekly-v2 --config <weekly-v2.json> --output <새 폴더>"""
+# 데이터셋과 피처를 정하는 값
+DATA_KEYS = {"simulate": ("simulator",), "monitor": ("monitor", "simulator"), "optimize": ("optimize", "simulator")}
 
 
 class MainError(Exception):
@@ -151,9 +204,10 @@ class Settings:
     retention_dir: Path | None
     uplift_dir: Path
     monitor: dict
+    optimize: dict   # budget은 Decimal이거나 None(설정에도 명령행에도 없음)
     models_dir: Path
     results_dir: Path
-    sections: dict   # 설정 파일의 data, monitor, retention, uplift, clv 섹션 그대로. 파일에 없는 섹션은 키가 없다
+    sections: dict   # 설정 파일의 data, monitor, optimize, retention, uplift, clv 섹션 그대로. 파일에 없는 섹션은 키가 없다
 
 
 def _absolute(path) -> Path:
@@ -187,8 +241,47 @@ def _section(document: dict, name: str, allowed) -> dict:
     return section
 
 
+def parse_budget(value) -> Decimal:
+    """예산(minor 단위)을 Decimal로 읽는다. 정수나 숫자 문자열만 받는다(YAML의 따옴표 없는 소수는 float라 받지 않는다)."""
+    if isinstance(value, float):
+        raise ValueError(f"따옴표 없는 소수({value!r})는 YAML이 부동소수점으로 읽어 금액이 정확하지 않을 수 있다. "
+                         f"따옴표로 감싼다(예: \"{value!r}\")")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"정수나 따옴표로 감싼 숫자여야 한다: {value!r}")
+    try:
+        amount = Decimal(str(value).strip())
+    except InvalidOperation:
+        raise ValueError(f"숫자가 아니다: {value!r}") from None
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError(f"0보다 커야 한다: {value!r}")
+    return amount
+
+
+def budget_text(amount: Decimal) -> str:
+    """planning.json과 실행 기록에 적는 예산. 지수 표기 없는 십진수이고 소수점 아래 끝의 0을 뺀다(50000000, 55204.76).
+
+    Decimal.normalize()는 유효 자릿수(기본 28자리)에서 반올림하므로 쓰지 않는다.
+    """
+    text = format(amount, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def plan_dates(start_at) -> tuple[datetime, datetime]:
+    """optimize.start_at(서울 월요일 0시)과 계획 기준 시점(52주 뒤)."""
+    try:
+        start = start_at if isinstance(start_at, datetime) else datetime.fromisoformat(str(start_at))
+    except ValueError:
+        start = None
+    if start is None or start.tzinfo is None:
+        raise MainError(f"optimize.start_at은 시간대가 있는 시각이어야 한다(예: \"2026-01-05T00:00:00+09:00\"): {start_at!r}")
+    start = start.astimezone(KST)
+    if start.weekday() != 0 or (start.hour, start.minute, start.second, start.microsecond) != (0, 0, 0, 0):
+        raise MainError(f"optimize.start_at은 서울 시각 월요일 0시여야 한다: {start_at!r}")
+    return start, start + PLAN_CUTOFF
+
+
 def load_settings(config_path=DEFAULT_CONFIG, *, customers=None, seed=None, models_dir=None,
-                  results_dir=None) -> Settings:
+                  results_dir=None, budget=None) -> Settings:
     """설정 파일을 읽고 명령행 인자로 덮어쓴다. 모듈 자기 섹션의 값은 각 모듈이 같은 파일에서 직접 읽는다."""
     import yaml
 
@@ -215,6 +308,26 @@ def load_settings(config_path=DEFAULT_CONFIG, *, customers=None, seed=None, mode
 
     monitor = {**MONITOR_DEFAULTS, **_section(document, "monitor", MONITOR_DEFAULTS)}
     monitor.update({key: _absolute(monitor[key]) for key in ("dataset_dir", "feature_dir", "output_dir")})
+    optimize = {**OPTIMIZE_DEFAULTS, **_section(document, "optimize", OPTIMIZE_KEYS)}
+    optimize.update({key: _absolute(optimize[key]) for key in ("dataset_dir", "feature_dir")})
+    for key, minimum in (("seed", 0), ("customers", 1)):
+        if isinstance(optimize[key], bool) or not isinstance(optimize[key], int) or optimize[key] < minimum:
+            raise MainError(f"optimize.{key}는 {minimum} 이상의 정수다: {optimize[key]!r}")
+    prefix = optimize["customer_id_prefix"]
+    if not isinstance(prefix, str) or len(prefix) > 32 or not re.fullmatch(PREFIX_PATTERN, prefix):
+        raise MainError(f"optimize.customer_id_prefix는 대문자로 시작하는 32자 이하의 대문자, 숫자, '-' 묶음이다"
+                        f"(예: PLAN, PLAN-2026): {prefix!r}")
+    if plan_dates(optimize["start_at"])[1] < COST_FROZEN_AT:
+        raise MainError(f"optimize.start_at의 52주 뒤(계획 기준 시점)가 비용 동결 시각 {COST_FROZEN_AT.isoformat()}보다 "
+                        f"앞선다: {optimize['start_at']}")
+    if "budget" in optimize:
+        try:
+            optimize["budget"] = parse_budget(optimize["budget"])
+        except ValueError as error:
+            raise MainError(f"optimize.budget: {error}") from None
+    if budget is not None:
+        optimize["budget"] = budget
+    optimize.setdefault("budget", None)
     outputs = {**OUTPUT_DEFAULTS, **_section(document, "outputs", OUTPUT_DEFAULTS)}
     for key, value in (("models_dir", models_dir), ("results_dir", results_dir)):
         if value is not None:
@@ -232,20 +345,25 @@ def load_settings(config_path=DEFAULT_CONFIG, *, customers=None, seed=None, mode
     settings = Settings(
         config=config_path, dataset_dir=_absolute(data["dataset_dir"]), feature_dir=_absolute(data["feature_dir"]),
         simulator=simulator, retention_dir=_absolute(retention_dir) if retention_dir else None,
-        uplift_dir=_absolute(uplift_dir), monitor=monitor, models_dir=_absolute(outputs["models_dir"]),
+        uplift_dir=_absolute(uplift_dir), monitor=monitor, optimize=optimize, models_dir=_absolute(outputs["models_dir"]),
         results_dir=_absolute(outputs["results_dir"]),
-        sections={name: document[name] for name in ("data", "monitor", "retention", "uplift", "clv")
+        sections={name: document[name] for name in ("data", "monitor", "optimize", "retention", "uplift", "clv")
                   if name in document})
     _check_layout(settings)
     return settings
 
 
 def owned_folders(settings: Settings) -> dict:
-    """main.py와 모듈이 쓰고 --overwrite, --resume이 지울 수 있는 폴더(설정 항목: 경로)."""
+    """main.py와 모듈이 쓰고 --overwrite, --resume이 지울 수 있는 폴더(설정 항목: 경로).
+
+    CLV와 optimize의 작업 폴더(<results_dir>/clv, <results_dir>/strategy)는 results_dir 안이라 따로 적지 않는다.
+    """
     folders = {"data.dataset_dir": settings.dataset_dir, "data.feature_dir": settings.feature_dir,
                "monitor.dataset_dir": settings.monitor["dataset_dir"],
                "monitor.feature_dir": settings.monitor["feature_dir"],
-               "monitor.output_dir": settings.monitor["output_dir"], "retention.output_dir": settings.retention_dir,
+               "monitor.output_dir": settings.monitor["output_dir"],
+               "optimize.dataset_dir": settings.optimize["dataset_dir"],
+               "optimize.feature_dir": settings.optimize["feature_dir"], "retention.output_dir": settings.retention_dir,
                "uplift.output_dir": settings.uplift_dir, "outputs.models_dir": settings.models_dir,
                "outputs.results_dir": settings.results_dir}
     return {name: path for name, path in folders.items() if path is not None}
@@ -284,6 +402,8 @@ def work_dir(mode: str, settings: Settings) -> Path:
         return settings.retention_dir
     if mode == "monitor":
         return settings.monitor["output_dir"]
+    if mode == "optimize":
+        return settings.results_dir / "strategy"
     return settings.uplift_dir if mode == "uplift" else settings.results_dir / "clv"
 
 
@@ -291,14 +411,26 @@ def data_dirs(mode: str, settings: Settings) -> tuple:
     """모드가 시뮬레이터로 새로 만드는 (데이터셋, 피처) 폴더."""
     if mode == "simulate":
         return settings.dataset_dir, settings.feature_dir
-    if mode == "monitor":
-        return settings.monitor["dataset_dir"], settings.monitor["feature_dir"]
+    if mode in ("monitor", "optimize"):
+        section = getattr(settings, mode)
+        return section["dataset_dir"], section["feature_dir"]
     return ()
 
 
-def _simulate_commands(simulator: dict, dataset_dir: Path, feature_dir: Path) -> list[list[str]]:
+def _simulator_assets(config: Path) -> Path:
+    """시뮬레이터가 설정 파일의 상대 경로(학습한 모형 파일)를 읽는 기준 폴더. 사본을 쓸 때 --assets-root로 준다.
+
+    시뮬레이터는 패키지에 든 기본 설정이면 그 폴더, 다른 설정이면 현재 폴더(저장소 루트)를 기준으로 읽는다
+    (simulator/src/simulate/v4/configuration.py의 load_config).
+    """
+    bundled = ROOT / "simulator" / "src" / "simulate" / "v4" / "config" / "population.yaml"
+    return config.parent if _real(config) == _real(bundled) else ROOT
+
+
+def _simulate_commands(simulator: dict, dataset_dir: Path, feature_dir: Path, config=None, extra=()) -> list[list[str]]:
+    """데이터셋 생성, 검증, 피처 명령. optimize는 생성 설정 사본(config)과 추가 인자(extra)를 준다."""
     python = sys.executable
-    generate = [python, "-m", "cli", "v4", "generate", "--config", _shown(_absolute(simulator["config"])),
+    generate = [python, "-m", "cli", "v4", "generate", "--config", _shown(config or _absolute(simulator["config"])),
                 "--mode", str(simulator["mode"]), "--n-customers", str(simulator["customers"]),
                 "--weeks", str(simulator["weeks"]), "--seed", str(simulator["seed"]),
                 "--coupon-mode", str(simulator["coupon_mode"])]
@@ -306,7 +438,7 @@ def _simulate_commands(simulator: dict, dataset_dir: Path, feature_dir: Path) ->
         generate += ["--coupon-ratio", str(simulator["coupon_ratio"])]
         if simulator.get("coupon_assignment_seed") is not None:
             generate += ["--coupon-assignment-seed", str(simulator["coupon_assignment_seed"])]
-    generate += ["--output", _shown(dataset_dir)]
+    generate += [*extra, "--output", _shown(dataset_dir)]
     return [generate,
             [python, "-m", "cli", "v4", "validate", "--data", _shown(dataset_dir / "raw.sqlite")],
             [python, "-m", "cli", "v4", "features", "--data", _shown(dataset_dir), "--output", _shown(feature_dir)]]
@@ -323,8 +455,12 @@ def commands(mode: str, settings: Settings) -> list[list[str]]:
     if mode == "uplift":
         return [[python, "-m", "uplift.train", "--config", config, "--out", output]]
     if mode == "clv":
-        return [[python, "-m", "clv", "run", "--config", config, "--output", output,
-                 "--predictions", _shown(settings.results_dir / "clv_predictions.csv")]]
+        argv = [python, "-m", "clv", "run", "--config", config, "--output", output,
+                "--predictions", _shown(settings.results_dir / "clv_predictions.csv")]
+        # 4주 구매액 모델을 지정했으면(auto가 아니면) 그 모델을 학습하지 못했을 때 아무것도 저장하지 않고 멈추게 한다.
+        if (settings.sections.get("clv") or {}).get("gross_4w_final_model", "auto") != "auto":
+            argv.append("--require-gross-4w")
+        return [argv]
     if mode == "monitor":
         monitor = settings.monitor
         cohort = {**settings.simulator, "seed": monitor["seed"], "customers": monitor["customers"]}
@@ -333,6 +469,21 @@ def commands(mode: str, settings: Settings) -> list[list[str]]:
                  "--bundle", _shown(work_dir("train", settings) / "bundle.joblib"),
                  "--input", _shown(monitor["dataset_dir"]), "--features", _shown(monitor["feature_dir"]),
                  "--output", output]]
+    if mode == "optimize":
+        plan, strategy, models = settings.optimize, work_dir(mode, settings), plan_models(settings, check=False)
+        # 계획 코호트: 학습과 monitor에 쓰지 않은 seed, 고객 ID 접두어, 쿠폰 미발송. 생성 시작 시각은 설정 사본에 적는다.
+        cohort = {**{key: value for key, value in settings.simulator.items() if key not in COUPON_ASSIGN_KEYS},
+                  "seed": plan["seed"], "customers": plan["customers"], "coupon_mode": "none"}
+        extra = ["--assets-root", _shown(_simulator_assets(_absolute(settings.simulator["config"]))),
+                 "--customer-id-prefix", plan["customer_id_prefix"]]
+        return [*_simulate_commands(cohort, plan["dataset_dir"], plan["feature_dir"], strategy / PLAN_SIMULATOR, extra),
+                # 모델 선언에 적을 버전: weekly-plan처럼 새 프로세스에서 Retention 번들을 먼저 읽고 Uplift 공개 API를 부른다
+                [python, _shown(ROOT / "src" / "model_versions.py"),
+                 "--retention-bundle", _shown(models["train"]), "--uplift-model", _shown(models["uplift"]),
+                 "--features", _shown(plan["feature_dir"]), "--ledger", _shown(plan["dataset_dir"]),
+                 "--output", _shown(strategy / PLAN_VERSIONS)],
+                [python, "-m", "final_strategy", "weekly-plan", "--config", _shown(strategy / PLAN_CONFIG),
+                 "--model-declaration-sha256", DECLARATION_SHA, "--output", _shown(strategy / PLAN_OUTPUT)]]
     raise ValueError(mode)
 
 
@@ -468,6 +619,175 @@ def export(mode: str, settings: Settings) -> list[Path]:
     return copied
 
 
+# --- optimize: 계획 입력(final_strategy/weekly_plan_handoff.md) ---
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def plan_models(settings: Settings, check=True) -> dict:
+    """계획에 쓰는 모델: train, uplift, clv가 models/<모듈>/<버전>/에 내보낸 Retention 번들, H-learner, CLV 폴더.
+
+    check이면 weekly-plan이 받는 모델인지 미리 확인한다. 4주 구매액 모델이 없는 CLV 번들(고객 수가 적은 실행)은
+    weekly-plan이 거절하므로, 계획 코호트를 만들기 전에 할 일을 알려 주고 멈춘다.
+    """
+    paths, missing = {}, []
+    for mode, name in PLAN_MODELS.items():
+        folder = settings.models_dir / EXPORTS[mode]["module"] / (_work_version(mode, settings) or "<버전>")
+        paths[mode] = folder if mode == "clv" else folder / name
+        if not (folder / name).is_file():
+            missing.append(f"  {mode}: {_shown(folder / name)}")
+    if not check:
+        return paths
+    if missing:
+        raise MainError("optimize에 쓸 모델이 없다:\n" + "\n".join(missing) + "\n먼저 python src/main.py --mode train, "
+                        "--mode uplift, --mode clv를 실행한다(--mode all은 모두 실행한다).")
+    clv = paths["clv"]
+    try:
+        card = _read_json(clv / "model_card.json")
+        status, policy, files = card["gross_4w"]["status"], card["policy_condition"], list(card["files_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise MainError(f"{_shown(clv / 'model_card.json')}를 읽지 못했다({error!r})") from error
+    if status != "trained":
+        raise MainError(f"CLV 모델에 학습된 4주 구매액 모델이 없다(gross_4w.status: {status}). 계획은 고객별 4주 구매액을 "
+                        "이 모델로 예측한다.\n고객 수가 적으면 4주 안에 구매한 학습 고객이 모자라 이 모델을 학습하지 못한다. "
+                        "simulator.customers를 늘려(확인한 크기는 2,000명) python src/main.py --mode all --overwrite로 "
+                        "다시 만든다.")
+    if policy != "control_no_coupon":
+        raise MainError(f"CLV 모델의 학습 모집단이 control_no_coupon이 아니다({policy}). 계획은 쿠폰을 받지 않은 고객으로 "
+                        "학습한 CLV 모델을 쓴다. clv.population_policy를 control_no_coupon으로 두고 python src/main.py "
+                        "--mode clv --overwrite로 다시 학습한다.")
+    absent = [name for name in files if not (clv / name).is_file()]
+    if absent:
+        raise MainError(f"{_shown(clv)}에 모델 카드가 적은 파일이 없다: {absent}\n"
+                        "python src/main.py --mode clv --overwrite로 다시 만든다.")
+    return paths
+
+
+def _relative(path: Path, folder: Path) -> str:
+    """planning.json과 모델 선언의 경로. 그 파일이 있는 폴더 기준이라 폴더째 옮겨도(Docker의 /app) 그대로 읽힌다."""
+    try:
+        return Path(os.path.relpath(path, folder)).as_posix()
+    except ValueError:   # Windows에서 드라이브가 다르면 절대 경로
+        return str(path)
+
+
+def _write_json(path: Path, value) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_plan_simulator(settings: Settings) -> None:
+    """생성 시작 시각만 optimize.start_at으로 바꾼 simulator.config 사본을 쓴다. 시뮬레이터는 시작 시각을 설정
+    파일에서만 읽는다. 사본의 상대 경로는 원본 기준이 아니게 되므로, 모형 파일은 --assets-root로 원본 기준 폴더를 주고
+    toy의 파일 경로는 절대 경로로 바꾼다(simulator/src/simulate/v4/configuration.py의 load_config)."""
+    import yaml
+
+    source = _absolute(settings.simulator["config"])
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    document.setdefault("simulation", {})["start_at"] = plan_dates(settings.optimize["start_at"])[0].isoformat()
+    toy = document.get("toy") or {}
+    for key, value in toy.items():
+        if key.endswith("_path") and value and not Path(value).expanduser().is_absolute():
+            toy[key] = str(source.parent / value)
+    path = work_dir("optimize", settings) / PLAN_SIMULATOR
+    path.write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def _cohort(dataset_dir: Path, feature_dir: Path, folder: Path) -> dict:
+    """모델 선언의 보호 코호트 하나: 원장 manifest와 Feature 명부의 경로와 SHA-256."""
+    return {"raw_manifest": {"path": _relative(dataset_dir / "raw.manifest.json", folder),
+                             "sha256": _sha256(dataset_dir / "raw.manifest.json")},
+            "feature_store": {"path": _relative(feature_dir / "feature_store.parquet", folder),
+                              "sha256": _sha256(feature_dir / "feature_store.parquet")}}
+
+
+def _write_plan_inputs(settings: Settings) -> str:
+    """모델 선언과 planning.json을 쓰고 선언의 SHA-256을 돌려준다.
+
+    선언은 이 실행이 학습해 models/에 내보낸 파일과 src/model_versions.py가 읽은 버전을 적는다. 보호 코호트는 학습 데이터와,
+    있으면 monitor 데이터다. 이 SHA-256은 계획이 어떤 파일을 썼는지 기록할 뿐 독립된 승인이 아니다
+    (승인 절차는 final_strategy/weekly_plan_handoff.md).
+    """
+    strategy, plan = work_dir("optimize", settings), settings.optimize
+    models = plan_models(settings)
+    try:
+        versions = _read_json(strategy / PLAN_VERSIONS)
+        card = _read_json(models["clv"] / "model_card.json")
+        clv_version = card["model_versions"][card["final_model"]]
+        gross_version = card["gross_4w"]["model_version"]
+        retention, uplift = versions["retention"], versions["uplift"]
+        uplift_feature_set = uplift["version"].split("-purchase28d:")[0]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise MainError(f"모델 선언에 적을 버전을 읽지 못했다({error!r})") from error
+    cohorts = {"training": _cohort(settings.dataset_dir, settings.feature_dir, strategy)}
+    monitor = settings.monitor
+    if (monitor["dataset_dir"] / "raw.manifest.json").is_file() \
+            and (monitor["feature_dir"] / "feature_store.parquet").is_file():
+        cohorts["monitor"] = _cohort(monitor["dataset_dir"], monitor["feature_dir"], strategy)
+    clv = models["clv"]
+    declaration = {"schema_version": 1, "models": {
+        "retention": {"path": _relative(models["train"], strategy), "sha256": _sha256(models["train"]),
+                      "version": retention["version"], "policy_condition": retention["policy_condition"],
+                      "sources": ["training"]},
+        "uplift": {"path": _relative(models["uplift"], strategy), "sha256": _sha256(models["uplift"]),
+                   "version": uplift["version"], "learner": "H-learner", "feature_set": uplift_feature_set,
+                   "sources": ["training"]},
+        # files: 모델 카드와 카드가 적은 모든 파일(CLV 폴더 기준 경로)
+        "clv": {"path": _relative(clv, strategy), "version": clv_version, "gross_4w_version": gross_version,
+                "sources": ["training"],
+                "files": {name: _sha256(clv / name) for name in ("model_card.json", *card["files_sha256"])}},
+    }, "protected_cohorts": cohorts}
+    start, cutoff = plan_dates(plan["start_at"])
+    config = {
+        "schema_version": 1,
+        "features": _relative(plan["feature_dir"], strategy),
+        "raw_dataset": _relative(plan["dataset_dir"], strategy),
+        "cohort": {"seed": plan["seed"], "customer_id_prefix": plan["customer_id_prefix"],
+                   "start_at": start.isoformat(), "as_of_at": cutoff.isoformat()},
+        "model_declaration": PLAN_DECLARATION,
+        "policy": _relative(PLAN_POLICY, strategy),
+        "calibrated_cost": {key: _relative(value, strategy) if isinstance(value, Path) else value
+                            for key, value in PLAN_COST.items()},
+        "budget": {"amount": budget_text(plan["budget"]), **PLAN_BUDGET_UNIT},
+    }
+    _write_json(strategy / PLAN_DECLARATION, declaration)
+    _write_json(strategy / PLAN_CONFIG, config)
+    return _sha256(strategy / PLAN_DECLARATION)
+
+
+def _plan_accepted(settings: Settings) -> bool:
+    """weekly-plan이 계획을 끝까지 쓰고 승인했는가. manifest.json(complete)을 마지막에 쓰고, 보류한 계획(종료 코드 2)도
+    manifest를 쓰므로 budget_summary.json의 accepted_for_planning까지 본다(final_strategy/pipeline.py의 write_outputs)."""
+    output = work_dir("optimize", settings) / PLAN_OUTPUT
+    try:
+        return (_read_json(output / "manifest.json")["status"] == "complete"
+                and _read_json(output / "budget_summary.json")["accepted_for_planning"] is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _plan_summary(settings: Settings) -> str:
+    """승인된 계획의 한 줄 요약(weekly-plan의 budget_summary.json). 금액은 minor 단위이고 모두 예상값이다."""
+    try:
+        summary = _read_json(work_dir("optimize", settings) / PLAN_OUTPUT / "budget_summary.json")
+        amount = lambda key: f"{Decimal(str(summary[key])):.2f}"
+        roi = summary.get("expected_roi")
+        roi = f"{Decimal(str(roi)):.4f}" if roi not in (None, "") else f"없음({summary.get('roi_reason')})"
+        return (f"[optimize] 계획(minor 단위, 예상값): 예산 {summary['official_budget']} 중 계획 한도 "
+                f"{amount('planning_budget')}, 발송 {summary['send_count']}명, 비용 {amount('expected_cost')}, "
+                f"순가치 {amount('expected_net_value')}, ROI {roi}")
+    except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as error:
+        return f"[optimize] 계획 요약을 읽지 못했다({error!r})"
+
+
 def module_environment() -> dict:
     """모듈 명령의 환경. 시뮬레이터 소스와 저장소 루트를 PYTHONPATH 앞에 둔다."""
     environment = dict(os.environ)
@@ -501,25 +821,68 @@ def _check_modes(modes, settings: Settings) -> None:
                                ("monitor", "monitor.output_dir", settings.monitor["output_dir"])):
         if mode in modes and not _real(folder).is_relative_to(_real(RETENTION_PACKAGE)):
             raise MainError(f"{name}는 retention/ 안이어야 한다: {_shown(folder)}. Retention 모듈은 retention/ 안에만 쓴다.")
+    if "optimize" in modes and settings.optimize["budget"] is None:
+        raise MainError("optimize에는 예산이 필요하다. 설정의 optimize.budget에 적거나 --budget으로 준다"
+                        "(minor 단위, 예: --budget 50000000).")
+
+
+def _manifest_metadata(dataset_dir: Path) -> dict:
+    manifest = dataset_dir / "raw.manifest.json"
+    try:
+        return _read_json(manifest)["metadata"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise MainError(f"{_shown(manifest)}를 읽지 못했다({error!r})") from error
+
+
+def _generated_seed(dataset_dir: Path, configured: int, setting: str, label: str, rebuilt: bool) -> tuple:
+    """(생성 seed, 메시지에 쓰는 출처). 이번 실행이 데이터를 새로 만들거나 데이터가 아직 없으면 설정 값이고,
+    아니면 지금 있는 데이터의 manifest에 적힌 seed다."""
+    manifest = dataset_dir / "raw.manifest.json"
+    if rebuilt or not manifest.is_file():
+        return configured, setting
+    try:
+        return _manifest_metadata(dataset_dir)["seed"], f"{label}의 생성 seed({_shown(manifest)})"
+    except KeyError as error:
+        raise MainError(f"{_shown(manifest)}에서 생성 seed를 읽지 못했다({error!r})") from error
 
 
 def _check_seed(modes, settings: Settings) -> None:
-    """monitor가 학습에 쓰지 않은 seed로 평가하는지 확인한다.
+    """monitor와 optimize가 학습에 쓰지 않은 seed로 데이터를 만드는지 확인한다. optimize는 monitor와도 달라야 한다.
 
-    이번 실행이 데이터를 새로 만들지 않으면 지금 있는 학습 데이터의 manifest에 적힌 seed와 비교한다.
+    이번 실행이 데이터를 새로 만들지 않으면 지금 있는 데이터의 manifest에 적힌 seed와 비교한다.
     """
-    if "monitor" not in modes:
+    if "monitor" not in modes and "optimize" not in modes:
         return
-    seed, source = settings.simulator["seed"], "simulator.seed"
-    manifest = settings.dataset_dir / "raw.manifest.json"
-    if "simulate" not in modes and manifest.is_file():
-        try:
-            seed = json.loads(manifest.read_text(encoding="utf-8"))["metadata"]["seed"]
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise MainError(f"{_shown(manifest)}에서 생성 seed를 읽지 못했다({error!r})") from error
-        source = f"학습 데이터의 생성 seed({_shown(manifest)})"
-    if settings.monitor["seed"] == seed:
-        raise MainError(f"monitor.seed는 {source}와 달라야 한다(둘 다 {seed}). 학습에 쓰지 않은 실행으로 평가한다.")
+    training = _generated_seed(settings.dataset_dir, settings.simulator["seed"], "simulator.seed", "학습 데이터",
+                               "simulate" in modes)
+    if "monitor" in modes and settings.monitor["seed"] == training[0]:
+        raise MainError(f"monitor.seed는 {training[1]}와 달라야 한다(둘 다 {training[0]}). "
+                        "학습에 쓰지 않은 실행으로 평가한다.")
+    if "optimize" not in modes:
+        return
+    seed = settings.optimize["seed"]
+    others = [training, (settings.monitor["seed"], "monitor.seed")]
+    if "monitor" not in modes and (settings.monitor["dataset_dir"] / "raw.manifest.json").is_file():
+        others.append(_generated_seed(settings.monitor["dataset_dir"], None, "", "monitor 데이터", False))
+    for other, source in others:
+        if seed == other:
+            raise MainError(f"optimize.seed는 {source}와 달라야 한다(둘 다 {seed}). "
+                            "계획은 학습과 monitor에 쓰지 않은 고객으로 한다.")
+
+
+def _check_plan_cutoff(settings: Settings) -> None:
+    """계획 기준 시점이 학습 데이터의 관측 종료 시각과 같거나 뒤인지 확인한다(학습 데이터가 있을 때)."""
+    if not (settings.dataset_dir / "raw.manifest.json").is_file():
+        return
+    try:
+        end = datetime.fromisoformat(_manifest_metadata(settings.dataset_dir)["observation_end_at"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise MainError(f"{_shown(settings.dataset_dir / 'raw.manifest.json')}에서 관측 종료 시각을 읽지 못했다"
+                        f"({error!r})") from error
+    cutoff = plan_dates(settings.optimize["start_at"])[1]
+    if cutoff < end:
+        raise MainError(f"계획 기준 시점(optimize.start_at의 52주 뒤, {cutoff.isoformat()})이 학습 데이터의 관측 종료 시각"
+                        f"({end.astimezone(KST).isoformat()})보다 앞선다. optimize.start_at을 늦춘다.")
 
 
 def _retention_lock(settings: Settings) -> Path:
@@ -531,12 +894,17 @@ def _retention_lock(settings: Settings) -> Path:
 def _check_inputs(plan, settings: Settings) -> None:
     """실행할 모드가 앞 단계의 결과를 읽을 수 있는지 확인한다. 같은 실행에서 만들 결과는 확인하지 않는다."""
     todo = {mode: keep for mode, keep, _ in plan}
-    if "simulate" not in todo and any(mode in todo for mode in ("train", "uplift", "clv")):
+    if "simulate" not in todo and any(mode in todo for mode in ("train", "uplift", "clv", "optimize")):
         missing = [path for path in (settings.dataset_dir / "raw.sqlite", settings.feature_dir / "feature_store.parquet")
                    if not path.is_file()]
         if missing:
             raise MainError("시뮬레이터 데이터가 없다: " + ", ".join(map(_shown, missing))
                             + "\n먼저 python src/main.py --mode simulate를 실행하거나 설정의 data 경로를 맞춘다.")
+    if "optimize" in todo and "work" not in todo["optimize"]:   # 승인된 계획을 복사만 할 때는 확인하지 않는다
+        if "simulate" not in todo:
+            _check_plan_cutoff(settings)
+        if not any(mode in todo for mode in ("train", "uplift", "clv")):   # 같은 실행에서 학습하면 optimize 직전에 확인한다
+            plan_models(settings)
     bundle = work_dir("train", settings) / "bundle.joblib" if "monitor" in todo else None
     if bundle and "train" not in todo and not bundle.is_file():
         raise MainError(f"Retention 모델이 없다: {_shown(bundle)}\n먼저 python src/main.py --mode train을 실행한다.")
@@ -566,6 +934,8 @@ def finished_parts(mode: str, settings: Settings) -> set:
                 done.add("work")
         except (OSError, ValueError, KeyError, TypeError):
             pass
+    if mode == "optimize" and _plan_accepted(settings):
+        done.add("work")
     # uplift.train(evaluation.csv), clv run(clv_predictions.csv), retention evaluate(ab_test_report.md)는 마지막 파일을
     # 제자리에 바로 쓴다. 쓰다가 멈추면 일부만 쓴 마지막 파일이 남을 수 있어 끝났는지 파일로 알 수 없다. 다시 만든다.
     return done
@@ -573,7 +943,8 @@ def finished_parts(mode: str, settings: Settings) -> set:
 
 def complete(mode: str, settings: Settings) -> bool:
     """이 모드가 끝까지 실행돼 결과가 모두 있는가(--resume이 건너뛰는 조건)."""
-    if not set(PARTS[mode]) - {"work"} <= finished_parts(mode, settings):
+    # optimize는 보류된 계획(weekly-plan 종료 코드 2)도 결과 파일을 남기므로 계획이 승인됐는지까지 본다.
+    if not set(PARTS[mode]) - ({"work"} if mode != "optimize" else set()) <= finished_parts(mode, settings):
         return False
     if mode not in EXPORTS:
         return True
@@ -594,6 +965,20 @@ def built_from(mode: str, settings: Settings) -> dict:
                  "simulator": {key: item for key, item in settings.simulator.items()
                                if key not in ("seed", "customers")},
                  "retention_model_version": _work_version("train", settings)}
+    elif mode == "optimize":
+        # 계획 코호트는 optimize 설정(예산 제외)과 simulator의 생성 조건(seed, 고객 수, 쿠폰 배정 제외)으로 정해진다.
+        # Uplift의 모델 버전(kit36-purchase28d-v1 등)은 학습마다 같아서 모델 파일의 SHA-256을 적는다.
+        section = {key: item for key, item in (sections.get("optimize") or {}).items() if key != "budget"}
+        if "start_at" in section:   # 따옴표 없이 적은 시각은 YAML이 datetime으로 읽는다
+            section["start_at"] = plan_dates(section["start_at"])[0].isoformat()
+        budget = settings.optimize["budget"]
+        hlearner = settings.uplift_dir / PLAN_MODELS["uplift"]
+        value = {"optimize": {**OPTIMIZE_DEFAULTS, **section},
+                 "simulator": {key: settings.simulator[key] for key in ("config", "mode", "weeks")},
+                 "budget": None if budget is None else budget_text(budget),
+                 "retention_model_version": _work_version("train", settings),
+                 "uplift_model_sha256": _sha256(hlearner) if hlearner.is_file() else None,
+                 "clv_model_version": _work_version("clv", settings)}
     else:
         try:   # 학습 데이터의 식별값: 시뮬레이터가 raw.manifest.json에 적은 raw.sqlite의 SHA-256
             manifest = json.loads((settings.dataset_dir / "raw.manifest.json").read_text(encoding="utf-8"))
@@ -691,7 +1076,24 @@ def _plan(modes, settings: Settings, *, overwrite: bool, resume: bool):
     return plan, [mode for mode, _ in skipped]
 
 
+def _failure_hint(mode: str, argv, code: int, settings: Settings):
+    """실패한 모듈 명령 다음에 보여 줄 할 일. 모듈의 오류 메시지는 그대로 두고 덧붙인다."""
+    if mode == "clv" and "--require-gross-4w" in argv:
+        return ("CLV가 4주 구매액 모델을 학습하지 못해 멈췄다면(위 오류의 require_gross_4w) 아무것도 저장하지 않았다. "
+                "고객이 수백 명인 실행은 학습 분할의 구매 고객이 모자라므로 config의 clv.final_model과 "
+                "clv.gross_4w_final_model을 auto로 둔다(config/readme.md).")
+    if mode == "optimize" and argv[1:4] == ["-m", "final_strategy", "weekly-plan"] and code == 2:
+        output = work_dir(mode, settings) / PLAN_OUTPUT
+        return (f"weekly-plan이 계획을 보류했다(accepted_for_planning: false). 이유는 {_shown(output)}의 "
+                "budget_summary.json과 manifest.json에 있다. results/에는 복사하지 않았다.")
+    return None
+
+
 def _run_mode(mode: str, keep, record, settings: Settings, again: bool, runner) -> int:
+    if mode == "optimize" and "work" not in keep:
+        # 같은 실행에서 학습한 모델도 이전 결과를 지우거나 계획 코호트를 만들기 전에 확인한다.
+        _check_plan_cutoff(settings)
+        plan_models(settings)
     if not keep:
         _save_state(settings, mode)   # 지우고 다시 만드는 단계의 이전 기록은 지운다
     for path in _removal_plan(mode, settings, keep) if again else []:
@@ -703,14 +1105,25 @@ def _run_mode(mode: str, keep, record, settings: Settings, again: bool, runner) 
     for part in ("dataset", "features", "work"):
         if part in keep:
             folder = folders.get(part) or work_dir(mode, settings)
-            print(KEPT[part].format(mode=mode, folder=_shown(folder)), flush=True)
+            message = KEPT["plan" if mode == "optimize" and part == "work" else part]
+            print(message.format(mode=mode, folder=_shown(folder)), flush=True)
+    if mode == "optimize" and "work" not in keep:
+        work_dir(mode, settings).mkdir(parents=True, exist_ok=True)
     for part, argv in zip(PARTS[mode], commands(mode, settings)):
         if part in keep:
             continue
+        if mode == "optimize" and part == "dataset":
+            _write_plan_simulator(settings)
+        if DECLARATION_SHA in argv:   # 모델 버전을 읽은 뒤에 선언을 쓰고 그 SHA-256을 weekly-plan에 준다
+            digest = _write_plan_inputs(settings)
+            argv = [digest if item == DECLARATION_SHA else item for item in argv]
         print(f"[{mode}] $ {_command_text(argv)}", flush=True)
         code = runner(argv)
         if code:
             print(f"[{mode}] 실패(종료 코드 {code}): {_command_text(argv)}", file=sys.stderr)
+            hint = _failure_hint(mode, argv, code, settings)
+            if hint:
+                print(f"[{mode}] {hint}", file=sys.stderr)
             return code
         if part == "dataset":   # 피처에서 멈춰도 --resume이 남길 데이터셋이 무엇으로 만들어졌는지 안다
             current = built_from(mode, settings)
@@ -721,6 +1134,8 @@ def _run_mode(mode: str, keep, record, settings: Settings, again: bool, runner) 
         if mode == "clv":
             copied.append(settings.results_dir / "clv_predictions.csv")
         print(f"[{mode}] 결과:\n" + "\n".join("  " + _shown(path) for path in copied), flush=True)
+        if mode == "optimize":
+            print(_plan_summary(settings), flush=True)
         if mode == "train":
             extra["model_version"] = _work_version(mode, settings)
     built = built_from(mode, settings)
@@ -756,12 +1171,9 @@ def run(modes, settings: Settings, *, overwrite=False, resume=False, dry_run=Fal
 
 def _budget(text: str) -> Decimal:
     try:
-        value = Decimal(text)
-    except InvalidOperation:
-        raise argparse.ArgumentTypeError("예산은 숫자여야 한다") from None
-    if not value.is_finite() or value <= 0:
-        raise argparse.ArgumentTypeError("예산은 0보다 커야 한다")
-    return value
+        return parse_budget(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"예산은 0보다 큰 숫자여야 한다: {error}") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -769,7 +1181,9 @@ def build_parser() -> argparse.ArgumentParser:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", required=True, choices=(*MODES, "all"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="기본값: config/config.yaml")
-    parser.add_argument("--budget", type=_budget, help="optimize의 총예산")
+    parser.add_argument("--budget", type=_budget,
+                        help="optimize의 총예산(설정의 optimize.budget). 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, "
+                             "통화 SOURCE_UNSPECIFIED)다. 예: 50000000은 표시 단위 500,000이다")
     again = parser.add_mutually_exclusive_group()
     again.add_argument("--resume", action="store_true",
                        help="끝난 단계는 건너뛰고, 끝나지 않은 단계부터 다시 만든다. 끝난 단계의 설정이나 데이터가 "
@@ -791,23 +1205,20 @@ def main(argv=None, runner=run_command) -> int:
     args = parser.parse_args(argv)
     if args.mode not in ("simulate", "all") and (args.customers is not None or args.seed is not None):
         parser.error("--customers와 --seed는 simulate(또는 all)에서만 쓴다")
-    if args.mode != "optimize" and args.budget is not None:
-        parser.error("--budget은 optimize에서만 쓴다")
-    if args.mode == "optimize":
-        if args.budget is None:
-            parser.error("optimize에는 --budget이 필요하다")
-        print(OPTIMIZE_NOT_CONNECTED, file=sys.stderr)
-        return NOT_CONNECTED
+    if args.mode not in ("optimize", "all") and args.budget is not None:
+        parser.error("--budget은 optimize(또는 all)에서만 쓴다")
+    modes = (args.mode,)
     try:
-        settings = load_settings(args.config, customers=args.customers, seed=args.seed,
-                                 models_dir=args.models_dir, results_dir=args.results_dir)
-        code = run(PIPELINE if args.mode == "all" else (args.mode,), settings, overwrite=args.overwrite,
-                   resume=args.resume, dry_run=args.dry_run, runner=runner)
+        settings = load_settings(args.config, customers=args.customers, seed=args.seed, models_dir=args.models_dir,
+                                 results_dir=args.results_dir, budget=args.budget)
+        if args.mode == "all":   # 예산(설정의 optimize.budget이나 --budget)이 있으면 optimize까지
+            modes = (*PIPELINE, "optimize") if settings.optimize["budget"] is not None else PIPELINE
+        code = run(modes, settings, overwrite=args.overwrite, resume=args.resume, dry_run=args.dry_run, runner=runner)
     except MainError as error:
         print(error, file=sys.stderr)
         return 1
-    if code == 0 and args.mode == "all" and not args.dry_run:
-        print("[optimize] 연결되지 않아 실행하지 않았다. 이유: python src/main.py --mode optimize --budget <예산>")
+    if code == 0 and args.mode == "all" and "optimize" not in modes:
+        print(OPTIMIZE_SKIPPED)
     return code
 
 

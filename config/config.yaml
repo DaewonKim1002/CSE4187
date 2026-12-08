@@ -1,6 +1,6 @@
 # 전 모듈 공용 설정. `python src/main.py --mode ...`가 이 파일을 읽고, 각 모듈에도 `--config config/config.yaml`로 넘긴다.
 # 우선순위: 명령행 인자 > 이 파일 > 코드 기본값. 경로는 저장소 루트 기준이다.
-# 각 모듈은 `data`와 자기 섹션만 읽는다. `simulator`, `monitor`, `outputs`는 src/main.py가 읽는다. 설명은 config/readme.md.
+# 각 모듈은 `data`와 자기 섹션만 읽는다. `simulator`, `monitor`, `optimize`, `outputs`는 src/main.py가 읽는다. 설명은 config/readme.md.
 
 data:                              # 시뮬레이터 실행 하나의 출력. 모든 모듈이 같은 실행을 읽는다
   dataset_dir: data/dataset        # raw.sqlite, raw.manifest.json (v4 generate --output)
@@ -20,6 +20,16 @@ monitor:                           # python src/main.py --mode monitor. 학습�
   dataset_dir: data/monitor/dataset
   feature_dir: data/monitor/features
   output_dir: retention/artifacts/monitor   # retention evaluate의 출력. Retention은 retention/ 안에만 쓴다
+
+optimize:                          # python src/main.py --mode optimize. 학습과 monitor에 쓰지 않은 계획 코호트로 Final Strategy 계획을 만든다
+  seed: 44                         # simulator.seed, monitor.seed와 달라야 한다. 쿠폰 미발송(none), 104주로 만든다
+  customers: 20000
+  customer_id_prefix: PLAN         # 계획 코호트의 고객 ID 접두어(PLAN-0000001)
+  start_at: "2026-01-05T00:00:00+09:00"   # 생성 시작(서울 월요일 0시). 계획 기준 시점은 52주 뒤이고 학습 데이터의 관측 종료 뒤여야 한다
+  dataset_dir: data/plan/dataset
+  feature_dir: data/plan/features
+  budget: "50000000"               # 총예산. 시뮬레이터 금액의 최소 단위(minor, 0.01)라 표시 단위로 500,000이다. 따옴표로 감싼다.
+                                   # --budget이 우선한다. 이 항목을 지우면 --mode all은 optimize를 빼고 실행한다
 
 outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
   models_dir: models               # models/<모듈>/<모델 버전>/
@@ -90,7 +100,9 @@ clv:                               # python -m clv train --config config/config.
   gg_penalizer: 0.0
   bgnbd_sensitivity_penalizers: [0.0, 0.001, 0.01, 0.1]
   selection_metric: rmse
-  final_model: auto                # auto 또는 baseline, bgnbd_gg, xgboost, xgboost_two_part
+  # 최종 52주 모델과 4주 구매액 모델은 Final Strategy 계획에 쓰는 계열로 고정한다(CLV 담당 결정). auto는 자동 선택이다.
+  # 고객이 수백 명인 실행은 auto로 둔다. 두 파트 XGBoost와 4주 모델은 학습 분할에 구매 고객이 20명 이상 있어야 학습된다.
+  final_model: xgboost_two_part    # auto 또는 baseline, bgnbd_gg, xgboost, xgboost_two_part
   final_tie_bootstrap: 2000
   xgb_grid:
     objective: ["reg:squarederror", "reg:tweedie"]
@@ -118,7 +130,7 @@ clv:                               # python -m clv train --config config/config.
     max_depth: [3, 5]
     min_child_weight: [1, 5]
     learning_rate: [0.05]
-  gross_4w_final_model: auto       # auto 또는 4주 후보 이름
+  gross_4w_final_model: xgboost_gross_4w   # auto 또는 4주 후보 이름. auto가 아니면 src/main.py가 --require-gross-4w를 붙인다
   gross_4w_cv_folds: 5
   gross_4w_cv_repeats: 3
   gross_4w_bootstrap: 1000
