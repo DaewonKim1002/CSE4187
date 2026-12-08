@@ -31,8 +31,8 @@ python -m clv run         --config config/config.yaml
   `gross_4w_final_model: xgboost_gross_4w`다. 최종 전략의 계획이 쓰는 모델 계열로 고정했다(코드 기본값은 둘 다 `auto`).
   두 모델은 학습 분할에 구매 고객이 20명 이상 있어야 학습되므로, 고객이 수백 명인 실행은 둘 다 `auto`로 둔다.
   `gross_4w_final_model`이 `auto`가 아니면 `src/main.py`가 `clv run`에 `--require-gross-4w`를 붙여, 4주 모델을 학습하지
-  못한 CLV는 아무것도 저장하지 않고 멈춘다. 이 고정 때문에 `clv/tests/test_shared_config.py`의 코드 기본값 비교 테스트는
-  이 두 값에서 실패한다. `retention` 섹션은 기존 `retention/config.yaml`의 값이다. 값을 바꾸면 그 모듈의 다음 학습부터 적용된다.
+  못한 CLV는 아무것도 저장하지 않고 멈춘다. `clv/tests/test_shared_config.py`는 이 두 값만 코드 기본값과 다른 것을
+  확인한다. `retention` 섹션은 기존 `retention/config.yaml`의 값이다. 값을 바꾸면 그 모듈의 다음 학습부터 적용된다.
 - 각 모듈은 `data`와 자기 섹션만 읽는다. Uplift와 CLV는 자기 섹션에 모르는 항목이 있으면 멈춘다. `src/main.py`도 `simulator`,
   `monitor`, `optimize`, `outputs`에 모르는 항목이나 값이 빈 항목(`null`)이 있으면 멈춘다. 기본값을 쓰려면 항목을 지운다.
 - `optimize.budget`은 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 `SOURCE_UNSPECIFIED`)로 적은 총예산이다.
