@@ -8,8 +8,10 @@
     python src/main.py --mode optimize    # 계획 코호트 생성, 학습한 모델로 Final Strategy 계획(weekly-plan)
     python src/main.py --mode all         # simulate, train, uplift, clv, monitor, 예산이 있으면 optimize 순서
 
-optimize의 예산은 설정의 optimize.budget이나 --budget(우선)으로 준다. 시뮬레이터 금액의 최소 단위(minor, 단위 0.01,
-통화 SOURCE_UNSPECIFIED)다. 예: 50000000은 표시 단위 500,000이다. 예산이 어디에도 없으면 all은 optimize를 빼고 실행한다.
+optimize의 총예산은 --budget > 설정의 optimize.budget(총예산) > optimize.budget_per_customer x optimize.customers
+순서로 정한다. 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 SOURCE_UNSPECIFIED)다. 예: 50000000은 표시 단위
+500,000이다. 기본 설정은 고객 1명당 27.60238이라 계획 코호트 10,000명이면 276023.8이다. 세 곳 어디에도 예산이 없으면
+all은 optimize를 빼고 실행한다.
 
 이미 결과가 있으면 실행하지 않는다. --resume은 끝난 단계를 건너뛰고 이어서 실행하고, --overwrite는 지우고 다시 만든다.
 끝난 단계마다 무엇으로 만들었는지(설정과 데이터)를 <results_dir>/pipeline_state.json에 적는다. --resume은 끝난 단계의
@@ -36,7 +38,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, Inexact, InvalidOperation, localcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,16 +71,19 @@ MONITOR_DEFAULTS = {
 }
 OUTPUT_DEFAULTS = {"models_dir": "models", "results_dir": "results"}
 # optimize는 학습과 monitor에 쓰지 않은 계획 코호트를 새로 만들어(쿠폰 미발송, 104주) 학습한 모델로 Final Strategy의
-# weekly-plan을 실행한다. 나머지 생성 조건(simulator.config, mode, weeks)은 simulator와 같다. budget은 기본값이 없다.
+# weekly-plan을 실행한다. 나머지 생성 조건(simulator.config, mode, weeks)은 simulator와 같다.
+# 예산(budget, budget_per_customer)은 기본값이 없다. 항목이 없으면 예산도 없다.
 OPTIMIZE_DEFAULTS = {
-    "seed": 44,
-    "customers": 20000,
+    "seed": 49,          # retention/readme.md의 기존 대표 모델이 학습(42, 44, 45, 47, 48)과 독립 평가(43, 46)에 쓴 seed를 피한다
+    "customers": 10000,  # weekly-plan은 코호트 전체를 MILP 하나로 30초 안에 풀어야 승인한다. 10,000명은 확인된 크기다
     "customer_id_prefix": "PLAN",
     "start_at": "2026-01-05T00:00:00+09:00",   # Final Strategy 담당자가 확인한 값. 계획 기준 시점은 52주 뒤(2027-01-04)
     "dataset_dir": "data/plan/dataset",
     "feature_dir": "data/plan/features",
 }
-OPTIMIZE_KEYS = (*OPTIMIZE_DEFAULTS, "budget")
+BUDGET_KEYS = ("budget", "budget_per_customer")   # 총예산, 고객 1명당 예산(optimize.customers를 곱한다)
+OPTIMIZE_KEYS = (*OPTIMIZE_DEFAULTS, *BUDGET_KEYS)
+PLAN_TIME_LIMIT = 30   # final_strategy/weekly_v2.py의 SOLVER(SolverConfig(time_limit=30)). 넘기면 계획을 보류한다
 
 # --- Final Strategy 계획(final_strategy/weekly_plan_handoff.md) ---
 KST = timezone(timedelta(hours=9))
@@ -176,14 +181,19 @@ KEPT = {"dataset": "[{mode}] 끝난 데이터셋을 그대로 쓴다: {folder}",
         "work": "[{mode}] 학습이 끝난 작업 폴더에서 결과만 복사한다: {folder}",
         "plan": "[{mode}] 승인된 계획에서 결과만 복사한다: {folder}"}
 # 예산이 없어 --mode all이 optimize를 빼고 실행했을 때 알리는 줄. CI가 이 줄을 찾는다(.github/workflows/smoke.yml).
-OPTIMIZE_SKIPPED = ("[optimize] 예산이 없어 실행하지 않았다. 설정의 optimize.budget에 적거나 "
-                    "python src/main.py --mode optimize --budget <예산>으로 실행한다")
+OPTIMIZE_SKIPPED = ("[optimize] 예산이 없어 실행하지 않았다. 설정의 optimize.budget_per_customer(고객 1명당)나 "
+                    "optimize.budget(총예산)에 적거나 python src/main.py --mode optimize --budget <총예산>으로 실행한다")
+# 계획을 승인한 뒤 요약 다음에 알리는 줄. 모델 선언과 그 SHA-256은 이 실행이 스스로 쓰고 넘긴다.
+PLAN_NOTICE = ("[optimize] 모델 선언(results/strategy/model_declaration.json)은 이 실행이 학습한 모델로 직접 쓰고 그 SHA-256을 "
+               "스스로 넘겼다. 독립된 승인이 아니다. weekly-plan의 모델 확인은 그대로 했고, 계획은 발송을 승인하지 않는다"
+               "(dispatch_authorized: {dispatch}).")
 
 # 실행 기록(pipeline_state.json)에 적는 값과 --resume이 바뀐 것을 알릴 때의 이름.
 CHANGE_LABELS = {"simulator": "simulator 설정", "monitor": "monitor 설정", "data": "data 설정",
                  "dataset_sha256": "학습 데이터(raw.sqlite)", "retention": "retention 설정", "uplift": "uplift 설정",
-                 "clv": "clv 설정", "retention_model_version": "Retention 모델 버전", "optimize": "optimize 설정",
-                 "budget": "예산", "uplift_model_sha256": "Uplift 모델(hlearner.pkl)", "clv_model_version": "CLV 모델 버전"}
+                 "clv": "clv 설정", "retention_model_version": "Retention 모델 버전",
+                 "optimize": "optimize 설정(계획 코호트)", "budget": "예산(총액)",
+                 "uplift_model_sha256": "Uplift 모델(hlearner.pkl)", "clv_model_version": "CLV 모델 버전"}
 MODULE_SECTIONS = {"train": "retention", "uplift": "uplift", "clv": "clv"}
 # 데이터셋과 피처를 정하는 값
 DATA_KEYS = {"simulate": ("simulator",), "monitor": ("monitor", "simulator"), "optimize": ("optimize", "simulator")}
@@ -204,7 +214,7 @@ class Settings:
     retention_dir: Path | None
     uplift_dir: Path
     monitor: dict
-    optimize: dict   # budget은 Decimal이거나 None(설정에도 명령행에도 없음)
+    optimize: dict   # budget은 이번 실행의 총예산(Decimal)이거나 None, budget_source는 그 출처
     models_dir: Path
     results_dir: Path
     sections: dict   # 설정 파일의 data, monitor, optimize, retention, uplift, clv 섹션 그대로. 파일에 없는 섹션은 키가 없다
@@ -266,6 +276,23 @@ def budget_text(amount: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def _total_budget(optimize: dict, budget) -> tuple:
+    """(총예산, 출처). --budget > optimize.budget > optimize.budget_per_customer x optimize.customers 순서다.
+    곱은 반올림하지 않은 정확한 값이다. 어디에도 없으면 (None, None)."""
+    if budget is not None:
+        return budget, "--budget"
+    if "budget" in optimize:
+        return optimize["budget"], "optimize.budget"
+    per_customer = optimize.get("budget_per_customer")
+    if per_customer is None:
+        return None, None
+    customers = optimize["customers"]
+    digits = len(per_customer.as_tuple().digits) + len(str(customers)) + 1
+    with localcontext(Context(prec=digits, traps=[Inexact])):
+        total = per_customer * customers
+    return total, (f"optimize.budget_per_customer {budget_text(per_customer)} x optimize.customers {customers}")
+
+
 def plan_dates(start_at) -> tuple[datetime, datetime]:
     """optimize.start_at(서울 월요일 0시)과 계획 기준 시점(52주 뒤)."""
     try:
@@ -320,14 +347,13 @@ def load_settings(config_path=DEFAULT_CONFIG, *, customers=None, seed=None, mode
     if plan_dates(optimize["start_at"])[1] < COST_FROZEN_AT:
         raise MainError(f"optimize.start_at의 52주 뒤(계획 기준 시점)가 비용 동결 시각 {COST_FROZEN_AT.isoformat()}보다 "
                         f"앞선다: {optimize['start_at']}")
-    if "budget" in optimize:
-        try:
-            optimize["budget"] = parse_budget(optimize["budget"])
-        except ValueError as error:
-            raise MainError(f"optimize.budget: {error}") from None
-    if budget is not None:
-        optimize["budget"] = budget
-    optimize.setdefault("budget", None)
+    for key in BUDGET_KEYS:
+        if key in optimize:
+            try:
+                optimize[key] = parse_budget(optimize[key])
+            except ValueError as error:
+                raise MainError(f"optimize.{key}: {error}") from None
+    optimize["budget"], optimize["budget_source"] = _total_budget(optimize, budget)
     outputs = {**OUTPUT_DEFAULTS, **_section(document, "outputs", OUTPUT_DEFAULTS)}
     for key, value in (("models_dir", models_dir), ("results_dir", results_dir)):
         if value is not None:
@@ -774,18 +800,26 @@ def _plan_accepted(settings: Settings) -> bool:
         return False
 
 
+def _budget_line(settings: Settings) -> str:
+    """이번 계획의 총예산과 그 출처(--budget, optimize.budget, optimize.budget_per_customer x optimize.customers)."""
+    plan = settings.optimize
+    return f"[optimize] 총예산 {budget_text(plan['budget'])}(minor 단위, {plan['budget_source']})"
+
+
 def _plan_summary(settings: Settings) -> str:
-    """승인된 계획의 한 줄 요약(weekly-plan의 budget_summary.json). 금액은 minor 단위이고 모두 예상값이다."""
+    """승인된 계획의 요약(weekly-plan의 budget_summary.json)과 승인이 아니라는 알림. 금액은 minor 단위의 예상값이다."""
     try:
         summary = _read_json(work_dir("optimize", settings) / PLAN_OUTPUT / "budget_summary.json")
         amount = lambda key: f"{Decimal(str(summary[key])):.2f}"
         roi = summary.get("expected_roi")
         roi = f"{Decimal(str(roi)):.4f}" if roi not in (None, "") else f"없음({summary.get('roi_reason')})"
-        return (f"[optimize] 계획(minor 단위, 예상값): 예산 {summary['official_budget']} 중 계획 한도 "
+        line = (f"[optimize] 계획(minor 단위, 예상값): 예산 {summary['official_budget']} 중 계획 한도 "
                 f"{amount('planning_budget')}, 발송 {summary['send_count']}명, 비용 {amount('expected_cost')}, "
                 f"순가치 {amount('expected_net_value')}, ROI {roi}")
+        dispatch = json.dumps(summary.get("dispatch_authorized"))
     except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as error:
-        return f"[optimize] 계획 요약을 읽지 못했다({error!r})"
+        line, dispatch = f"[optimize] 계획 요약을 읽지 못했다({error!r})", "읽지 못함"
+    return line + "\n" + PLAN_NOTICE.format(dispatch=dispatch)
 
 
 def module_environment() -> dict:
@@ -822,8 +856,9 @@ def _check_modes(modes, settings: Settings) -> None:
         if mode in modes and not _real(folder).is_relative_to(_real(RETENTION_PACKAGE)):
             raise MainError(f"{name}는 retention/ 안이어야 한다: {_shown(folder)}. Retention 모듈은 retention/ 안에만 쓴다.")
     if "optimize" in modes and settings.optimize["budget"] is None:
-        raise MainError("optimize에는 예산이 필요하다. 설정의 optimize.budget에 적거나 --budget으로 준다"
-                        "(minor 단위, 예: --budget 50000000).")
+        raise MainError("optimize에는 예산이 필요하다(minor 단위). 다음 중 하나로 준다: --budget <총예산>"
+                        "(예: --budget 50000000), 설정의 optimize.budget(총예산), 설정의 optimize.budget_per_customer"
+                        "(고객 1명당 예산. optimize.customers를 곱한다).")
 
 
 def _manifest_metadata(dataset_dir: Path) -> dict:
@@ -968,7 +1003,8 @@ def built_from(mode: str, settings: Settings) -> dict:
     elif mode == "optimize":
         # 계획 코호트는 optimize 설정(예산 제외)과 simulator의 생성 조건(seed, 고객 수, 쿠폰 배정 제외)으로 정해진다.
         # Uplift의 모델 버전(kit36-purchase28d-v1 등)은 학습마다 같아서 모델 파일의 SHA-256을 적는다.
-        section = {key: item for key, item in (sections.get("optimize") or {}).items() if key != "budget"}
+        # 예산 항목은 빼고 실제로 쓴 총예산(budget)만 적는다. 어느 예산 항목을 바꿔도 "예산"으로 알린다.
+        section = {key: item for key, item in (sections.get("optimize") or {}).items() if key not in BUDGET_KEYS}
         if "start_at" in section:   # 따옴표 없이 적은 시각은 YAML이 datetime으로 읽는다
             section["start_at"] = plan_dates(section["start_at"])[0].isoformat()
         budget = settings.optimize["budget"]
@@ -1084,8 +1120,17 @@ def _failure_hint(mode: str, argv, code: int, settings: Settings):
                 "clv.gross_4w_final_model을 auto로 둔다(config/readme.md).")
     if mode == "optimize" and argv[1:4] == ["-m", "final_strategy", "weekly-plan"] and code == 2:
         output = work_dir(mode, settings) / PLAN_OUTPUT
-        return (f"weekly-plan이 계획을 보류했다(accepted_for_planning: false). 이유는 {_shown(output)}의 "
+        hint = (f"weekly-plan이 계획을 보류했다(accepted_for_planning: false). 이유는 {_shown(output)}의 "
                 "budget_summary.json과 manifest.json에 있다. results/에는 복사하지 않았다.")
+        try:
+            status = _read_json(output / "budget_summary.json")["status"]
+        except (OSError, ValueError, KeyError, TypeError):
+            status = None
+        if isinstance(status, str) and status.startswith("limit_"):
+            hint += (f"\n[{mode}] 상태 {status}: MILP가 {PLAN_TIME_LIMIT}초 제한 안에 최적임을 증명하지 못했다. 계획 코호트가 "
+                     "클수록 오래 걸린다. optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite로 "
+                     "다시 만든다(확인된 크기는 10,000명).")
+        return hint
     return None
 
 
@@ -1109,6 +1154,7 @@ def _run_mode(mode: str, keep, record, settings: Settings, again: bool, runner) 
             print(message.format(mode=mode, folder=_shown(folder)), flush=True)
     if mode == "optimize" and "work" not in keep:
         work_dir(mode, settings).mkdir(parents=True, exist_ok=True)
+        print(_budget_line(settings), flush=True)
     for part, argv in zip(PARTS[mode], commands(mode, settings)):
         if part in keep:
             continue
@@ -1152,6 +1198,8 @@ def run(modes, settings: Settings, *, overwrite=False, resume=False, dry_run=Fal
         _check_seed(modes, settings)
         for mode in modes:
             print(f"[{mode}]")
+            if mode == "optimize":
+                print("  " + _budget_line(settings).removeprefix("[optimize] "))
             for argv in commands(mode, settings):
                 print("  $ " + _command_text(argv))
             for path in outputs(mode, settings):
@@ -1182,8 +1230,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", required=True, choices=(*MODES, "all"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="기본값: config/config.yaml")
     parser.add_argument("--budget", type=_budget,
-                        help="optimize의 총예산(설정의 optimize.budget). 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, "
-                             "통화 SOURCE_UNSPECIFIED)다. 예: 50000000은 표시 단위 500,000이다")
+                        help="optimize의 총예산. 설정의 optimize.budget과 optimize.budget_per_customer(고객 1명당)보다 "
+                             "우선한다. 시뮬레이터 금액의 최소 단위(minor, 단위 0.01, 통화 SOURCE_UNSPECIFIED)다. "
+                             "예: 50000000은 표시 단위 500,000이다")
     again = parser.add_mutually_exclusive_group()
     again.add_argument("--resume", action="store_true",
                        help="끝난 단계는 건너뛰고, 끝나지 않은 단계부터 다시 만든다. 끝난 단계의 설정이나 데이터가 "
@@ -1211,7 +1260,7 @@ def main(argv=None, runner=run_command) -> int:
     try:
         settings = load_settings(args.config, customers=args.customers, seed=args.seed, models_dir=args.models_dir,
                                  results_dir=args.results_dir, budget=args.budget)
-        if args.mode == "all":   # 예산(설정의 optimize.budget이나 --budget)이 있으면 optimize까지
+        if args.mode == "all":   # 총예산(--budget, optimize.budget, optimize.budget_per_customer)이 있으면 optimize까지
             modes = (*PIPELINE, "optimize") if settings.optimize["budget"] is not None else PIPELINE
         code = run(modes, settings, overwrite=args.overwrite, resume=args.resume, dry_run=args.dry_run, runner=runner)
     except MainError as error:

@@ -67,13 +67,16 @@ class Modules:
 
     실제 모듈처럼 시뮬레이터, retention train, uplift.train, weekly-plan은 비어 있지 않은 출력 폴더에 쓰지 않는다.
     fail은 명령 이름이나 (명령 이름, 출력 폴더)다. 실패하는 명령은 partial의 파일만 출력 폴더에 쓰고 7로 끝난다.
-    gross는 clv run이 모델 카드에 적는 4주 모델 상태, accepted는 weekly-plan의 계획 승인 여부(아니면 2로 끝난다)다.
+    gross는 clv run이 모델 카드에 적는 4주 모델 상태, accepted는 weekly-plan의 계획 승인 여부(아니면 2로 끝난다),
+    status는 weekly-plan이 budget_summary.json에 적는 상태(보류 이유)다.
     weekly-plan은 실제 명령처럼 --model-declaration-sha256이 선언 파일의 SHA-256과 다르면 1로 끝난다.
     """
 
-    def __init__(self, tmp_path, fail=None, skip=(), partial=(), version="abc123", gross="trained", accepted=True):
+    def __init__(self, tmp_path, fail=None, skip=(), partial=(), version="abc123", gross="trained", accepted=True,
+                 status=None):
         self.tmp_path, self.fail, self.skip, self.partial, self.version = tmp_path, fail, skip, partial, version
         self.gross, self.accepted = gross, accepted
+        self.status = status or ("optimal_numeric" if accepted else "objective_hold")
         self.calls = []
 
     def __call__(self, argv):
@@ -143,7 +146,8 @@ class Modules:
         if output.exists() or hashlib.sha256(declaration.read_bytes()).hexdigest() != digest:
             return 1
         amount = planning["budget"]["amount"]
-        summary = {"accepted_for_planning": self.accepted, "official_budget": amount, "planning_budget": amount,
+        summary = {"accepted_for_planning": self.accepted, "status": self.status, "dispatch_authorized": False,
+                   "official_budget": amount, "planning_budget": amount,
                    "send_count": 3, "expected_cost": "300", "expected_net_value": "900", "expected_roi": "3"}
         self._write({output / name: text for name, text in {
             "segments_6plus.csv": "customer_id,priority_score\n", "segments_6plus_summary.csv": "segment_id\n",
@@ -179,10 +183,15 @@ def test_shared_config_sections_equal_code_defaults():
     assert document["simulator"] == M.SIMULATOR_DEFAULTS
     assert document["outputs"] == M.OUTPUT_DEFAULTS
     assert document["monitor"] == M.MONITOR_DEFAULTS
-    # 예산만 코드 기본값이 없다. 공용 설정은 과제의 예시 예산을 정확한 십진수 문자열로 적는다.
-    assert document["optimize"] == {**M.OPTIMIZE_DEFAULTS, "budget": "50000000"}
+    # 예산만 코드 기본값이 없다. 공용 설정은 Final Strategy가 확인한 고객 1명당 예산을 정확한 십진수 문자열로 적고,
+    # 총예산(budget)은 주석으로만 보여 준다. 총예산은 1명당 예산 x 계획 코호트 고객 수(10,000명)다.
+    assert document["optimize"] == {**M.OPTIMIZE_DEFAULTS, "budget_per_customer": "27.60238"}
+    assert '# budget: "50000000"' in SHARED.read_text(encoding="utf-8")
+    assert (M.OPTIMIZE_DEFAULTS["seed"], M.OPTIMIZE_DEFAULTS["customers"]) == (49, 10000)
     settings = M.load_settings(SHARED)
-    assert settings.optimize["budget"] == M.Decimal("50000000")
+    assert settings.optimize["budget"] == M.Decimal("276023.8")
+    assert M.budget_text(settings.optimize["budget"]) == "276023.8"
+    assert settings.optimize["budget_source"] == "optimize.budget_per_customer 27.60238 x optimize.customers 10000"
     assert settings.optimize["dataset_dir"] == ROOT / "data/plan/dataset"
     assert settings.dataset_dir == ROOT / "data/dataset" and settings.feature_dir == ROOT / "data/features"
     assert settings.models_dir == ROOT / "models" and settings.results_dir == ROOT / "results"
@@ -238,6 +247,10 @@ def test_sections_missing_from_an_old_config_use_defaults(tmp_path):
     ({"optimize": {"budget": "50,000,000"}}, "optimize.budget: 숫자가 아니다"),
     ({"optimize": {"budget": "0"}}, "optimize.budget: 0보다 커야 한다"),
     ({"optimize": {"budget": "NaN"}}, "optimize.budget: 0보다 커야 한다"),
+    ({"optimize": {"budget_per_customer": None}}, "optimize 설정에 값이 비어"),
+    ({"optimize": {"budget_per_customer": 27.60238}}, r"optimize\.budget_per_customer: 따옴표 없는 소수\(27\.60238\)"),
+    ({"optimize": {"budget_per_customer": "-1"}}, "optimize.budget_per_customer: 0보다 커야 한다"),
+    ({"optimize": {"budget_per_customer": "27,6"}}, "optimize.budget_per_customer: 숫자가 아니다"),
     ({"uplift": {"output_dir": None}}, "uplift.output_dir가 비어 있다"),
     ({"retention": ["output_dir"]}, "retention 섹션은"),
 ])
@@ -399,7 +412,7 @@ def test_commands_for_the_shared_config_are_the_documented_module_commands():
          "--predictions", path("results/clv_predictions.csv"), "--require-gross-4w"]]
     generate, validate, features, versions, plan = (argv[1:] for argv in M.commands("optimize", settings))
     assert generate == ["-m", "cli", "v4", "generate", "--config", path("results/strategy/planning_simulator.yaml"),
-                        "--mode", "full", "--n-customers", "20000", "--weeks", "104", "--seed", "44",
+                        "--mode", "full", "--n-customers", "10000", "--weeks", "104", "--seed", "49",
                         "--coupon-mode", "none", "--assets-root", path("simulator/src/simulate/v4/config"),
                         "--customer-id-prefix", "PLAN", "--output", path("data/plan/dataset")]
     assert validate == ["-m", "cli", "v4", "validate", "--data", path("data/plan/dataset/raw.sqlite")]
@@ -900,7 +913,7 @@ def test_all_with_a_configured_budget_plans_last_with_the_trained_models(tmp_pat
     planning = json.loads((strategy / "planning.json").read_text(encoding="utf-8"))
     assert planning["budget"] == {"amount": "55204.76", "currency": "SOURCE_UNSPECIFIED", "amount_unit": "0.01",
                                   "input_unit": "minor"}
-    assert planning["cohort"] == {"seed": 44, "customer_id_prefix": "PLAN", "start_at": "2026-01-05T00:00:00+09:00",
+    assert planning["cohort"] == {"seed": 49, "customer_id_prefix": "PLAN", "start_at": "2026-01-05T00:00:00+09:00",
                                   "as_of_at": "2027-01-04T00:00:00+09:00"}
     at = lambda relative: (strategy / relative).resolve()                         # 경로는 planning.json의 폴더 기준이다
     assert at(planning["features"]) == (tmp_path / "data/plan/features").resolve()
@@ -974,12 +987,80 @@ def test_the_command_line_budget_overrides_the_configured_one(tmp_path):
     assert planning["budget"]["amount"] == "1234.5"
 
 
+@pytest.mark.parametrize("section, cli, total, source", [
+    ({"budget_per_customer": "27.60238"}, None, "276023.8", "optimize.budget_per_customer 27.60238 x optimize.customers 10000"),
+    ({"budget_per_customer": "27.60238", "customers": 2000}, None, "55204.76",
+     "optimize.budget_per_customer 27.60238 x optimize.customers 2000"),
+    ({"budget_per_customer": 3, "customers": 7}, None, "21", "optimize.budget_per_customer 3 x optimize.customers 7"),
+    ({"budget_per_customer": "0.000000000000000000000000000001", "customers": 123456789},     # 28자리를 넘는 곱도 정확하다
+     None, "0.000000000000000000000123456789", None),
+    ({"budget_per_customer": "1.23456789012345678901234567891", "customers": 99999}, None,
+     "123455.55444445555544444555554532109", None),
+    ({"budget_per_customer": "27.60238", "budget": "1000"}, None, "1000", "optimize.budget"),        # 총예산이 우선한다
+    ({"budget_per_customer": "27.60238", "budget": "1000"}, "7", "7", "--budget"),                   # --budget이 가장 우선한다
+    ({"budget_per_customer": "27.60238"}, "50000000", "50000000", "--budget"),
+    ({}, None, None, None),
+])
+def test_the_total_budget_is_the_command_line_then_the_total_then_per_customer_times_customers(
+        tmp_path, section, cli, total, source):
+    settings = M.load_settings(_config(tmp_path, optimize=_optimize(tmp_path, **section)),
+                               budget=None if cli is None else M.parse_budget(cli))
+    budget = settings.optimize["budget"]
+    assert (None if budget is None else M.budget_text(budget)) == total
+    if source is not None or total is None:
+        assert settings.optimize["budget_source"] == source
+
+
+def test_the_shared_config_runs_six_steps_and_five_without_either_budget_key(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(M, "RETENTION_PACKAGE", ROOT / "retention")   # 공용 설정의 Retention 폴더(--dry-run은 쓰지 않는다)
+    assert M.main(["--mode", "all", "--dry-run"], runner=Modules(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("[")] == [f"[{mode}]" for mode in M.MODES]
+    assert ("  총예산 276023.8(minor 단위, optimize.budget_per_customer 27.60238 x optimize.customers 10000)"
+            in out.splitlines())
+    assert "--n-customers 10000 --weeks 104 --seed 49 --coupon-mode none" in out
+    document = yaml.safe_load(SHARED.read_text(encoding="utf-8"))
+    del document["optimize"]["budget_per_customer"]
+    assert "budget" not in document["optimize"]
+    copy = tmp_path / "no-budget.yaml"
+    copy.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
+    assert M.main(["--mode", "all", "--dry-run", "--config", str(copy)], runner=Modules(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("[")] == [
+        *(f"[{mode}]" for mode in M.PIPELINE), M.OPTIMIZE_SKIPPED]
+
+
 def test_optimize_needs_a_budget_from_the_config_or_the_command_line(tmp_path, capsys):
     modules = Modules(tmp_path)
     for dry_run in ([], ["--dry-run"]):
         assert M.main(["--mode", "optimize", "--config", _config(tmp_path), *dry_run], runner=modules) == 1
-        assert "optimize에는 예산이 필요하다" in capsys.readouterr().err
+        error = capsys.readouterr().err
+        assert "optimize에는 예산이 필요하다" in error
+        assert all(way in error for way in ("--budget", "optimize.budget(", "optimize.budget_per_customer"))
     assert modules.calls == []
+
+
+def test_all_plans_with_the_per_customer_budget_times_the_plan_cohort(tmp_path, capsys):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget_per_customer="27.60238", customers=2000))
+    modules = Modules(tmp_path)
+    assert M.main(["--mode", "all", "--config", config], runner=modules) == 0
+    assert modules.calls == ALL_CALLS + PLAN_CALLS
+    out = capsys.readouterr().out
+    assert ("[optimize] 총예산 55204.76(minor 단위, optimize.budget_per_customer 27.60238 x optimize.customers 2000)"
+            in out.splitlines())
+    planning = json.loads((tmp_path / "results/strategy/planning.json").read_text(encoding="utf-8"))
+    assert planning["budget"]["amount"] == "55204.76"
+    record = _state(tmp_path)["optimize"]["built_from"]
+    assert record["budget"] == "55204.76" and not set(M.BUDGET_KEYS) & set(record["optimize"])
+
+
+def test_the_plan_summary_says_the_declaration_is_not_an_independent_approval(tmp_path, capsys):
+    _planned(tmp_path)
+    lines = capsys.readouterr().out.splitlines()
+    summary = next(index for index, line in enumerate(lines) if line.startswith("[optimize] 계획(minor 단위"))
+    notice = lines[summary + 1]
+    assert notice.startswith("[optimize] 모델 선언(results/strategy/model_declaration.json)은 이 실행이")
+    assert "독립된 승인이 아니다" in notice and notice.endswith("(dispatch_authorized: false).")
 
 
 def test_dry_run_shows_the_plan_commands_and_writes_nothing(tmp_path, capsys):
@@ -987,6 +1068,7 @@ def test_dry_run_shows_the_plan_commands_and_writes_nothing(tmp_path, capsys):
     assert M.main(["--mode", "all", "--dry-run", "--config", config], runner=Modules(tmp_path)) == 0
     out = capsys.readouterr().out
     assert "[optimize]" in out and M.OPTIMIZE_SKIPPED not in out and not (tmp_path / "results").exists()
+    assert "  총예산 100(minor 단위, optimize.budget)" in out.splitlines()
     assert f"--model-declaration-sha256 '{M.DECLARATION_SHA}'" in out and "--customer-id-prefix PLAN" in out
     assert "-> " + str(tmp_path / "results/segments_6plus.csv") in out
 
@@ -1085,6 +1167,7 @@ def test_resume_skips_a_finished_plan_and_stops_when_its_inputs_changed(tmp_path
                (lambda: ["--mode", "optimize", "--budget", "200"], "  optimize: 예산"),
                (lambda: ["--mode", "optimize", "--config", changed(budget="300")], "  optimize: 예산"),
                (lambda: ["--mode", "all", "--config", changed(budget="100", customers=10)], "  optimize: optimize 설정"),
+               (lambda: ["--mode", "optimize", "--config", changed(budget="100", budget_per_customer="1")], None),
                (lambda: ["--mode", "optimize", "--config", changed(budget="100")], None)]
     for argv, label in changes:
         argv = argv()
@@ -1105,6 +1188,30 @@ def test_resume_skips_a_finished_plan_and_stops_when_its_inputs_changed(tmp_path
     capsys.readouterr()
     assert M.main(["--mode", "optimize", "--config", config, "--resume"], runner=modules) == 1 and modules.calls == []
     assert "Retention 모델 버전" in capsys.readouterr().err.split("  optimize:")[1]
+
+
+def test_resume_stops_when_the_per_customer_budget_or_the_plan_cohort_size_changed(tmp_path, capsys):
+    per_customer = lambda value, customers=4: _config(
+        tmp_path, optimize=_optimize(tmp_path, budget_per_customer=value, customers=customers))
+    config = per_customer("2.5")
+    assert M.main(["--mode", "all", "--config", config], runner=Modules(tmp_path)) == 0
+    assert _state(tmp_path)["optimize"]["built_from"]["budget"] == "10"
+    before = _results(tmp_path)
+    capsys.readouterr()
+    # 같은 설정 파일을 고쳐 쓰므로 실행 직전에 쓴다.
+    for argv, labels in ((lambda: ["--config", per_customer("3")], ["예산(총액)"]),
+                         (lambda: ["--config", per_customer("2.5", customers=5)],
+                          ["예산(총액)", "optimize 설정(계획 코호트)"]),   # 고객 수는 코호트와 총예산을 함께 바꾼다
+                         (lambda: ["--config", per_customer("2.5"), "--budget", "10"], None),   # 같은 총예산이면 그대로
+                         (lambda: ["--config", per_customer("2.5")], None)):
+        modules = Modules(tmp_path)
+        code = M.main(["--mode", "all", "--resume", *argv()], runner=modules)
+        captured = capsys.readouterr()
+        assert modules.calls == [] and _results(tmp_path) == before
+        if labels is None:
+            assert code == 0 and captured.out.count("이미 끝나 건너뛴다") == 6
+        else:
+            assert code == 1 and f"  optimize: {', '.join(labels)}" in captured.err.splitlines()
 
 
 def test_resume_keeps_the_plan_cohort_and_plans_again_with_a_new_budget(tmp_path, capsys):
@@ -1131,6 +1238,31 @@ def test_a_new_budget_reuses_the_plan_cohort_once_the_old_plan_is_removed(tmp_pa
     assert modules.calls == ["model_versions", "final_strategy weekly-plan"]
     summary = json.loads((tmp_path / "results/strategy_budget_summary.json").read_text(encoding="utf-8"))
     assert summary["official_budget"] == "250" and _state(tmp_path)["optimize"]["built_from"]["budget"] == "250"
+
+
+@pytest.mark.parametrize("status, skip, limit", [
+    ("limit_feasible", (), True), ("limit_no_incumbent", (), True), ("objective_hold", (), False),
+    ("limit_feasible", ("results/strategy/weekly_plan/budget_summary.json",), False),   # 파일이 없어도 일반 안내
+])
+def test_a_plan_held_by_the_solver_time_limit_says_to_lower_the_plan_cohort(tmp_path, capsys, status, skip, limit):
+    config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
+    modules = Modules(tmp_path, accepted=False, status=status, skip=skip)
+    assert M.main(["--mode", "all", "--config", config], runner=modules) == 2
+    error = capsys.readouterr().err
+    assert "[optimize] weekly-plan이 계획을 보류했다(accepted_for_planning: false)" in error
+    assert (f"[optimize] 상태 {status}: MILP가 30초 제한 안에 최적임을 증명하지 못했다" in error) is limit
+    assert ("optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite" in error) is limit
+
+
+def test_a_held_plan_with_an_unreadable_summary_still_gets_the_general_hint(tmp_path, capsys):
+    settings = M.load_settings(_config(tmp_path, optimize=_optimize(tmp_path, budget="100")))
+    summary = M.work_dir("optimize", settings) / M.PLAN_OUTPUT / "budget_summary.json"
+    summary.parent.mkdir(parents=True)
+    argv = [sys.executable, "-m", "final_strategy", "weekly-plan"]
+    for text in ("{not json", json.dumps({"status": 7}), json.dumps([])):
+        summary.write_text(text, encoding="utf-8")
+        hint = M._failure_hint("optimize", argv, 2, settings)
+        assert hint.startswith("weekly-plan이 계획을 보류했다") and "MILP" not in hint
 
 
 def test_a_held_plan_is_not_published_or_treated_as_finished(tmp_path, capsys):

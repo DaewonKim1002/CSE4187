@@ -22,14 +22,17 @@ monitor:                           # python src/main.py --mode monitor. 학습�
   output_dir: retention/artifacts/monitor   # retention evaluate의 출력. Retention은 retention/ 안에만 쓴다
 
 optimize:                          # python src/main.py --mode optimize. 학습과 monitor에 쓰지 않은 계획 코호트로 Final Strategy 계획을 만든다
-  seed: 44                         # simulator.seed, monitor.seed와 달라야 한다. 쿠폰 미발송(none), 104주로 만든다
-  customers: 20000
+  seed: 49                         # simulator.seed, monitor.seed와 달라야 한다. 쿠폰 미발송(none), 104주로 만든다.
+                                   # Retention 기존 대표 모델이 학습과 독립 평가에 쓴 seed(42~48, retention/readme.md)를 피한다
+  customers: 10000                 # weekly-plan은 코호트 전체를 MILP 하나로 30초 안에 풀어야 승인한다. 10,000명은 확인된 크기다
   customer_id_prefix: PLAN         # 계획 코호트의 고객 ID 접두어(PLAN-0000001)
   start_at: "2026-01-05T00:00:00+09:00"   # 생성 시작(서울 월요일 0시). 계획 기준 시점은 52주 뒤이고 학습 데이터의 관측 종료 뒤여야 한다
   dataset_dir: data/plan/dataset
   feature_dir: data/plan/features
-  budget: "50000000"               # 총예산. 시뮬레이터 금액의 최소 단위(minor, 0.01)라 표시 단위로 500,000이다. 따옴표로 감싼다.
-                                   # --budget이 우선한다. 이 항목을 지우면 --mode all은 optimize를 빼고 실행한다
+  # 예산은 시뮬레이터 금액의 최소 단위(minor, 0.01)다. 따옴표로 감싼다. 총예산은 --budget > budget > budget_per_customer x customers 순서로 정한다.
+  budget_per_customer: "27.60238"  # 고객 1명당 예산(Final Strategy가 Weekly V2에서 확인한 값). 10,000명이면 총예산 276023.8이다.
+                                   # 예산 항목이 모두 없고 --budget도 없으면 --mode all은 optimize를 빼고 실행한다
+  # budget: "50000000"             # 총예산을 직접 정할 때(표시 단위 500,000). budget_per_customer보다 우선한다
 
 outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
   models_dir: models               # models/<모듈>/<모델 버전>/
