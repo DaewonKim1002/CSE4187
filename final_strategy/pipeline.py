@@ -265,7 +265,7 @@ def _analysis_details(result, comparison, sensitivity):
 
 
 def write_outputs(result, output, *, qini=None, strategy=None, comparison=None, sensitivity=None,
-                  policy_segments=None):
+                  policy_segments=None, policy_segmentation=None):
     """Write the ten-column handoff, audit keys and six inspectable plot artifacts."""
     from .plots import render_plots
     from .evaluation import QINI_COLUMNS, STRATEGY_COLUMNS
@@ -301,6 +301,9 @@ def write_outputs(result, output, *, qini=None, strategy=None, comparison=None, 
         (data / f"{name}_status.json").write_text(json.dumps(_jsonable({k:v for k,v in payload.items() if k!="frame"}), indent=2, allow_nan=False)+"\n", encoding="utf-8")
     if policy_segments is not None:
         policy_segments.to_csv(output / "policy_segment_summary.csv", index=False)
+    if policy_segmentation is not None:
+        from .segmentation import export_segments
+        export_segments(policy_segmentation, output / "segments_6plus.csv")
     render_plots(result, output / "graphs", qini=qini, strategy=strategy)
     files = {p.relative_to(output).as_posix(): file_sha256(p) for p in output.rglob("*") if p.is_file()}
     (output / "manifest.json").write_text(json.dumps({"status": "complete", "customer_columns": CUSTOMER_COLUMNS,

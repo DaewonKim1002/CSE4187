@@ -289,7 +289,7 @@ def _verify_uplift_publication(declared, ledger, features, prediction):
 
 
 def _predict_weekly_batches(features, feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
-                            require_gross_4w=False):
+                            require_gross_4w=False, uplift_origin=None):
     from retention.api import predict_for_strategy as predict_retention
     from uplift.api import predict_for_strategy as predict_uplift
     from clv.api import predict_for_strategy as predict_clv
@@ -299,7 +299,7 @@ def _predict_weekly_batches(features, feature_directory, *, retention_bundle, ra
     retention = predict_retention(retention_bundle, raw_dataset, features.as_of_at.iloc[0])
     from sklearn.exceptions import InconsistentVersionWarning
 
-    declared = _uplift_bundle_declaration(uplift_model)
+    declared = uplift_origin if uplift_origin is not None else _uplift_bundle_declaration(uplift_model)
     with warnings.catch_warnings():
         warnings.simplefilter("error", InconsistentVersionWarning)
         try:

@@ -75,22 +75,7 @@ def _config(path):
     return document
 
 
-def _load_inputs(config, directory, output):
-    def path_for(value):
-        require(isinstance(value, str) and bool(value.strip()), "weekly-v2 requires explicit paths")
-        path = (directory / value).resolve()
-        require(not output.is_relative_to(path), "output overlaps an input location")
-        return path
-
-    features_dir, raw_dir = (path_for(config[field]) for field in ("features", "raw_dataset"))
-    require(isinstance(config["models"], dict) and config["models"].keys() == MODEL_FILES.keys(),
-            "weekly-v2 requires Retention, Uplift and CLV model paths")
-    models = {name: path_for(config["models"][name]) for name in MODEL_FILES}
-    for name, files in MODEL_FILES.items():
-        for relative, digest in files.items():
-            artifact = models[name] / relative if relative else models[name]
-            _verify(artifact, digest, name)
-
+def _load_frozen_inputs(config, directory, path_for):
     policy_path = path_for(config["policy"])
     _verify(policy_path, POLICY_SHA256, "P0 policy")
     policy = load_policy_candidate(policy_path)
@@ -103,6 +88,10 @@ def _load_inputs(config, directory, output):
     for name in ("model", "calibration"):
         _verify(path_for(cost[f"{name}_path"]), cost[f"{name}_file_sha256"], f"cost {name}")
 
+    return policy, cost
+
+
+def _load_snapshot(features_dir, raw_dir):
     require(features_dir.is_dir(), "features must be a published Weekly directory")
     features = load_feature_store(features_dir)
     require(not features.empty and features.as_of_at.nunique() == 1, "expected one nonempty Weekly snapshot")
@@ -121,6 +110,45 @@ def _load_inputs(config, directory, output):
     history_sha = feature_manifest["file_sha256"][history_path.name]
     _verify(history_path, history_sha, "pre-cutoff cost history")
     history = pd.read_parquet(history_path)
+    return features, raw_manifest, history, history_sha
+
+
+def _load_prices(cost, features, history):
+    first = features.iloc[0]
+    origin = dict(dataset_id=first.dataset_id, raw_database_sha256=first.raw_database_sha256)
+    prices, cost_metadata = reproduce_costs(cost, features, history, origin, {"as_of_at": first.as_of_at})
+    require("expected_cost" in prices, "reproduced calibrated cost table has no expected cost")
+    amounts = prices.set_index("customer_id", verify_integrity=True).expected_cost
+    prices = _aligned(prices.loc[:, list(COST_INPUT_COLUMNS)], COST_INPUT_COLUMNS,
+                      features[list(CONTEXT_COLUMNS)], "weekly-v2 calibrated cost table")
+    return prices, amounts, cost_metadata
+
+
+def _input_path(directory, output, value):
+    require(isinstance(value, str) and bool(value.strip()), "Weekly planning requires explicit paths")
+    path = (directory / value).resolve()
+    require(not output.is_relative_to(path), "output overlaps an input location")
+    return path
+
+
+def _load_inputs(config, directory, output):
+    def path_for(value):
+        return _input_path(directory, output, value)
+
+    features_dir, raw_dir = (path_for(config[field]) for field in ("features", "raw_dataset"))
+    require(isinstance(config["models"], dict) and config["models"].keys() == MODEL_FILES.keys(),
+            "weekly-v2 requires Retention, Uplift and CLV model paths")
+    models = {name: path_for(config["models"][name]) for name in MODEL_FILES}
+    for name, files in MODEL_FILES.items():
+        for relative, digest in files.items():
+            artifact = models[name] / relative if relative else models[name]
+            _verify(artifact, digest, name)
+
+    policy, cost = _load_frozen_inputs(config, directory, path_for)
+
+    features, _, history, history_sha = _load_snapshot(features_dir, raw_dir)
+    first = features.iloc[0]
+
     tables, table_hashes = {}, {}
     for name in ("eligibility", "coupons", "redemptions"):
         ref = config[name]
@@ -137,12 +165,7 @@ def _load_inputs(config, directory, output):
             and pd.Timestamp(context.known_at) == first.as_of_at,
             "coupon history context differs from Weekly snapshot")
 
-    origin = dict(dataset_id=first.dataset_id, raw_database_sha256=first.raw_database_sha256)
-    prices, cost_metadata = reproduce_costs(cost, features, history, origin, {"as_of_at": first.as_of_at})
-    require("expected_cost" in prices, "reproduced calibrated cost table has no expected cost")
-    amounts = prices.set_index("customer_id", verify_integrity=True).expected_cost
-    prices = _aligned(prices.loc[:, list(COST_INPUT_COLUMNS)], COST_INPUT_COLUMNS,
-                      features[list(CONTEXT_COLUMNS)], "weekly-v2 calibrated cost table")
+    prices, amounts, cost_metadata = _load_prices(cost, features, history)
     hashes = dict(raw_database_sha256=first.raw_database_sha256, cost_history_sha256=history_sha,
                   eligibility_history_sha256=table_hashes, policy_file_sha256=POLICY_SHA256,
                   models=MODEL_FILES, cost=COST_PINS)
@@ -156,6 +179,12 @@ def _plan(handoff, policy, prices, amounts, cost_metadata, tables, context, budg
             continue  # The planner publishes an objective-unavailable hold.
         require(meta is not None and meta.model_version == version,
                 f"{role} model version differs from official V2")
+    result, summary, _ = _plan_core(handoff, policy, prices, amounts, cost_metadata, tables, context, budget)
+    result.metadata.update(weekly_v2=True, declaration_sha256=DECLARATION_SHA256, frozen_artifacts=hashes)
+    return result, summary
+
+
+def _plan_core(handoff, policy, prices, amounts, cost_metadata, tables, context, budget):
     integrated = handoff.integrated
     segmentation = None if integrated is None else segment_customers(integrated, policy.segmentation)
     result = _build_strategy_decisions(
@@ -169,8 +198,7 @@ def _plan(handoff, policy, prices, amounts, cost_metadata, tables, context, budg
     require(audit.loc[recorded, "customer_id"].map(amounts).eq(audit.loc[recorded, "expected_cost"]).all(),
             "published cost differs from reproduced calibrated cost")
     result.metadata.update(
-        weekly_v2=True, allocation_objective=NET_VALUE, declaration_sha256=DECLARATION_SHA256,
-        frozen_artifacts=hashes, reserve_percentage=RESERVE, solver_config=asdict(SOLVER),
+        allocation_objective=NET_VALUE, reserve_percentage=RESERVE, solver_config=asdict(SOLVER),
         budget_risk="planned expected cost and reserve do not bound realized cost",
         expected_roi_definition="expected_net_value / expected_cost", realized_roi=None,
         realized_roi_reason="product_cost_and_roi_definition_unavailable",
@@ -190,7 +218,7 @@ def _plan(handoff, policy, prices, amounts, cost_metadata, tables, context, budg
                  currency=first.currency, amount_unit=first.amount_unit)
             for churn, uplift, clv in product(CHURN_BANDS, UPLIFT_BANDS, CLV_BANDS)
         ]).reindex(columns=SUMMARY_COLUMNS)
-    return result, summary
+    return result, summary, segmentation
 
 
 def run_weekly_v2(config_path, output):
