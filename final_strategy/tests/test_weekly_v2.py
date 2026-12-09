@@ -50,7 +50,7 @@ def test_fixed_v2_budget_objective_and_model_exclusion(operands, monkeypatch):
 
     def compare(*args, **kwargs):
         assert kwargs["algorithm"] == "milp"
-        assert kwargs["config"] == engine.SolverConfig(time_limit=30)
+        assert kwargs["config"] == engine.SolverConfig(time_limit=120)
         return what_if(*args, **kwargs)
 
     def allocate(*args, **kwargs):
@@ -60,12 +60,12 @@ def test_fixed_v2_budget_objective_and_model_exclusion(operands, monkeypatch):
     monkeypatch.setattr(weekly_planning, "run_what_if", compare)
     monkeypatch.setattr(engine, "optimize_budget", allocate)
     result, segments = plan(operands)
-    assert configs == [engine.SolverConfig(time_limit=30)] * 3
+    assert configs == [engine.SolverConfig(time_limit=120)] * 3
     base = result.budget_summary
     audit = result.decision_audit.set_index("customer_id")
     what_if = result.what_if.set_index("scenario_id")
     assert result.metadata["allocation_objective"] == "expected_net_value_4w_v1"
-    assert result.metadata["solver_config"] == asdict(engine.SolverConfig(time_limit=30))
+    assert result.metadata["solver_config"] == asdict(engine.SolverConfig(time_limit=120))
     assert engine.SolverConfig().time_limit == 10
     assert result.metadata["model_excluded_count"] == 1
     assert len(segments) == 12 and segments.customer_count.sum() == 2

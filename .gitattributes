@@ -2,3 +2,9 @@
 simulator/src/simulate/v4/config/population_shopping.json text eol=lf
 simulator/src/simulate/v4/config/population_gmm.json text eol=lf
 simulator/src/simulate/v4/config/population_return.json text eol=lf
+
+# Final Strategy deployment artifacts verified against their exact bytes.
+final_strategy/artifacts/policy/00-P0.json -text
+final_strategy/artifacts/cost/frozen-cost-models.json -text
+final_strategy/artifacts/cost/calibrators.json -text
+final_strategy/artifacts/SHA256SUMS -text
