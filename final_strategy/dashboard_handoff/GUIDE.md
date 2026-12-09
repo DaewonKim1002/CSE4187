@@ -26,7 +26,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
   --config /deployment/weekly-v2.json --output /output/new-run-id
 ```
 
-경로는 배포 환경의 예시다. `config.example.json`은 전체 설정 필드를 담은 템플릿이며, 경로·원천 식별자·cutoff·테이블 체크섬의 자리표시자를 실제 값으로 교체해야 실행할 수 있다. 상대 입력 경로는 설정 JSON 디렉터리 기준이다. `runtime-artifacts.json`에는 공식 모델 버전, Python 및 동결 패키지 버전, 파일 지문이 있다. 배포 시 프로젝트의 Simulator 패키지와 `retention/requirements.txt`, `uplift/requirements.txt`, `clv/requirements.txt`를 사용하고 공식 런타임 핀과 대조한다. Retention·Uplift·CLV 런타임에는 각각의 모델 의존성이 필요하며, 승인된 실제 실행은 WSL Python에서 검증됐다.
+경로는 배포 환경의 예시다. `config.example.json`은 전체 설정 필드를 담은 템플릿이며, 경로·원천 식별자·cutoff·테이블 체크섬의 자리표시자를 실제 값으로 교체해야 실행할 수 있다. 상대 입력 경로는 설정 JSON 디렉터리 기준이다. `runtime-artifacts.json`에는 공식 모델 버전, Python 및 동결 패키지 버전, 파일 지문이 있다. 배포 시 저장소 루트의 `requirements.txt`와 `requirements-lock.txt`로 설치하고(Simulator 패키지 포함) 공식 런타임 핀과 대조한다. Retention·Uplift·CLV 런타임에는 각각의 모델 의존성이 필요하며, 승인된 실제 실행은 WSL Python에서 검증됐다.
 
 | 입력 | 필요한 내용과 준비 책임 |
 | --- | --- |
@@ -37,7 +37,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
 | `budget` | 사용자가 설정하는 공식 예산 `amount`는 Decimal 문자열로 전달한다. `currency`와 `amount_unit`은 게시본에서 가져온다. 예시 예산 276023.800000은 B01 전원 검증값이다. |
 | `--output` | 입력 디렉터리와 겹치지 않는 새 경로를 실행마다 사용한다. 실패한 실행도 별도 경로에 보존하고, 재시도에는 새 실행 ID를 부여한다. |
 
-대시보드가 변경할 운영 값은 공식 예산 및 호출별 입력·출력 참조다. 모델 버전, P0, 비용 보정, 45% 예비비, MILP 30초, 상대 Gap 0, 미승인 해 보류는 현재 Weekly V2 계약이다. UI에서 정책이나 Solver 설정을 바꿀 제어를 노출하려면 별도 계약이 필요하다.
+대시보드가 변경할 운영 값은 공식 예산 및 호출별 입력·출력 참조다. 모델 버전, P0, 비용 보정, 45% 예비비, 시나리오당 MILP 120초, 상대 Gap 0, 미승인 해 보류는 현재 Weekly V2 계약이다. UI에서 정책이나 Solver 설정을 바꿀 제어를 노출하려면 별도 계약이 필요하다.
 
 - 종료 **0**은 100% 기본 계획이 승인됐다는 뜻이다. 정상 0명 선정도 포함한다. 다른 What-if 행은 각각의 `accepted_for_planning`으로 확인한다.
 - 종료 **1**은 잡힌 입력·아티팩트 오류이며 stderr에 사유가 표시된다. 명령 인자 오류는 argparse가 종료 **2**와 함께 usage를 출력할 수 있다.
@@ -50,11 +50,11 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
 | --- | --- |
 | 50%·100%·200% 빠른 전환 | 기존 `budget_what_if.csv`의 세 행을 UI 상태에서 바꿔 표시한다. 새 실행이 없다. |
 | 임의 공식 예산으로 전체 운영 계획 실행 | 설정 JSON의 `budget.amount`를 바꾸고 `weekly-v2`를 새 출력 경로로 실행한다. 이 CLI는 매번 공식 모델 API를 호출한다. |
-| 같은 snapshot에서 임의 예산만 다시 최적화 | Python에서는 이미 검증해 보존한 계산 입력을 사용해 `run_what_if(segmentation, costs, base_budget, cost_metadata, *, dataset_id, as_of_at, config=SolverConfig(time_limit=30), algorithm="milp", net_value=..., official_reserve_percentage=45)`를 호출할 수 있다. 동일 입력의 적격성과 출처가 먼저 검증돼야 하며 `net_value`는 기존 `prepare_net_value(handoff, retention)`가 제공하는 자료형이다. 이 API 결과는 `WhatIfResult`이며, 전체 Weekly CLI의 내보내기 계약을 자동으로 생성하지 않는다. |
+| 같은 snapshot에서 임의 예산만 다시 최적화 | Python에서는 이미 검증해 보존한 계산 입력을 사용해 `run_what_if(segmentation, costs, base_budget, cost_metadata, *, dataset_id, as_of_at, config=SolverConfig(time_limit=120), algorithm="milp", net_value=..., official_reserve_percentage=45)`를 호출할 수 있다. 동일 입력의 적격성과 출처가 먼저 검증돼야 하며 `net_value`는 기존 `prepare_net_value(handoff, retention)`가 제공하는 자료형이다. 이 API 결과는 `WhatIfResult`이며, 전체 Weekly CLI의 내보내기 계약을 자동으로 생성하지 않는다. |
 | 사전 배치 파일 연결 | 기존 `--engine-plan`은 `--predictions`를 소비하는 일반 경로다. 현재 V2 동결 비용 재계산, 예비비, 4주 순가치를 묶어 실행하는 대체 CLI로 사용할 수 없다. |
 | 운영 파일을 읽어 Slider에서 임의 예산을 즉시 재최적화 | 현재 `weekly-v2`에 캐시 로더나 배분 전용 CLI·서비스는 없다. 이 묶음에도 재계산용 전체 고객 예측·비용 자료는 포함되지 않는다. 팀이 Snapshot 단위 보존·검증·재사용 인터페이스를 합의해야 한다. |
 
-실측 B01 전원 10,000명에서 전체 CLI는 **474.86초(7분 55초)**였다. 이 값에는 모델 추론, 검증, 비용 산정, 세 계획 및 저장이 포함된다. 개별 MILP 호출은 50% **11.27초**, 100% **12.64초**, 200% **19.20초**였다. 페이지 요청 경로에서 전체 CLI를 동기 실행하는 응답시간으로 가정하지 않는다.
+`weekly/metadata.excerpt.json`의 `solver_config.time_limit`은 현재 설정 예시다. 아래 실측 및 출처 manifest는 제한 변경 전 B01 기록이다. 실측 B01 전원 10,000명에서 전체 CLI는 **474.86초(7분 55초)**였다. 이 값에는 모델 추론, 검증, 비용 산정, 세 계획 및 저장이 포함된다. 개별 MILP 호출은 50% **11.27초**, 100% **12.64초**, 200% **19.20초**였다. 페이지 요청 경로에서 전체 CLI를 동기 실행하는 응답시간으로 가정하지 않는다.
 
 ## 숫자의 출처를 구분하는 규칙
 

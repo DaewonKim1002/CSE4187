@@ -3,7 +3,7 @@
 | 파일 | 크기 (바이트) |
 | --- | ---: |
 | .gitattributes | 104 |
-| GUIDE.md | 10,135 |
+| GUIDE.md | 10,290 |
 | SCHEMA.md | 9,853 |
 | ab/v2-aggregate.json | 30,757 |
 | benchmark/algorithm-comparison.json | 9,513 |
@@ -15,7 +15,7 @@
 | weekly/examples/availability.csv | 907 |
 | weekly/examples/customers.csv | 644 |
 | weekly/examples/decision_audit.csv | 4,816 |
-| weekly/metadata.excerpt.json | 10,375 |
+| weekly/metadata.excerpt.json | 10,376 |
 | weekly/policy_segment_summary.csv | 5,949 |
 | weekly/segment_summary.csv | 443 |
 | weekly/source_manifest.excerpt.json | 784 |

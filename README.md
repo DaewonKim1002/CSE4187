@@ -4,15 +4,32 @@
 - conflict 없을 시 메인에 병합알아서. conflict 나면 카톡방에 보고
 - 웬만하면 자신의 디렉토리에서 작업. 
 - docs, common은 필요하다 싶으면 추가 가능.
+- 라이브러리는 루트 `requirements.txt`에만 추가하고, 확인한 버전을 `requirements-lock.txt`에 적는다. 모듈 폴더에 requirements 파일을 따로 두지 않는다.
+
+### 설치
+
+Python 3.12에서 저장소 루트에 가상환경을 만들고 한 번에 설치한다. 시뮬레이터, Uplift, Retention, CLV, 최종 전략이 같은 환경을 쓴다.
+
+```bash
+python -m venv .venv
+. .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt -c requirements-lock.txt
+```
+
+- [requirements.txt](requirements.txt)는 프로젝트가 직접 쓰는 라이브러리와 허용 범위다.
+- [requirements-lock.txt](requirements-lock.txt)는 정확한 버전이다. Retention, Uplift, CLV, 최종 전략을 함께 실행해 확인한 환경(Ubuntu 22.04 WSL2, Python 3.12.3)의 버전에, 시뮬레이터 패키지와 pytest가 더 설치하는 패키지를 더했다. `-c`로 주면 이 버전으로 설치된다.
+- PyTorch는 확인한 환경과 같은 CPU 버전으로 설치된다. `requirements.txt`가 PyTorch의 CPU 패키지 주소를 지정하므로 옵션을 따로 붙이지 않는다. CI도 같은 명령으로 설치한다.
+- 최종 전략의 선택적 HiGHS backend만 [final_strategy/requirements-highspy.txt](final_strategy/requirements-highspy.txt)로 따로 설치한다.
 
 ### 시뮬레이터
 
 시뮬레이터 코드·설정·테스트는 [simulator/](simulator/README.md)에서 관리한다.
 기존 `simulator_etc/`의 실행 코드는 이 디렉터리로 통합했다.
 
+위 설치에 시뮬레이터 패키지가 들어 있다.
+
 ```bash
 cd simulator
-python -m pip install -r requirements.txt
 PYTHONPATH=src python -m pytest -q
 ```
 
@@ -36,18 +53,14 @@ PYTHONPATH=src python -m pytest -q
 없으면 예상 이득·ROI·전략 평가를 계산할 수 없는 사유를 기록한다.
 원자료와 원천별 학습 모형, 생성 산출물은 로컬에 보관한다.
 
-저장소 루트에서 별도 가상환경에 모듈 의존성을 설치하고 전체 계약 검사를 실행한다.
+[설치](#설치)를 마친 환경에서 저장소 루트의 전체 계약 검사를 실행한다.
 
 ```bash
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e "./simulator[dev]" -r clv/requirements.txt \
-  -r retention/requirements.txt -r uplift/requirements.txt
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulator:simulator/src:simulator/tests:. \
   python -m pytest -q --import-mode=importlib \
   simulator/tests clv/tests retention/tests uplift/tests final_strategy/tests
 ```
 
 macOS에서는 트리 모델과 신경망을 함께 검증한 PyTorch 2.8.0을 사용한다.
-Retention requirements와 lock 파일에 이 범위를 반영했고, 학습기는 호출자의
+루트 requirements.txt와 requirements-lock.txt에 이 버전을 반영했고, 학습기는 호출자의
 1스레드 제한을 유지한다. 원천별 로컬 학습 파일이 없는 기존 검사는 사유를 표시한다.

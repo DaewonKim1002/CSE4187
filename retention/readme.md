@@ -25,7 +25,7 @@ raw schema 5는 전체 SQLite 체크섬을 확인한 뒤 필요한 행·열을 �
 
 ## 2. 빠른 실행
 
-모든 명령은 **프로젝트 루트**에서 실행한다. 프로젝트 `.venv`의 Python을 명시한다. 의존성 범위는 [requirements.txt](requirements.txt), 현재 Windows/Python 3.12 환경의 설치 기록은 [requirements-lock.txt](requirements-lock.txt)에 있다. numpy는 팀 표준인 2.5.5로 맞춘다. Windows에서는 `simulator/src/simulate/v4/config/`의 파일이 LF여야 시뮬레이터가 생성을 시작한다(7.2절).
+모든 명령은 **프로젝트 루트**에서 실행한다. 프로젝트 `.venv`의 Python을 명시한다. 의존성은 저장소 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다. 범위는 [requirements.txt](../requirements.txt), 프로젝트 공통의 정확한 버전은 [requirements-lock.txt](../requirements-lock.txt)에 있다. numpy는 팀 표준인 2.5.5다. Windows에서는 `simulator/src/simulate/v4/config/`의 파일이 LF여야 시뮬레이터가 생성을 시작한다(7.2절).
 
 다음 명령은 500명·104주(과거52주·미래52주) 데이터를 두 seed로 생성하고, 첫 실행에서 학습한 모델을 다음 실행에 고정 적용한다. 기준시점은 실행마다13주씩 이동한다.
 

@@ -97,8 +97,8 @@ subject to Σ (예상비용[i] × 선정[i]) ≤ 계획 예산
 
 ### 알고리즘과 승인
 
-- **MILP**는 Weekly V2 기본이며 제한은 **30초**다. 공용 `SolverConfig`와 공식 블록 Runner는 **10초**, 공용 `optimize_budget()`의 인자 기본값은 `both`다. 운영 MILP는 상대 Gap 0, `allow_unproven=False`, presolve를 유지한다.
-- 수치 승인에는 정상 종료·유효 이진값·목적함수 재계산·원본 Decimal 예산 준수가 필요하다. Gap 0 또는 기존 제한적 인접 binary64 경계 조건을 검사한다. 미승인 계획은 보류한다. 30초 안에 모든 입력의 계획 승인이 보장되지는 않는다.
+- **MILP**는 `weekly-v2`·`weekly-plan`의 기본이며 예산 시나리오당 제한은 **120초**다. 공용 `SolverConfig`와 공식 블록 Runner는 **10초**, 공용 `optimize_budget()`의 인자 기본값은 `both`다. 운영 MILP는 상대 Gap 0, `allow_unproven=False`, presolve를 유지한다.
+- 수치 승인에는 정상 종료·유효 이진값·목적함수 재계산·원본 Decimal 예산 준수가 필요하다. Gap 0 또는 기존 제한적 인접 binary64 경계 조건을 검사한다. 미승인 계획은 보류한다. 시간 제한 안에 최적성을 입증하지 못하면 계획을 보류한다.
 - **Greedy**는 빠른 대안과 비교 기준이다. 기존 **Hybrid**는 Greedy에 품질 인증과 제한 개선·선택적 backend를 적용하는 진단 경로다. **Exact Branch and Bound**는 원본 Decimal의 전역 최적값을 별도로 증명하는 도구다.
 
 ## 실행 방법과 Dashboard 출력
@@ -559,7 +559,7 @@ print("Synthetic outputs:", output.resolve())
 
 ### 9. 환경, 테스트 및 검증 범위
 
-[simulator/pyproject.toml](../simulator/pyproject.toml)은 Python >=3.10, NumPy·pandas·SciPy·PyArrow 등을 선언한다. 테스트에 pytest, 시각화에 Matplotlib이 필요하다. 기존 가상환경을 우선 사용한다.
+[simulator/pyproject.toml](../simulator/pyproject.toml)은 Python >=3.10, NumPy·pandas·SciPy·PyArrow 등을 선언한다. 테스트에 pytest, 시각화에 Matplotlib이 필요하다. 프로젝트 공통 환경은 저장소 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다.
 
 Budget은 `scipy.optimize.milp`를 최상위 import하므로 **SciPy >=1.9**가 필요하다. 시뮬레이터의 선언 하한 `scipy>=1.7.3`만으로는 충분하지 않다. Greedy만 호출해도 Budget 모듈 import에 이 조건이 적용된다. 실제 확인 환경은 Python 3.12.10, SciPy 1.18.1이다.
 

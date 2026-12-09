@@ -1,0 +1,32 @@
+# Dependencies of the whole project: Simulator, Uplift, Retention, CLV and Final Strategy. Python 3.12.
+# Install from the repository root, with the exact versions of requirements-lock.txt:
+#   python -m pip install -r requirements.txt -c requirements-lock.txt
+# Add libraries here only. Modules do not keep their own requirements files.
+
+# PyTorch is taken from its CPU index. The checked environment uses the CPU build, and the
+# default Linux build (CUDA) requires nvidia-nccl-cu13==2.30.7 while xgboost was checked with
+# 2.32.7 (requirements-lock.txt), so the install fails without this line.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+-e ./simulator[dev]    # simulator package and pytest (simulator/pyproject.toml)
+
+numpy>=1.26,<2.6
+pandas==2.3.3          # pinned by the simulator; its fit_shopping fails under pandas 3 copy-on-write
+pyarrow>=17
+scipy>=1.11,<2         # final_strategy budget MILP needs scipy.optimize.milp (1.9 or later)
+scikit-learn>=1.5,<2
+joblib>=1.4
+xgboost>=3.4.1,<4      # version that trained the shipped CLV bundle; older runtimes can misread its amounts
+lightgbm>=4.5,<5       # retention
+catboost>=1.2,<2       # retention
+duckdb>=1.1,<2         # retention
+torch==2.8.0; sys_platform == "darwin"    # retention sequence model; the version checked on macOS
+torch>=2.4,<3; sys_platform != "darwin"
+optuna>=4,<5           # retention
+shap>=0.46,<1          # retention
+matplotlib>=3.9,<4     # retention and final_strategy plots
+PyYAML>=6,<7
+pytest>=8,<10
+
+# Optional: the final_strategy HiGHS backend is installed separately from
+# final_strategy/requirements-highspy.txt (checked on Windows only).

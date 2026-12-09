@@ -6,6 +6,11 @@
 - Preserve raw event timestamps. Do not silently relabel day-based features or rescale fitted model inputs; update feature versions, consumers, and compatibility handling together.
 - Follow the domain-specific instructions in nested `AGENTS.md` files.
 
+# Dependencies
+
+- Declare every third-party library in the root `requirements.txt` only, and record the verified version in `requirements-lock.txt`. Do not add requirements files inside module directories. `simulator/pyproject.toml` remains the simulator package's own declaration, and `final_strategy/requirements-highspy.txt` is the one optional backend.
+- Install from the repository root with `python -m pip install -r requirements.txt -c requirements-lock.txt`. Change a locked version only after reinstalling into a clean virtual environment and running the tests.
+
 # Simulator validation gate
 
 - Use one fixed seed and 1,000 customers for every generated simulator validation; reuse that dataset across checks. Do not increase customers or seed count without an explicit user request. This budget does not truncate source training data or require enlarging small unit-test fixtures.
