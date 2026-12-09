@@ -4,6 +4,8 @@
 
 **2026-12-04 상태** — 팀 표준 환경(Python 3.12, numpy 2.5.5)과 2026-12-03 기준 `main`의 시뮬레이터로 자료를 다시 생성하고 다시 학습했다. 대표 모델은 seed 42·44·45·47·48의 100,000명을 합쳐 학습한 결합 모델(`stack`, `model_version` `232e2575…`)이다. ROC-AUC는 보류 테스트 20,000명에서 **0.8002**(트리 3종 0.7985–0.7993), 학습에 쓰지 않은 독립 실행 두 곳(각 10,000명)에서 **0.7923**과 **0.7956**(트리 0.7915–0.7943)이다. 세 평가 모두 요구 기준 0.78 이상이고 요구사항 점검 8개 항목이 모두 참이다. 수치의 근거와 한계는 7절에 있다.
 
+**2026-12-09 통합** — 설치와 설정이 저장소 루트로 합쳐졌다(루트 `requirements.txt`·`requirements-lock.txt`, `config/config.yaml`의 `retention` 섹션, 통합 진입점 `src/main.py`). Retention 코드에서 바뀐 것은 공용 설정을 읽는 `read_config`뿐이고, 대표 모델과 위 수치는 그대로다. 루트 설치 파일로 만든 새 가상환경에서 테스트가 통과하고 대표 모델의 예측이 이전 환경과 같다(7.6절).
+
 ## 1. 예측 문제와 데이터 계약
 
 | 항목 | 현재 기준 |
@@ -25,7 +27,7 @@ raw schema 5는 전체 SQLite 체크섬을 확인한 뒤 필요한 행·열을 �
 
 ## 2. 빠른 실행
 
-모든 명령은 **프로젝트 루트**에서 실행한다. 프로젝트 `.venv`의 Python을 명시한다. 의존성은 저장소 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다. 범위는 [requirements.txt](../requirements.txt), 프로젝트 공통의 정확한 버전은 [requirements-lock.txt](../requirements-lock.txt)에 있다. numpy는 팀 표준인 2.5.5다. Windows에서는 `simulator/src/simulate/v4/config/`의 파일이 LF여야 시뮬레이터가 생성을 시작한다(7.2절).
+모든 명령은 **프로젝트 루트**에서 실행한다. 프로젝트 `.venv`의 Python을 명시한다. 의존성은 저장소 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다. 범위는 [requirements.txt](../requirements.txt), 프로젝트 공통의 정확한 버전은 [requirements-lock.txt](../requirements-lock.txt)에 있다. numpy는 팀 표준인 2.5.5다. Windows에서는 시뮬레이터가 체크섬으로 확인하는 설정 파일이 LF여야 생성이 시작된다. 2026-12-07부터 루트 `.gitattributes`가 이를 맞춰 준다(7.2절).
 
 다음 명령은 500명·104주(과거52주·미래52주) 데이터를 두 seed로 생성하고, 첫 실행에서 학습한 모델을 다음 실행에 고정 적용한다. 기준시점은 실행마다13주씩 이동한다.
 
@@ -55,6 +57,30 @@ $retentionAsOf = (Get-Content -Raw -Encoding UTF8 retention/artifacts/demo/seed_
 ```powershell
 .\.venv\Scripts\python.exe -m retention validate --input data/dataset --features data/features --output retention/artifacts/validation
 .\.venv\Scripts\python.exe -m retention train --config config/config.yaml
+```
+
+**통합 진입점.** 저장소의 `src/main.py`도 위와 같은 명령을 실행한다([루트 README](../README.md)).
+
+| 모드 | 실행하는 Retention 명령 | 복사되는 결과 |
+| --- | --- | --- |
+| `--mode train` | `retention train --config config/config.yaml --output <retention.output_dir>` | `models/retention/<model_version>/`에 `bundle.joblib`·`run_status.json`, `results/`에 `retention_metrics.json`·`retention_comparison.md`·SHAP 결과 |
+| `--mode monitor` | 다른 seed의 실행을 새로 생성한 뒤 `retention evaluate` | `results/`에 `monitoring_report.json`·`retention_independent_evaluation.json`·A/B 보고서 |
+
+기본 설정의 `train`은 `data`의 실행 하나(seed 42, 20,000명)로 새 모델을 학습한다. 7절의 대표 모델(다섯 실행 100,000명, `232e2575…`)과 다른 모델이고, `model_version`은 학습할 때마다 새로 정해진다. `--mode optimize`의 계획도 이 새 모델을 쓴다. 대표 모델을 쓰는 공식 계획은 전략 파트의 `weekly-v2`다.
+
+대표 모델과 같은 설정으로 다시 학습하려면 `retention` 섹션에 다섯 실행을 적은 설정 파일을 `python -m retention train --config <파일>`에 넘긴다. 이렇게 적은 설정이 대표 모델에 저장된 `config.json`과 같은 것을 확인했다.
+
+```yaml
+retention:
+  input_dir: retention/artifacts/weekly_std/source_seed42/dataset
+  feature_dir: retention/artifacts/weekly_std/source_seed42/features
+  additional_inputs:
+    - {input_dir: retention/artifacts/weekly_std/source_seed44/dataset, feature_dir: retention/artifacts/weekly_std/source_seed44/features}
+    - {input_dir: retention/artifacts/weekly_std/source_seed45/dataset, feature_dir: retention/artifacts/weekly_std/source_seed45/features}
+    - {input_dir: retention/artifacts/weekly_std/source_seed47/dataset, feature_dir: retention/artifacts/weekly_std/source_seed47/features}
+    - {input_dir: retention/artifacts/weekly_std/source_seed48/dataset, feature_dir: retention/artifacts/weekly_std/source_seed48/features}
+  output_dir: retention/artifacts/weekly_std/model_pooled5
+  # 나머지 값은 config/config.yaml의 retention 섹션과 같다
 ```
 
 ## 3. 설정과 학습 방식
@@ -179,7 +205,7 @@ report = evaluate_retention(
 | [pipeline.py](pipeline.py), [evaluate.py](evaluate.py) | 학습·선택·저장·추론·지표·SHAP |
 | [api.py](api.py), [monitoring.py](monitoring.py), [experiments.py](experiments.py) | 공개 API·분포 모니터링·반복 생성·파트 연결 |
 | [data.py](data.py), [features.py](features.py), [fixture.py](fixture.py) | 기존 7종 CSV/Parquet 계약과 fixture 경로 |
-| [MODEL_HANDOFF.md](MODEL_HANDOFF.md) | 대표 모델의 파일·버전·입력·성능과 전략 담당자 확인 사항(2026-12-04 기준) |
+| `MODEL_HANDOFF.md` (Git에 없음, 모델 파일과 함께 전달) | 대표 모델의 파일·버전·입력·성능과 전략 담당자 확인 사항(2026-12-04 기준) |
 
 ## 7. 확인된 결과와 남은 작업
 
@@ -236,7 +262,7 @@ seed 42·44·45·47·48의 20,000명씩을 `additional_inputs`로 합쳐 학습�
 - **다시 학습한 효과.** 같은 독립 고객에서 2026-11-30 모델 대비 AUC가 +0.002–0.003이고, 53–58건이던 분포 변화 알림이 0건이 됐다.
 - **팀 자료와의 일치.** seed 42·20,000명의 `dataset_id` 끝 세션 완료 해시(`d7f3a3a5…`)가 Uplift 팀의 같은 seed 자료와 같다. 표 단위 대조는 하지 않았다. 원장 SHA-256은 다르다(`57fe3fb8…`와 `73da481a…`). SQLite 파일 머리에 라이브러리 버전이 기록되기 때문에 환경이 다르면 내용이 같아도 바이트가 달라진다.
 - **`dataset_id`의 지문.** 가운데 16자리가 팀 자료와 다르다(`78508c99…`와 `c5fa611c…`). 시뮬레이터가 자신의 소스 파일 바이트를 ID에 넣는데 이 PC의 작업 트리는 `.py` 파일이 CRLF다. 40명 시험 생성에서 소스 줄바꿈은 이 지문만 바꾸고 원장 바이트는 바꾸지 않았다.
-- **Windows에서의 생성 조건.** Git이 `simulator/src/simulate/v4/config/`의 JSON을 CRLF로 내려받으면 고정 체크섬과 달라져 생성이 `reward GMM requires its exact frozen base_model_sha256`으로 실패한다. 이 폴더의 파일을 LF로 둔 상태에서 생성했다.
+- **Windows에서의 생성 조건.** Git이 `simulator/src/simulate/v4/config/`의 JSON을 CRLF로 내려받으면 고정 체크섬과 달라져 생성이 `reward GMM requires its exact frozen base_model_sha256`으로 실패한다. 이 폴더의 파일을 LF로 둔 상태에서 생성했다. 2026-12-07에 루트 `.gitattributes`가 체크섬에 묶인 세 파일(`population_shopping.json`, `population_gmm.json`, `population_return.json`)을 LF로 고정했다. 그 뒤에 새로 내려받은 Windows 작업 폴더에서는 따로 손대지 않아도 Retention 테스트(작은 생성 포함)가 통과한다(2026-12-09 확인). 그 전에 내려받은 작업 폴더에는 CRLF 파일이 남아 있을 수 있다.
 - **세션 종료 기록.** 원장 manifest가 세션 완료 규칙을 선언하므로 `raw.sqlite`와 manifest만 전달해도 예측이 같다(10,000명, 최대 차이 0.0).
 
 ### 7.3 이전 시뮬레이터 자료의 결과 (2026-11-30, 2026-11-27 기록)
@@ -320,7 +346,9 @@ target 행은 `--retention-mode target`으로 생성한 20,000명에 이전 코�
 
 | 검증 | 확인 결과 |
 | --- | --- |
-| 테스트·환경 | 테스트 81개 통과 (numpy 2.5.5, 시뮬레이터 설정 LF) |
+| 테스트·환경 | 테스트 83개 통과 (2026-12-09, Windows·Python 3.12.6). 루트 `requirements.txt`와 `requirements-lock.txt`로 만든 새 가상환경과 기존 `.venv` 모두에서 확인 |
+| 루트 설치 환경의 대표 모델 | 새 가상환경에 설치된 외부 패키지 60개가 모두 잠금 파일의 버전과 같다(잠금 파일의 `nvidia-nccl-cu13`은 Windows에 설치되지 않는다). 대표 모델이 그대로 로드되고 독립 seed 43의 10,000명 예측이 재학습 때의 환경과 같다(최대 차이 0.0, 이탈 표시·상태 동일). 재학습 때와 버전이 다른 패키지는 cloudpickle, filelock, fonttools, narwhals, packaging, plotly, setuptools, SQLAlchemy, threadpoolctl 9개이고, torch는 같은 2.15.0의 CPU 빌드(`+cpu`)로 설치된다 |
+| 통합 진입점 | 300명으로 줄인 공용 설정에서 `src/main.py`의 `simulate`, `train`, `monitor`가 Windows에서 완료되고 2절의 표에 적은 파일이 `models/`와 `results/`에 복사됨(2026-12-09, 탐색 횟수를 줄인 연결 확인) |
 | 생성 | 현재 시뮬레이터에서 20,000명 약 90분(생성 81–88분, 피처 약 9분), 10,000명 약 44분. 30분 간격 점검에서 본 생성 프로세스의 최대 커밋 메모리 약 6.5 GB. 한 번에 하나씩 실행 |
 | 학습 | 100,000명 합친 학습 약 31분, 최대 RSS 약 2.3 GiB |
 | 원장 재추론 | 독립 실행 두 곳의 10,000명씩에서 공식 피처 경로의 예측과 원장 추론이 일치(최대 차이 0.0, 각 약 2분 50초). `predict_for_strategy`의 확률도 같음 |
@@ -336,6 +364,7 @@ target 행은 `--retention-mode target`으로 생성한 20,000명에 이전 코�
 - 대표 모델은 발송·미발송군을 함께 학습한 `observed_experiment_mix`다. 미발송 조건의 위험이 필요하면 `policy_condition: no_new_coupon`으로 별도 학습한다.
 - Uplift·CLV와의 `--integrate` 실행은 2026-11-29 병합 이후 다시 돌리지 않았다. 예측 출력의 기간 열은 `horizon_days`에서 `horizon_weeks`로 바뀌었다.
 - 학습 자료의 `dataset_id` 지문은 이 PC의 소스 줄바꿈 때문에 팀 자료와 다르다(7.2절). 독립 평가 보호는 seed 번호로도 학습 실행을 거절한다.
+- 통합 실행(`src/main.py`, Docker)의 Retention 작업 폴더는 기본 설정에서 `retention/artifacts/simulator_run_001`과 `retention/artifacts/monitor`다. 루트 README의 "처음부터 다시 만들기" 명령은 `retention/artifacts` 전체를 지운다. 대표 모델과 그 학습 자료(`retention/artifacts/weekly_std/`)는 Git에 없으므로, 통합 실행의 결과만 지울 때는 위 두 폴더만 지운다.
 - 최종 전략의 대상 선정·ROI는 전략 파트의 실행 코드에서 검증한다.
 
 `artifacts/implementation_verification/`에는 2026-11-18의 월간 legacy 결과가 남아 있다. 현재 성능은 위 표와 실행별 `metrics.json`·`evaluation.json`을 기준으로 확인한다.
