@@ -1,7 +1,8 @@
 # End-to-end smoke test: one small simulator dataset feeds Uplift, Retention and CLV.
 # Checks that the modules still connect, not model quality (200 customers is too few for that).
 # The entry-point step then repeats the whole run through src/main.py and checks that it
-# reproduces the direct module runs on the same data.
+# reproduces the direct module runs on the same data, and that optimize stops with its
+# precondition message at this size.
 # The docker job runs the same small pipeline through docker-compose.yml.
 name: smoke
 
@@ -86,6 +87,11 @@ jobs:
           # Reduced search: the smoke test checks that the modules connect, not model quality.
           config["retention"].update(output_dir=os.environ["RETENTION_OUT"] + "/model", ablation=False,
                                      trials=1, iterations=20, epochs=1, bootstrap_repeats=10)
+          # Smoke size (config/config.yaml): automatic CLV model selection, because two-part XGBoost and the
+          # 4-week model need at least 20 buyers in the training split, and no optimize budget, so
+          # src/main.py --mode all runs the five training steps only.
+          config["clv"].update(final_model="auto", gross_4w_final_model="auto")
+          del config["optimize"]["budget_per_customer"]
           (run / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
           EOF
 
@@ -110,7 +116,8 @@ jobs:
       - name: Entry point - src/main.py runs the whole pipeline
         run: |
           # The command a first-time user runs: data, Retention, Uplift, CLV and the monitoring
-          # run through src/main.py, into its own folders. optimize is not connected yet (see the README).
+          # run through src/main.py, into its own folders. The config has no optimize budget (Config step),
+          # so --mode all stops after these five steps and says so.
           python - <<'EOF'
           import os
           from pathlib import Path
@@ -126,12 +133,24 @@ jobs:
                                "dataset_dir": str(run / "main/monitor/dataset"),
                                "feature_dir": str(run / "main/monitor/features"),
                                "output_dir": os.environ["RETENTION_OUT"] + "/main-monitor"}
+          config["optimize"].update(dataset_dir=str(run / "main/plan/dataset"), feature_dir=str(run / "main/plan/features"))
           config["outputs"] = {"models_dir": str(run / "main/models"), "results_dir": str(run / "main/results")}
           (run / "main.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
           EOF
           python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
             > "$RUN/main.log" 2>&1 || { cat "$RUN/main.log"; exit 1; }
           grep -E '^\[[a-z]+\] ' "$RUN/main.log"
+          grep -qF '[optimize] 예산이 없어 실행하지 않았다.' "$RUN/main.log" || { cat "$RUN/main.log"; exit 1; }
+          # optimize at this size: CLV could not train its 4-week model (too few buyers), so main.py stops
+          # with what to do before it generates anything, instead of failing inside Final Strategy.
+          code=0
+          python src/main.py --mode optimize --budget 50000000 --config "$RUN/main.yaml" \
+            > "$RUN/main-optimize.log" 2>&1 || code=$?
+          cat "$RUN/main-optimize.log"
+          test "$code" = 1
+          grep -qF 'CLV 모델에 학습된 4주 구매액 모델이 없다(gross_4w.status: failed' "$RUN/main-optimize.log"
+          if grep -q Traceback "$RUN/main-optimize.log"; then exit 1; fi
+          test ! -e "$RUN/main/plan" && test ! -e "$RUN/main/results/strategy"
           # A second run with --resume finds every step finished and runs nothing.
           python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
             --resume > "$RUN/main-resume.log" 2>&1 || { cat "$RUN/main-resume.log"; exit 1; }
@@ -244,7 +263,11 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build the image
-        run: docker compose build
+        run: |
+          docker compose build
+          # The frozen policy and cost files that optimize reads are in the image (.dockerignore).
+          docker compose run --rm -T --no-deps pipeline sh -c \
+            'test -s final_strategy/artifacts/policy/00-P0.json && cd final_strategy/artifacts && sha256sum -c SHA256SUMS'
 
       - name: Config - smoke size through the ./config mount
         run: |
@@ -261,6 +284,10 @@ jobs:
           config = yaml.safe_load(Path("config/config.yaml").read_text(encoding="utf-8"))
           config["simulator"].update(mode="small", customers=n, seed=seed)
           config["monitor"].update(seed=seed + 1, customers=n)
+          # Smoke size (as in the smoke job's Config step): automatic CLV model selection and no optimize
+          # budget, so docker compose up runs the five training steps only.
+          config["clv"].update(final_model="auto", gross_4w_final_model="auto")
+          del config["optimize"]["budget_per_customer"]
           # Reduced search: the smoke test checks that the modules connect, not model quality.
           config["retention"].update(ablation=False, trials=1, iterations=20, epochs=1, bootstrap_repeats=10)
           Path("/smoke/config.yaml").write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
@@ -276,6 +303,7 @@ jobs:
           grep -E '\[[a-z]+\] ' "$RUNNER_TEMP/up.log"
           # The container read the smoke config from the mount.
           grep -q -- "--n-customers $N_CUSTOMERS " "$RUNNER_TEMP/up.log"
+          grep -qF '[optimize] 예산이 없어 실행하지 않았다.' "$RUNNER_TEMP/up.log"
 
       - name: Check results on the runner
         run: |

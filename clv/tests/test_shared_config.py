@@ -18,10 +18,17 @@ def _same(left: CLVConfig, right: CLVConfig) -> bool:
     return json.dumps(left.to_dict(), sort_keys=True) == json.dumps(right.to_dict(), sort_keys=True)
 
 
-def test_repository_config_lists_every_setting_at_the_code_default():
+# 공용 설정이 코드 기본값(auto) 대신 고정한 모델. 최종 전략의 계획이 쓰는 계열이다(config/readme.md).
+PINNED_MODELS = {"final_model": "xgboost_two_part", "gross_4w_final_model": "xgboost_gross_4w"}
+
+
+def test_repository_config_lists_every_setting_at_the_code_default_except_the_pinned_models():
     section = yaml.safe_load(SHARED.read_text(encoding="utf-8"))["clv"]
     assert set(section) == set(CLVConfig.__dataclass_fields__)
-    assert _same(load_config(SHARED), CLVConfig())
+    assert {key: section[key] for key in PINNED_MODELS} == PINNED_MODELS
+    assert _same(load_config(SHARED), CLVConfig(**PINNED_MODELS))
+    # 두 항목을 auto로 되돌리면 코드 기본값과 같다.
+    assert _same(CLVConfig.from_dict({**section, "final_model": "auto", "gross_4w_final_model": "auto"}), CLVConfig())
 
 
 def test_section_files_and_flat_files_load_the_same_settings(tmp_path):
