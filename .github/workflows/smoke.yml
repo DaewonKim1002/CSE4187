@@ -1,5 +1,7 @@
 # End-to-end smoke test: one small simulator dataset feeds Uplift, Retention and CLV.
 # Checks that the modules still connect, not model quality (200 customers is too few for that).
+# The entry-point step then repeats the whole run through src/main.py and checks that it
+# reproduces the direct module runs on the same data.
 name: smoke
 
 on:
@@ -59,6 +61,9 @@ jobs:
           python -m pip install -r requirements.txt -c requirements-lock.txt
           python -m pip check
 
+      - name: Tests - src/main.py
+        run: python -m pytest -q tests
+
       - name: Simulator - generate, validate, features
         run: |
           python -m cli v4 generate --config simulator/src/simulate/v4/config/population.yaml \
@@ -100,6 +105,79 @@ jobs:
           python -m clv run --config "$RUN/config.yaml" \
             --output "$RUN/clv" --predictions "$RUN/clv/predictions.csv" > "$RUN/clv/run.log" \
             || { cat "$RUN/clv/run.log"; exit 1; }
+
+      - name: Entry point - src/main.py runs the whole pipeline
+        run: |
+          # The command a first-time user runs: data, Retention, Uplift, CLV and the monitoring
+          # run through src/main.py, into its own folders. optimize is not connected yet (see the README).
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+          import yaml
+
+          run = Path(os.environ["RUN"])
+          config = yaml.safe_load((run / "config.yaml").read_text(encoding="utf-8"))  # keeps the reduced search
+          config["data"] = {"dataset_dir": str(run / "main/data/dataset"), "feature_dir": str(run / "main/data/features")}
+          config["simulator"]["mode"] = "small"
+          config["uplift"]["output_dir"] = str(run / "main/uplift")
+          config["retention"]["output_dir"] = os.environ["RETENTION_OUT"] + "/main"
+          config["monitor"] = {"seed": int(os.environ["SEED"]) + 1, "customers": int(os.environ["N_CUSTOMERS"]),
+                               "dataset_dir": str(run / "main/monitor/dataset"),
+                               "feature_dir": str(run / "main/monitor/features"),
+                               "output_dir": os.environ["RETENTION_OUT"] + "/main-monitor"}
+          config["outputs"] = {"models_dir": str(run / "main/models"), "results_dir": str(run / "main/results")}
+          (run / "main.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+          EOF
+          python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
+            > "$RUN/main.log" 2>&1 || { cat "$RUN/main.log"; exit 1; }
+          grep -E '^\[[a-z]+\] ' "$RUN/main.log"
+          # A second run with --resume finds every step finished and runs nothing.
+          python src/main.py --mode all --config "$RUN/main.yaml" --customers "$N_CUSTOMERS" --seed "$SEED" \
+            --resume > "$RUN/main-resume.log" 2>&1 || { cat "$RUN/main-resume.log"; exit 1; }
+          test "$(grep -c '이미 끝나 건너뛴다' "$RUN/main-resume.log")" = 5 || { cat "$RUN/main-resume.log"; exit 1; }
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+          import pandas as pd
+
+          run, n = Path(os.environ["RUN"]) / "main", int(os.environ["N_CUSTOMERS"])
+          required = ["results/retention_metrics.json", "results/retention_comparison.md", "results/shap_summary.png",
+                      "results/shap_importance.csv", "results/uplift_predictions.csv", "results/uplift_evaluation.csv",
+                      "results/uplift_qini_curve.csv", "results/clv_predictions.csv", "results/clv/reports/evaluation.json",
+                      "results/monitoring_report.json", "results/retention_independent_evaluation.json",
+                      "results/ab_test_report.json"]
+          errors = [f"missing or empty: {name}" for name in required
+                    if not (run / name).is_file() or not (run / name).stat().st_size]
+          # One model folder per module, named after the module's own version id.
+          for module, model in (("retention", "bundle.joblib"), ("uplift", "hlearner.pkl"), ("clv", "registry.json")):
+              versions = [path.name for path in (run / "models" / module).glob("*") if (path / model).is_file()]
+              if len(versions) != 1:
+                  errors.append(f"models/{module}: expected one version folder with {model}, got {versions}")
+          if not errors:
+              uplift = pd.read_csv(run / "results/uplift_predictions.csv")
+              if uplift.customer_id.nunique() != n or uplift.segment.isna().any():
+                  errors.append("uplift predictions: wrong customer count or missing segment")
+              clv = pd.read_csv(run / "results/clv_predictions.csv")
+              if len(clv) != n or not clv.is_high_value_customer.any():
+                  errors.append("clv predictions: wrong row count or no top-20% flag")
+          # main.py generated the same data as the direct runs above (same size, seed and simulator settings) and
+          # ran the same module commands, so the results match. CLV's model_version hashes registry.json, which
+          # records the run time and input paths.
+          if not errors:
+              direct = Path(os.environ["RUN"])
+              for source, copy in ((direct / "uplift/evaluation.csv", "results/uplift_evaluation.csv"),
+                                   (Path(os.environ["RETENTION_OUT"], "model/metrics.json"),
+                                    "results/retention_metrics.json")):
+                  if source.read_bytes() != (run / copy).read_bytes():
+                      errors.append(f"{copy} differs from the direct run's {source}")
+              ignore = ["model_version", "dataset_id"]
+              if not pd.read_csv(direct / "clv/predictions.csv").drop(columns=ignore).equals(
+                      pd.read_csv(run / "results/clv_predictions.csv").drop(columns=ignore)):
+                  errors.append("results/clv_predictions.csv differs from the direct run's clv/predictions.csv")
+          if errors:
+              raise SystemExit("Entry point check failed:\n" + "\n".join(errors))
+          print("entry point OK")
+          EOF
 
       - name: Check outputs
         run: |

@@ -1,10 +1,29 @@
-# 전 모듈 공용 설정. 저장소 루트에서 각 모듈에 `--config config/config.yaml`로 넘긴다.
+# 전 모듈 공용 설정. `python src/main.py --mode ...`가 이 파일을 읽고, 각 모듈에도 `--config config/config.yaml`로 넘긴다.
 # 우선순위: 명령행 인자 > 이 파일 > 코드 기본값. 경로는 저장소 루트 기준이다.
-# 각 모듈은 `data`와 자기 섹션만 읽는다. 설명은 config/readme.md.
+# 각 모듈은 `data`와 자기 섹션만 읽는다. `simulator`, `monitor`, `outputs`는 src/main.py가 읽는다. 설명은 config/readme.md.
 
 data:                              # 시뮬레이터 실행 하나의 출력. 모든 모듈이 같은 실행을 읽는다
   dataset_dir: data/dataset        # raw.sqlite, raw.manifest.json (v4 generate --output)
   feature_dir: data/features       # feature_store.parquet, weekly_panel.parquet (v4 features --output)
+
+simulator:                         # python src/main.py --mode simulate. data의 두 폴더에 쓴다
+  config: simulator/src/simulate/v4/config/population.yaml   # 시뮬레이터 기본 설정(v4 generate --config)
+  mode: full                       # full 또는 small. 데이터셋 ID에 적히는 규모 표기다
+  customers: 20000                 # 팀 표준 실행은 20,000명, 104주, seed 42다
+  weeks: 104                       # 기준 시점 이전 52주 + 이후 52주. 시뮬레이터는 104만 받는다
+  seed: 42                         # 생성 seed
+  coupon_mode: auto                # auto(1:1 무작위 배정), none(미발송), assign(coupon_ratio와 coupon_assignment_seed를 함께 적는다)
+
+monitor:                           # python src/main.py --mode monitor. 학습에 쓰지 않은 실행으로 Retention을 평가한다
+  seed: 43                         # simulator.seed와 달라야 한다. 나머지 생성 조건은 simulator와 같다
+  customers: 10000
+  dataset_dir: data/monitor/dataset
+  feature_dir: data/monitor/features
+  output_dir: retention/artifacts/monitor   # retention evaluate의 출력. Retention은 retention/ 안에만 쓴다
+
+outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
+  models_dir: models               # models/<모듈>/<모델 버전>/
+  results_dir: results             # 예측 CSV, 지표, 그림
 
 uplift:                            # python -m uplift.train --config config/config.yaml
   feature_set: kit36               # kit36 또는 shopping-funnel-v2

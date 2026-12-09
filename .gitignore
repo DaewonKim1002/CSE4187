@@ -4,6 +4,10 @@ __pycache__/
 .venv
 uplift/artifacts/
 
+# src/main.py outputs (config/config.yaml: outputs). Generated data lives in data/ (data/.gitignore).
+/models/
+/results/
+
 retention/*.pdf
 retention/*.pptx
 retention/*.txt
