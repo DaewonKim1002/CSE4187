@@ -24,7 +24,7 @@ monitor:                           # python src/main.py --mode monitor. 학습�
 optimize:                          # python src/main.py --mode optimize. 학습과 monitor에 쓰지 않은 계획 코호트로 Final Strategy 계획을 만든다
   seed: 49                         # simulator.seed, monitor.seed와 달라야 한다. 쿠폰 미발송(none), 104주로 만든다.
                                    # Retention 기존 대표 모델이 학습과 독립 평가에 쓴 seed(42~48, retention/readme.md)를 피한다
-  customers: 10000                 # weekly-plan은 코호트 전체를 MILP 하나로 30초 안에 풀어야 승인한다. 10,000명은 확인된 크기다
+  customers: 10000                 # weekly-plan은 코호트 전체를 MILP 하나로 시간 제한(시나리오당 120초) 안에 풀어야 승인한다. 10,000명은 확인된 크기다
   customer_id_prefix: PLAN         # 계획 코호트의 고객 ID 접두어(PLAN-0000001)
   start_at: "2026-01-05T00:00:00+09:00"   # 생성 시작(서울 월요일 0시). 계획 기준 시점은 52주 뒤이고 학습 데이터의 관측 종료 뒤여야 한다
   dataset_dir: data/plan/dataset

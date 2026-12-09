@@ -153,6 +153,7 @@ class Modules:
             "segments_6plus.csv": "customer_id,priority_score\n", "segments_6plus_summary.csv": "segment_id\n",
             "segment_summary.csv": "segment,sends\n", "budget_summary.json": json.dumps(summary),
             "budget_what_if.csv": f"scenario_id,official_budget\nbudget_100,{amount}\n", "customers.csv": "x\n",
+            "metadata.json": json.dumps({"solver_config": {"time_limit": 120}}),
             "manifest.json": json.dumps({"status": "complete"})}.items()})
         return 0 if self.accepted else 2
 
@@ -1241,8 +1242,9 @@ def test_a_new_budget_reuses_the_plan_cohort_once_the_old_plan_is_removed(tmp_pa
 
 
 @pytest.mark.parametrize("status, skip, limit", [
-    ("limit_feasible", (), True), ("limit_no_incumbent", (), True), ("objective_hold", (), False),
-    ("limit_feasible", ("results/strategy/weekly_plan/budget_summary.json",), False),   # 파일이 없어도 일반 안내
+    ("limit_feasible", (), "시간 제한(120초)"), ("limit_no_incumbent", (), "시간 제한(120초)"), ("objective_hold", (), None),
+    ("limit_feasible", ("results/strategy/weekly_plan/metadata.json",), "시간 제한"),     # 제한 값을 몰라도 안내
+    ("limit_feasible", ("results/strategy/weekly_plan/budget_summary.json",), None),    # 파일이 없어도 일반 안내
 ])
 def test_a_plan_held_by_the_solver_time_limit_says_to_lower_the_plan_cohort(tmp_path, capsys, status, skip, limit):
     config = _config(tmp_path, optimize=_optimize(tmp_path, budget="100"))
@@ -1250,8 +1252,9 @@ def test_a_plan_held_by_the_solver_time_limit_says_to_lower_the_plan_cohort(tmp_
     assert M.main(["--mode", "all", "--config", config], runner=modules) == 2
     error = capsys.readouterr().err
     assert "[optimize] weekly-plan이 계획을 보류했다(accepted_for_planning: false)" in error
-    assert (f"[optimize] 상태 {status}: MILP가 30초 제한 안에 최적임을 증명하지 못했다" in error) is limit
-    assert ("optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite" in error) is limit
+    assert ("MILP가" in error) is (limit is not None)
+    assert limit is None or f"[optimize] 상태 {status}: MILP가 {limit} 안에 최적임을 증명하지 못했다" in error
+    assert ("optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite" in error) is (limit is not None)
 
 
 def test_a_held_plan_with_an_unreadable_summary_still_gets_the_general_hint(tmp_path, capsys):

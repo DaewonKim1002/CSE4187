@@ -45,8 +45,9 @@ python -m clv run         --config config/config.yaml
 - `optimize.seed`는 `simulator.seed`, `monitor.seed`와 달라야 한다. 기본값 49는 Retention의 기존 대표 모델이 학습(42, 44,
   45, 47, 48)과 독립 평가(43, 46)에 쓴 seed를 피한 값이다([retention/readme.md](../retention/readme.md)). 계획 기준
   시점(`start_at`의 52주 뒤)은 학습 데이터의 관측 종료 시각과 최종 전략의 비용 동결 시각(2025-12-29 서울 0시)보다 앞서면 안 된다.
-- `optimize.customers`의 기본값은 10,000명이다. weekly-plan은 계획 코호트 전체를 MILP 하나로 30초 제한 안에 풀어야 계획을
-  승인하는데, 최종 전략이 확인한 크기가 10,000명이다. 더 크면 계획이 보류될 수 있다([README](../README.md#최종-전략-계획optimize)).
+- `optimize.customers`의 기본값은 10,000명이다. weekly-plan은 계획 코호트 전체를 MILP 하나로 시간 제한(예산 시나리오당
+  120초) 안에 풀어야 계획을 승인하는데, 최종 전략이 확인한 크기가 10,000명이다. 더 크면 계획이 보류될 수 있다
+  ([README](../README.md#최종-전략-계획optimize)).
 - `simulator`의 기본값은 팀 표준 실행(20,000명, 104주, seed 42, `coupon_mode: auto`)이다. `coupon_mode`는 `auto`(1:1 무작위 배정),
   `none`(미발송), `assign`(일부 고객에게 배정)이다. `assign`이면 `coupon_ratio`(배정 비율)를 함께 적고, 필요하면
   `coupon_assignment_seed`를 적는다. Uplift는 배정군과 미배정군이 모두 있어야 학습한다.

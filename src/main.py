@@ -75,7 +75,7 @@ OUTPUT_DEFAULTS = {"models_dir": "models", "results_dir": "results"}
 # 예산(budget, budget_per_customer)은 기본값이 없다. 항목이 없으면 예산도 없다.
 OPTIMIZE_DEFAULTS = {
     "seed": 49,          # retention/readme.md의 기존 대표 모델이 학습(42, 44, 45, 47, 48)과 독립 평가(43, 46)에 쓴 seed를 피한다
-    "customers": 10000,  # weekly-plan은 코호트 전체를 MILP 하나로 30초 안에 풀어야 승인한다. 10,000명은 확인된 크기다
+    "customers": 10000,  # weekly-plan은 코호트 전체를 MILP 하나로 시간 제한 안에 풀어야 승인한다. 10,000명은 확인된 크기다
     "customer_id_prefix": "PLAN",
     "start_at": "2026-01-05T00:00:00+09:00",   # Final Strategy 담당자가 확인한 값. 계획 기준 시점은 52주 뒤(2027-01-04)
     "dataset_dir": "data/plan/dataset",
@@ -83,7 +83,6 @@ OPTIMIZE_DEFAULTS = {
 }
 BUDGET_KEYS = ("budget", "budget_per_customer")   # 총예산, 고객 1명당 예산(optimize.customers를 곱한다)
 OPTIMIZE_KEYS = (*OPTIMIZE_DEFAULTS, *BUDGET_KEYS)
-PLAN_TIME_LIMIT = 30   # final_strategy/weekly_v2.py의 SOLVER(SolverConfig(time_limit=30)). 넘기면 계획을 보류한다
 
 # --- Final Strategy 계획(final_strategy/weekly_plan_handoff.md) ---
 KST = timezone(timedelta(hours=9))
@@ -1112,6 +1111,18 @@ def _plan(modes, settings: Settings, *, overwrite: bool, resume: bool):
     return plan, [mode for mode, _ in skipped]
 
 
+def _plan_time_limit(output: Path) -> str:
+    """weekly-plan이 이번 계획에 쓴 MILP 시간 제한. 값은 final_strategy/weekly_v2.py의 SOLVER가 정하고 weekly-plan이
+    metadata.json의 solver_config.time_limit(예산 시나리오당 초)에 적는다. 읽지 못하면 숫자 없이 쓴다."""
+    try:
+        limit = _read_json(output / "metadata.json")["solver_config"]["time_limit"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "시간 제한"
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 <= limit < float("inf"):
+        return "시간 제한"
+    return f"시간 제한({limit:g}초)"
+
+
 def _failure_hint(mode: str, argv, code: int, settings: Settings):
     """실패한 모듈 명령 다음에 보여 줄 할 일. 모듈의 오류 메시지는 그대로 두고 덧붙인다."""
     if mode == "clv" and "--require-gross-4w" in argv:
@@ -1127,7 +1138,7 @@ def _failure_hint(mode: str, argv, code: int, settings: Settings):
         except (OSError, ValueError, KeyError, TypeError):
             status = None
         if isinstance(status, str) and status.startswith("limit_"):
-            hint += (f"\n[{mode}] 상태 {status}: MILP가 {PLAN_TIME_LIMIT}초 제한 안에 최적임을 증명하지 못했다. 계획 코호트가 "
+            hint += (f"\n[{mode}] 상태 {status}: MILP가 {_plan_time_limit(output)} 안에 최적임을 증명하지 못했다. 계획 코호트가 "
                      "클수록 오래 걸린다. optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite로 "
                      "다시 만든다(확인된 크기는 10,000명).")
         return hint
