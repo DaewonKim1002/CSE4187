@@ -1,6 +1,6 @@
 # 신규 학습 모델로 Weekly 계획 실행
 
-`weekly-v2`는 공식 모델 버전과 파일 지문, P0와 비용 지문, 공식 선언을 고정해 승인된 실험·운영 결과를 재현하는 경로다. `weekly-plan`은 운영자가 승인한 별도 선언의 모델로 새 코호트를 계획한다. P0, `extended_linear` 보정 비용, 공식 예산의 45% 예비비, `expected_net_value_4w_v1`, MILP 30초, 상대 Gap 0, 기존 수치 승인 검사와 Decimal 예산 검증을 공유한다. 공식 결과의 경제적 효과나 실현 예산 준수는 새 모집단에서 다시 확인해야 한다. 두 경로 모두 `dispatch_authorized=false`다.
+`weekly-v2`는 공식 모델 버전과 파일 지문, P0와 비용 지문, 공식 선언을 고정해 승인된 실험·운영 결과를 재현하는 경로다. `weekly-plan`은 운영자가 승인한 별도 선언의 모델로 새 코호트를 계획한다. P0, `extended_linear` 보정 비용, 공식 예산의 45% 예비비, `expected_net_value_4w_v1`, MILP 120초(시나리오당), 상대 Gap 0, 기존 수치 승인 검사와 Decimal 예산 검증을 공유한다. 공식 결과의 경제적 효과나 실현 예산 준수는 새 모집단에서 다시 확인해야 한다. 두 경로 모두 `dispatch_authorized=false`다.
 
 ## 설치 및 실행
 
@@ -201,7 +201,7 @@ CLI의 동작과 실제 학습 모델을 사용하는 전체 실행 실적은 �
 
 계획 CLI는 1분 41.87초에 종료 코드 0을 반환했다. 기본 공식 예산은 55,204.760000 minor, 계획 한도는 30,362.618000 minor였다. 세 What-if 모두 기존 MILP 수치 승인 기준을 충족했고 100% 결과는 기본 계획과 일치했다. 선택 인원은 50% 133명, 100% 265명, 200% 525명이었다. 2,000명 모두 채점됐으며 12개 정책 세그먼트, 6개 업무 그룹과 33개 출력 파일의 지문을 확인했다. 이 수치는 로컬 통합 테스트 결과이며 팀 배포 모델 승인이나 실현 경제적 성과를 나타내지 않는다.
 
-팀 연동 시 `--mode optimize`에서 위 CLI를 호출하고, 종료 코드 0과 완료 manifest를 확인한 뒤 `segments_6plus.csv`와 필요한 요약 파일을 게시한다. PR #35의 Dashboard 인계 파일 목록은 `GUIDE.md` 크기를 10,135에서 10,110바이트로 바로잡고 변경된 `FILES.md`의 SHA-256을 `SHA256SUMS`에 반영해야 한다. [팀 진입점 PR #37](https://github.com/HansDavidKim/CSE4187/pull/37) · [Dashboard 인계 PR #35](https://github.com/HansDavidKim/CSE4187/pull/35)
+팀 연동 시 `--mode optimize`에서 위 CLI를 호출하고, 종료 코드 0과 완료 manifest를 확인한 뒤 `segments_6plus.csv`와 필요한 요약 파일을 게시한다. 팀 PR에서 Dashboard 인계 가이드가 달라지면 최종 파일 기준으로 `FILES.md`의 크기와 `SHA256SUMS`를 다시 대조한다. [팀 진입점 PR #37](https://github.com/HansDavidKim/CSE4187/pull/37) · [Dashboard 인계 PR #35](https://github.com/HansDavidKim/CSE4187/pull/35)
 
 ### KIT36·XGBoost 구성 추가 검증
 
