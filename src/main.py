@@ -1116,11 +1116,11 @@ def _plan_time_limit(output: Path) -> str:
     metadata.json의 solver_config.time_limit(예산 시나리오당 초)에 적는다. 읽지 못하면 숫자 없이 쓴다."""
     try:
         limit = _read_json(output / "metadata.json")["solver_config"]["time_limit"]
-    except (OSError, ValueError, KeyError, TypeError):
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 <= limit < float("inf"):
+            return "시간 제한"
+        return f"시간 제한({float(limit):g}초)"
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return "시간 제한"
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 <= limit < float("inf"):
-        return "시간 제한"
-    return f"시간 제한({limit:g}초)"
 
 
 def _failure_hint(mode: str, argv, code: int, settings: Settings):

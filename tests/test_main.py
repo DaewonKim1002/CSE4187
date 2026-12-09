@@ -1257,6 +1257,17 @@ def test_a_plan_held_by_the_solver_time_limit_says_to_lower_the_plan_cohort(tmp_
     assert ("optimize.customers를 줄이고 python src/main.py --mode optimize --overwrite" in error) is (limit is not None)
 
 
+@pytest.mark.parametrize("value, text", [
+    (120, "시간 제한(120초)"), (120.0, "시간 제한(120초)"), (30, "시간 제한(30초)"),
+    ("120", "시간 제한"), (True, "시간 제한"), (None, "시간 제한"), (-1, "시간 제한"), (10 ** 400, "시간 제한"),
+])
+def test_the_held_plan_hint_shows_the_time_limit_weekly_plan_recorded(tmp_path, value, text):
+    (tmp_path / "metadata.json").write_text(json.dumps({"solver_config": {"time_limit": value}}), encoding="utf-8")
+    assert M._plan_time_limit(tmp_path) == text
+    (tmp_path / "metadata.json").write_text('{"solver_config": {"time_limit": NaN}}', encoding="utf-8")
+    assert M._plan_time_limit(tmp_path) == "시간 제한"
+
+
 def test_a_held_plan_with_an_unreadable_summary_still_gets_the_general_hint(tmp_path, capsys):
     settings = M.load_settings(_config(tmp_path, optimize=_optimize(tmp_path, budget="100")))
     summary = M.work_dir("optimize", settings) / M.PLAN_OUTPUT / "budget_summary.json"
