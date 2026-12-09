@@ -146,6 +146,9 @@ def _workflow_cli(argv):
 
 
 def main():
+    if sys.argv[1:2] == ["weekly-plan"]:
+        from .weekly_plan import main as weekly_plan
+        return weekly_plan(sys.argv[2:])
     if sys.argv[1:2] == ["weekly-v2"]:
         from .weekly_v2 import main as weekly_v2
         return weekly_v2(sys.argv[2:])
