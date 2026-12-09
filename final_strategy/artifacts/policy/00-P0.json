@@ -1,0 +1,126 @@
+{
+  "format_version": 1,
+  "configuration": {
+    "policy_id": "P0",
+    "version": "weekly-dev-v1",
+    "description": "Development positive-uplift baseline",
+    "source": "default_segment_policies",
+    "segmentation": {
+      "churn_threshold": 0.5,
+      "uplift_threshold": 0.0,
+      "high_clv_fraction": 0.2,
+      "segmentation_version": "segmentation-12-v1"
+    },
+    "policies": [
+      {
+        "segment_id": "high__negative__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "high__negative__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "high__neutral_low__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "high__neutral_low__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "high__positive__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "high__positive__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__negative__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__negative__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__neutral_low__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__neutral_low__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__positive__high_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      },
+      {
+        "segment_id": "low__positive__standard_value",
+        "policy_id": "development-positive-uplift",
+        "version": "retention-dev-v1",
+        "allow_candidate": true,
+        "min_uplift": "0",
+        "exclusion_reason": "policy_disabled",
+        "send_delay": "P0DT0H0M0S"
+      }
+    ]
+  },
+  "configuration_fingerprint": "302e051dffcb1811c2f0917429a515029d4d342ead908864050966fcec8436db"
+}

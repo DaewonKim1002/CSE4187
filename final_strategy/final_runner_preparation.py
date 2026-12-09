@@ -16,6 +16,11 @@ def _prepare_final_planning(features, baseline_dataset, minimum_eligible):
     """Build the four callback declarations from an already audited baseline."""
     require(type(minimum_eligible) is int and minimum_eligible > 0,
             "minimum eligible customers must be a positive integer")
+    return _prepare_cutoff_inputs(features, baseline_dataset, minimum_eligible=minimum_eligible)
+
+
+def _prepare_cutoff_inputs(features, baseline_dataset, *, minimum_eligible=0):
+    """Read only cutoff-bounded eligibility and coupon history from a verified baseline."""
     baseline_dataset = Path(baseline_dataset)
     manifest = _json(baseline_dataset / "raw.manifest.json")
     metadata = manifest["metadata"]

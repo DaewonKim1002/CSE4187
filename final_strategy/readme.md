@@ -97,8 +97,8 @@ subject to Σ (예상비용[i] × 선정[i]) ≤ 계획 예산
 
 ### 알고리즘과 승인
 
-- **MILP**는 Weekly V2 기본이며 제한은 **30초**다. 공용 `SolverConfig`와 공식 블록 Runner는 **10초**, 공용 `optimize_budget()`의 인자 기본값은 `both`다. 운영 MILP는 상대 Gap 0, `allow_unproven=False`, presolve를 유지한다.
-- 수치 승인에는 정상 종료·유효 이진값·목적함수 재계산·원본 Decimal 예산 준수가 필요하다. Gap 0 또는 기존 제한적 인접 binary64 경계 조건을 검사한다. 미승인 계획은 보류한다. 30초 안에 모든 입력의 계획 승인이 보장되지는 않는다.
+- **MILP**는 `weekly-v2`·`weekly-plan`의 기본이며 예산 시나리오당 제한은 **120초**다. 공용 `SolverConfig`와 공식 블록 Runner는 **10초**, 공용 `optimize_budget()`의 인자 기본값은 `both`다. 운영 MILP는 상대 Gap 0, `allow_unproven=False`, presolve를 유지한다.
+- 수치 승인에는 정상 종료·유효 이진값·목적함수 재계산·원본 Decimal 예산 준수가 필요하다. Gap 0 또는 기존 제한적 인접 binary64 경계 조건을 검사한다. 미승인 계획은 보류한다. 시간 제한 안에 최적성을 입증하지 못하면 계획을 보류한다.
 - **Greedy**는 빠른 대안과 비교 기준이다. 기존 **Hybrid**는 Greedy에 품질 인증과 제한 개선·선택적 backend를 적용하는 진단 경로다. **Exact Branch and Bound**는 원본 Decimal의 전역 최적값을 별도로 증명하는 도구다.
 
 ## 실행 방법과 Dashboard 출력
@@ -123,6 +123,10 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-v2 \
 | `metadata.json` / `manifest.json` | 입력 및 정책 지문, 승인·시간과 파일 목록 및 해시 |
 
 [Dashboard 연동 가이드](dashboard_handoff/GUIDE.md), [출력 스키마](dashboard_handoff/SCHEMA.md), [필드 카탈로그](dashboard_handoff/output-fields.json), [Weekly 예시](dashboard_handoff/weekly/budget_what_if.csv)를 사용한다. 개발용 고객 CSV는 식별자를 치환한 소량 예시다.
+
+### 신규 학습 모델의 Weekly 운영
+
+승인된 신규 모델과 독립 계획 코호트에는 `python -m final_strategy weekly-plan`을 사용한다. 선언 SHA와 모델·원장·학습 출처를 확인하고 cutoff 이전 이력을 조회한다. 실행 JSON, `segments_6plus.csv`, 종료 코드와 팀 CLI 연결은 [범용 Weekly 운영 인계](weekly_plan_handoff.md)에 있다. P0와 보정 비용은 [동결 아티팩트](artifacts/readme.md)에서 제공한다.
 
 ## 검증 결과
 
