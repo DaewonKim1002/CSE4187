@@ -2,6 +2,7 @@
 # Checks that the modules still connect, not model quality (200 customers is too few for that).
 # The entry-point step then repeats the whole run through src/main.py and checks that it
 # reproduces the direct module runs on the same data.
+# The docker job runs the same small pipeline through docker-compose.yml.
 name: smoke
 
 on:
@@ -231,3 +232,98 @@ jobs:
             smoke-run/clv/reports/
             retention/artifacts/ci-smoke/model/*.json
             retention/artifacts/ci-smoke/model/*.md
+
+  # docker-compose.yml as a user runs it: build the image, run the pipeline with a small
+  # config/config.yaml that reaches the container only through the ./config mount, check the
+  # results on the runner, then run it again in a new container and expect --resume to skip
+  # every step.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker compose build
+
+      - name: Config - smoke size through the ./config mount
+        run: |
+          # Written after the build, so the container sees it only through the mount. The image's own
+          # Python edits it. The sizes are the smoke job's (Config and Entry point steps); the paths
+          # keep their defaults, so the results go to the mounted folders.
+          docker compose run --rm -T -e N_CUSTOMERS="$N_CUSTOMERS" -e SEED="$SEED" -v "$RUNNER_TEMP:/smoke" \
+            pipeline python - <<'EOF'
+          import os
+          from pathlib import Path
+          import yaml
+
+          n, seed = int(os.environ["N_CUSTOMERS"]), int(os.environ["SEED"])
+          config = yaml.safe_load(Path("config/config.yaml").read_text(encoding="utf-8"))
+          config["simulator"].update(mode="small", customers=n, seed=seed)
+          config["monitor"].update(seed=seed + 1, customers=n)
+          # Reduced search: the smoke test checks that the modules connect, not model quality.
+          config["retention"].update(ablation=False, trials=1, iterations=20, epochs=1, bootstrap_repeats=10)
+          Path("/smoke/config.yaml").write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
+                                                encoding="utf-8")
+          EOF
+          cp "$RUNNER_TEMP/config.yaml" config/config.yaml
+          git diff --stat
+
+      - name: Pipeline - docker compose up
+        run: |
+          docker compose up --exit-code-from pipeline > "$RUNNER_TEMP/up.log" 2>&1 \
+            || { cat "$RUNNER_TEMP/up.log"; exit 1; }
+          grep -E '\[[a-z]+\] ' "$RUNNER_TEMP/up.log"
+          # The container read the smoke config from the mount.
+          grep -q -- "--n-customers $N_CUSTOMERS " "$RUNNER_TEMP/up.log"
+
+      - name: Check results on the runner
+        run: |
+          # The container runs as root, so its files on the runner belong to root, and the folders the
+          # modules create with mkdtemp are readable by root only. Give them to the runner user.
+          sudo chown -R "$(id -u):$(id -g)" data models results retention/artifacts uplift/artifacts
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          required = ["results/retention_metrics.json", "results/shap_summary.png", "results/uplift_predictions.csv",
+                      "results/clv_predictions.csv", "results/monitoring_report.json"]
+          errors = [f"missing or empty: {name}" for name in required
+                    if not Path(name).is_file() or not Path(name).stat().st_size]
+          # Exactly one model folder per module, named after the module's own version id.
+          for module, model in (("retention", "bundle.joblib"), ("uplift", "hlearner.pkl"), ("clv", "registry.json")):
+              folders = sorted(Path("models", module).glob("*"))
+              if len(folders) != 1 or not (folders[0] / model).is_file():
+                  errors.append(f"models/{module}: expected one version folder with {model}, got {folders}")
+          if errors:
+              raise SystemExit("Docker run check failed:\n" + "\n".join(errors))
+          print("docker run OK")
+          EOF
+
+      - name: Pipeline again - every step is skipped
+        run: |
+          # A new container, so only the mounted host folders carry the first run's results.
+          docker compose down
+          docker compose up --exit-code-from pipeline > "$RUNNER_TEMP/up-again.log" 2>&1 \
+            || { cat "$RUNNER_TEMP/up-again.log"; exit 1; }
+          cat "$RUNNER_TEMP/up-again.log"
+          test "$(grep -c '이미 끝나 건너뛴다' "$RUNNER_TEMP/up-again.log")" = 5
+
+      - name: Overwrite one step - a mounted folder is emptied and rebuilt
+        run: |
+          # uplift/artifacts is a mount point: main.py can empty it but cannot remove the folder itself.
+          docker compose run --rm -T pipeline python src/main.py --mode uplift --overwrite \
+            > "$RUNNER_TEMP/up-overwrite.log" 2>&1 || { cat "$RUNNER_TEMP/up-overwrite.log"; exit 1; }
+          tail -n 12 "$RUNNER_TEMP/up-overwrite.log"
+          sudo test -s results/uplift_predictions.csv
+          sudo test -s uplift/artifacts/hlearner.pkl
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: docker-run
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/up*.log
+            results/*.json

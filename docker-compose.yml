@@ -1,0 +1,19 @@
+# docker-compose up (or docker compose up) builds the image from ./Dockerfile and runs the whole
+# pipeline in it: python src/main.py --mode all --resume (README "Docker").
+# Settings come from the host's config/config.yaml, so editing it needs no rebuild. Data, models,
+# results and the module work folders that --resume checks are host folders: they outlive the
+# container, and the next run skips the finished steps. Of these folders only data/ has tracked
+# files (readme.md, .gitignore); the mount shows the host's copies of the same files.
+services:
+  pipeline:
+    build: .
+    command: ["python", "src/main.py", "--mode", "all", "--resume"]
+    volumes:
+      - ./config:/app/config:ro
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./results:/app/results
+      - ./retention/artifacts:/app/retention/artifacts
+      - ./uplift/artifacts:/app/uplift/artifacts
+
+  # The dashboard service goes here when it is ready (README "대시보드 추가").

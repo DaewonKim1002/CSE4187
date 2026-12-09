@@ -75,6 +75,92 @@ python src/main.py --mode all         # 위 다섯 단계를 순서대로
 
 `--mode optimize --budget 50000000`은 아직 연결하지 않았다. [최종 전략](final_strategy/readme.md)의 공식 실행은 공식 모델 파일의 해시를 코드에 고정해 두었고, 학습에 쓰지 않은 새 고객 집단과 팀에서 받는 비용 모형, 정책, 이력 표가 있어야 한다. 새로 학습한 모델만으로는 실행할 수 없어서 이 모드는 이유를 출력하고 종료 코드 3으로 끝난다. `all`에도 들어 있지 않다. 공식 자료가 있으면 `python -m final_strategy weekly-v2`를 쓴다.
 
+### Docker
+
+Docker와 Docker Compose가 있으면 [설치](#설치) 없이 저장소 루트에서 한 명령으로 `python src/main.py --mode all`을 실행한다.
+
+```bash
+docker-compose up        # Compose v2: docker compose up
+```
+
+- 이미지는 [Dockerfile](Dockerfile)로 만든다. Python 3.12.3 이미지에 [설치](#설치)와 같은 명령으로 라이브러리를 설치하고, 시스템 패키지는 LightGBM이 쓰는 OpenMP 런타임(`libgomp1`)만 더한다. 이미지는 첫 실행에서 만든다. 코드를 바꾼 뒤에는 `docker-compose up --build`로 다시 만든다.
+- [docker-compose.yml](docker-compose.yml)의 서비스는 `pipeline` 하나다. 컨테이너에서 `python src/main.py --mode all --resume`을 실행하고, 다섯 단계가 끝나면 종료한다.
+- 결과는 저장소 폴더에 남는다. `data/`, `models/`, `results/`와 모듈 작업 폴더 `retention/artifacts/`, `uplift/artifacts/`를 컨테이너에 연결하므로 파일 위치는 [실행](#실행)의 표와 같다.
+- 설정은 저장소의 `config/config.yaml`을 읽기 전용으로 연결해 읽는다. 값을 바꿔도 이미지를 다시 만들지 않는다. 경로(`data`, `monitor`, `outputs`, `retention.output_dir`, `uplift.output_dir`)는 기본값으로 둔다. 연결한 폴더 밖을 가리키면 결과가 컨테이너에만 남는다.
+- 기본 설정은 팀 표준 실행(20,000명)이라 몇 시간이 걸린다. 생성만 99분이 걸린 기록이 있다([실행](#실행)). 연결만 확인하려면 `config/config.yaml`의 `simulator.customers`와 `monitor.customers`를 300으로 줄인다. CI의 `docker` 작업은 이 크기에 Retention 탐색 횟수도 줄여 실행한다.
+- 다시 `docker-compose up`을 실행하면 끝난 단계는 건너뛰고(`[simulate] 이미 끝나 건너뛴다`) 끝나지 않은 단계부터 실행한다. 끝난 단계의 설정이나 학습 데이터가 바뀌었으면 실행하지 않고 바뀐 것을 알려 주며 멈춘다([실행](#실행)의 `--resume`). 고객 수나 모델 설정을 바꿔 다시 만들려면 `docker-compose run --rm pipeline python src/main.py --mode all --overwrite`를 실행하거나 아래처럼 결과를 지운다.
+- 실행 중에 멈추면(Ctrl+C) Compose는 10초 뒤 컨테이너를 강제 종료한다. Retention 학습 중이었다면 잠금 파일 `retention/artifacts/simulator_run_001.lock`이 남고, 다음 실행은 이 파일을 알려 주며 멈춘다. 이 파일을 지우고 다시 실행한다.
+- 컨테이너는 root로 실행된다. Linux에서는 위 폴더에 생긴 파일의 주인이 root이고, `data/`의 데이터와 Retention 작업 폴더는 root만 읽을 수 있다. 직접 열거나 지우려면 `sudo chown -R "$(id -u):$(id -g)" data models results retention/artifacts uplift/artifacts`로 주인을 바꾼다.
+- `optimize`는 연결되지 않아 컨테이너에서도 실행하지 않는다([실행](#실행)의 마지막 문단).
+
+처음부터 다시 만들려면 결과를 지우고 실행한다(Linux에서는 `sudo rm -rf ...`).
+
+```bash
+rm -rf data/dataset data/features data/monitor models results retention/artifacts uplift/artifacts
+docker-compose up
+```
+
+#### 대시보드 추가
+
+과제의 통합 대시보드(http://localhost:8501)는 아직 없다. 라이브러리(Streamlit, Dash, Gradio 중 하나)를 정하고 앱이 준비되면 대시보드 담당자가 아래 세 가지를 한다.
+
+1. 라이브러리를 루트 [requirements.txt](requirements.txt)에 추가하고, 깨끗한 가상환경에 설치해 확인한 버전을 [requirements-lock.txt](requirements-lock.txt)에 적는다([규칙](#규칙)). 이미지는 이 두 파일로만 설치하므로 Dockerfile은 바꾸지 않는다.
+2. 앱을 `dashboard/`에 둔다. 앱은 `results/`(필요하면 `models/`)의 파일을 읽는다. 컨테이너는 저장소 루트(`/app`)에서 실행하므로 경로는 `results/uplift_predictions.csv`처럼 루트 기준으로 쓴다.
+3. 아래 블록 중 하나를 `docker-compose.yml`의 `services:` 아래에 `pipeline`과 같은 들여쓰기로 붙인다. 블록의 서비스는 파이프라인과 같은 Dockerfile로 만든 이미지(`build: .`, 설치 단계는 빌드 캐시를 쓴다)로 실행하고, `pipeline`이 성공해 끝난 뒤 시작하며, `results/`를 읽기 전용으로 연결하고, 8501 포트를 연다. `docker-compose up` 한 번으로 파이프라인을 마친 뒤 대시보드가 뜬다.
+
+아래 블록은 각 라이브러리 문서의 실행 방법을 옮긴 예시이고, 이 저장소에서 실행해 보지 않았다. 앱 파일 이름 `dashboard/app.py`는 예로 든 것이다. 컨테이너 밖에서 접속하려면 서버가 `0.0.0.0`에서 받아야 해서 주소를 함께 준다. `models/`가 필요하면 `volumes`에 `- ./models:/app/models:ro`를 더한다.
+
+Streamlit:
+
+```yaml
+  dashboard:
+    build: .
+    command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./results:/app/results:ro
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+```
+
+Dash: 앱은 `app.run()`으로 서버를 시작한다. 주소와 포트를 인자로 주지 않으면 환경 변수 `HOST`, `PORT`를 읽는다.
+
+```yaml
+  dashboard:
+    build: .
+    command: ["python", "dashboard/app.py"]
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8501"
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./results:/app/results:ro
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+```
+
+Gradio: 앱은 `demo.launch()`로 서버를 시작한다. 주소와 포트를 인자로 주지 않으면 환경 변수 `GRADIO_SERVER_NAME`, `GRADIO_SERVER_PORT`를 읽는다.
+
+```yaml
+  dashboard:
+    build: .
+    command: ["python", "dashboard/app.py"]
+    environment:
+      GRADIO_SERVER_NAME: "0.0.0.0"
+      GRADIO_SERVER_PORT: "8501"
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./results:/app/results:ro
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+```
+
 ### 시뮬레이터
 
 시뮬레이터 코드·설정·테스트는 [simulator/](simulator/README.md)에서 관리한다.
