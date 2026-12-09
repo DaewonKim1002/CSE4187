@@ -58,7 +58,7 @@ COST_PINS = {
 }
 RESERVE = 45
 HISTORY_POLICY = HistoryPolicy(True, False, "0d", "error")
-SOLVER = SolverConfig(time_limit=30)
+SOLVER = SolverConfig(time_limit=120)
 REPORTING = ReportingConfig(100, .5, .01, 1, .5)
 
 

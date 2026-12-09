@@ -65,7 +65,7 @@
   },
   "reserve_percentage": 45,
   "solver_config": {
-    "time_limit": 30,
+    "time_limit": 120,
     "mip_rel_gap": 0.0,
     "binary_tolerance": 1e-07,
     "allow_unproven": false,
