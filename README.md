@@ -5,6 +5,7 @@
 - 웬만하면 자신의 디렉토리에서 작업. 
 - docs, common은 필요하다 싶으면 추가 가능.
 - 라이브러리는 루트 `requirements.txt`에만 추가하고, 확인한 버전을 `requirements-lock.txt`에 적는다. 모듈 폴더에 requirements 파일을 따로 두지 않는다.
+- 설정값(경로, 하이퍼파라미터, 임계값)은 `config/config.yaml`의 자기 섹션에만 추가한다.
 
 ### 설치
 
@@ -20,6 +21,19 @@ python -m pip install -r requirements.txt -c requirements-lock.txt
 - [requirements-lock.txt](requirements-lock.txt)는 정확한 버전이다. Retention, Uplift, CLV, 최종 전략을 함께 실행해 확인한 환경(Ubuntu 22.04 WSL2, Python 3.12.3)의 버전에, 시뮬레이터 패키지와 pytest가 더 설치하는 패키지를 더했다. `-c`로 주면 이 버전으로 설치된다.
 - PyTorch는 확인한 환경과 같은 CPU 버전으로 설치된다. `requirements.txt`가 PyTorch의 CPU 패키지 주소를 지정하므로 옵션을 따로 붙이지 않는다. CI도 같은 명령으로 설치한다.
 - 최종 전략의 선택적 HiGHS backend만 [final_strategy/requirements-highspy.txt](final_strategy/requirements-highspy.txt)로 따로 설치한다.
+
+### 설정
+
+Uplift, Retention, CLV의 설정은 [config/config.yaml](config/config.yaml) 한 파일에 있다. 시뮬레이터로 만든 데이터 위치(`data`)를 한 번 적으면 세 모듈이 같은 데이터를 읽는다.
+
+```bash
+python -m uplift.train    --config config/config.yaml
+python -m retention train --config config/config.yaml
+python -m clv run         --config config/config.yaml
+```
+
+- 명령행 인자를 주면 파일의 값보다 우선한다. 파일 안의 경로는 저장소 루트 기준이다.
+- 섹션별 항목, 그리고 시뮬레이터와 최종 전략의 설정 위치는 [config/readme.md](config/readme.md)에 있다.
 
 ### 시뮬레이터
 

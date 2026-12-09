@@ -32,7 +32,7 @@ raw schema 5는 전체 SQLite 체크섬을 확인한 뒤 필요한 행·열을 �
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE = '1'
 .\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -m retention experiment --config retention/config.yaml --output retention/artifacts/demo --customers 500 --weeks 104 --seeds 42 43
+.\.venv\Scripts\python.exe -m retention experiment --config config/config.yaml --output retention/artifacts/demo --customers 500 --weeks 104 --seeds 42 43
 ```
 
 주요 결과는 `demo/model/`과 `demo/seed_43/evaluation/`에 생성된다. 기존 실험을 재실행하면 설정·원천이 일치하는 완성 데이터를 재사용한다. 설정을 바꾼 실험에는 새 출력 경로를 사용한다.
@@ -48,13 +48,13 @@ $retentionAsOf = (Get-Content -Raw -Encoding UTF8 retention/artifacts/demo/seed_
 .\.venv\Scripts\python.exe -m retention predict --bundle retention/artifacts/demo/model/bundle.joblib --input retention/artifacts/demo/seed_42/dataset --as-of $retentionAsOf --output retention/artifacts/demo/prediction
 ```
 
-이미 생성된 데이터로 학습하려면 [config.yaml](config.yaml)의 `input_dir`, `feature_dir`, `output_dir`을 지정한다. 경로는 프로젝트 루트 기준이다. 여러 seed의 자료를 합쳐 학습하려면 `additional_inputs`에 나머지 실행을 나열한다. 합친 자료에서는 고객을 `dataset_id`와 `customer_id`로 구분하고, 피처 버전·통화·단위·기간 계약·생성 모드가 같은 실행만 허용한다. 학습에 쓴 모든 실행은 독립 평가 대상에서 제외된다.
+이미 생성된 데이터로 학습하려면 공용 설정 파일 [config/config.yaml](../config/config.yaml)에서 `data`의 `dataset_dir`, `feature_dir`와 `retention`의 `output_dir`을 지정한다([설정 안내](../config/readme.md)). 경로는 프로젝트 루트 기준이다. `retention` 섹션에 `input_dir`, `feature_dir`를 적으면 `data` 대신 그 값을 쓰고, 섹션 없이 Retention 값만 적은 기존 YAML도 그대로 읽는다. 여러 seed의 자료를 합쳐 학습하려면 `retention` 섹션의 `additional_inputs`에 나머지 실행을 나열한다. 합친 자료에서는 고객을 `dataset_id`와 `customer_id`로 구분하고, 피처 버전·통화·단위·기간 계약·생성 모드가 같은 실행만 허용한다. 학습에 쓴 모든 실행은 독립 평가 대상에서 제외된다.
 
 주간 v2 피처는 경과 시간·세션 간격·집계창을 주 단위로 공개한다. 예를 들어 `visit_recency_weeks`, `session_count_4w`, `history_active_weeks`, 활동 이력의 `second_visit_recency_weeks`·`sessions_last_1w`를 쓰며 예측 기간은 `horizon_weeks: 4`이다. 과거 주간 v1 모델은 버전을 확인한 호환 경계에서 원래 입력을 복원하고 사용한 어댑터를 결과에 기록한다. 활성 주 수에서 활성 일 수를 추정하지 않고 원장에서 별도로 계산한다. 기존 달력 기반 모델을 주간 모델로 바꾸어 표시하지 않는다.
 
 ```powershell
-.\.venv\Scripts\python.exe -m retention validate --input retention/input/dataset --features retention/input/features --output retention/artifacts/validation
-.\.venv\Scripts\python.exe -m retention train --config retention/config.yaml
+.\.venv\Scripts\python.exe -m retention validate --input data/dataset --features data/features --output retention/artifacts/validation
+.\.venv\Scripts\python.exe -m retention train --config config/config.yaml
 ```
 
 ## 3. 설정과 학습 방식
@@ -106,7 +106,7 @@ $retentionAsOf = (Get-Content -Raw -Encoding UTF8 retention/artifacts/demo/seed_
 `--integrate`를 추가하면 별도로 설치한 Uplift T/X/H와 CLV 공개 API로 모델을 학습하고 새 실행의 결과를 연결한다. 기본104주 자료가 CLV의 미래52주 평가 기간을 포함한다. Uplift는 기록된 실제 배정확률을 사용하며, 양쪽 군의 관측이 없는 미발송·전원발송이나 고객ID 지정 배정에는 인과 효과 학습을 허용하지 않는다. 이 경우 Retention·CLV는 각 공개 API로 실행한다.
 
 ```powershell
-.\.venv\Scripts\python.exe -m retention experiment --config retention/config.yaml --output retention/artifacts/integration_demo --customers 500 --weeks 104 --seeds 101 102 103 --integrate
+.\.venv\Scripts\python.exe -m retention experiment --config config/config.yaml --output retention/artifacts/integration_demo --customers 500 --weeks 104 --seeds 101 102 103 --integrate
 ```
 
 | 파트 | 전달하는 값 |

@@ -66,28 +66,38 @@ jobs:
           python -m cli v4 validate --data "$RUN/raw/raw.sqlite"
           python -m cli v4 features --data "$RUN/raw" --output "$RUN/features" > "$RUN/features.log"
 
+      - name: Config - point the shared config at this run
+        run: |
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+          import yaml
+
+          run = Path(os.environ["RUN"])
+          config = yaml.safe_load(Path("config/config.yaml").read_text(encoding="utf-8"))
+          config["data"] = {"dataset_dir": str(run / "raw"), "feature_dir": str(run / "features")}
+          config["uplift"]["output_dir"] = str(run / "uplift")
+          # Reduced search: the smoke test checks that the modules connect, not model quality.
+          config["retention"].update(output_dir=os.environ["RETENTION_OUT"] + "/model", ablation=False,
+                                     trials=1, iterations=20, epochs=1, bootstrap_repeats=10)
+          (run / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+          EOF
+
       - name: Uplift - train T/X/H
-        run: python -m uplift.train --data "$RUN/features" --ledger "$RUN/raw" --out "$RUN/uplift"
+        run: python -m uplift.train --config "$RUN/config.yaml"
 
       - name: Retention - validate and train (reduced search)
         run: |
           mkdir -p "$RUN/retention"
-          sed -e "s#^input_dir:.*#input_dir: $RUN/raw#" \
-              -e "s#^feature_dir:.*#feature_dir: $RUN/features#" \
-              -e "s#^output_dir:.*#output_dir: $RETENTION_OUT/model#" \
-              -e 's/^ablation:.*/ablation: false/' -e 's/^trials:.*/trials: 1/' \
-              -e 's/^iterations:.*/iterations: 20/' -e 's/^epochs:.*/epochs: 1/' \
-              -e 's/^bootstrap_repeats:.*/bootstrap_repeats: 10/' \
-              retention/config.yaml > "$RUN/retention/config.yaml"
           python -m retention validate --input "$RUN/raw" --features "$RUN/features" \
             --output "$RETENTION_OUT/validation"
-          python -m retention train --config "$RUN/retention/config.yaml" > "$RUN/retention/train.log"
+          python -m retention train --config "$RUN/config.yaml" > "$RUN/retention/train.log"
           tail -n 5 "$RUN/retention/train.log"
 
       - name: CLV - train, evaluate, predict
         run: |
           mkdir -p "$RUN/clv"
-          python -m clv run --weekly "$RUN/features" --ledger "$RUN/raw/raw.sqlite" \
+          python -m clv run --config "$RUN/config.yaml" \
             --output "$RUN/clv" --predictions "$RUN/clv/predictions.csv" > "$RUN/clv/run.log" \
             || { cat "$RUN/clv/run.log"; exit 1; }
 

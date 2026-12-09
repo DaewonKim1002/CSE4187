@@ -18,7 +18,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .config import load_config
+from .config import load_config, load_data_paths
 from .io import jsonable
 
 MODELS = ("baseline", "bgnbd_gg", "xgboost", "xgboost_two_part")
@@ -49,9 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("validate", "cutoffs"):
         _inputs(commands.add_parser(name))
     train = commands.add_parser("train")
-    _inputs(train)
+    _inputs(train, weekly_required=False)
     train.add_argument("--output", type=Path, default=Path("results/clv"))
-    train.add_argument("--config", type=Path, help="JSON or YAML settings (a 'clv:' section is allowed)")
+    train.add_argument("--config", type=Path, help="JSON or YAML settings (a 'clv:' section is allowed). With the shared "
+                       "config/config.yaml, an omitted --weekly defaults to data.feature_dir and then an omitted "
+                       "--ledger to data.dataset_dir")
     train.add_argument("--cutoff", help="training cutoff t0 (Asia/Seoul Monday), default: most eligible customers")
     train.add_argument("--overwrite", action="store_true", help="replace a bundle already in --output")
     train.add_argument("--require-gross-4w", action="store_true",
@@ -71,10 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument("--output", type=Path, default=Path("results/clv_predictions.csv"))
     predict.add_argument("--customers", type=Path, help="text/CSV file of customer IDs to predict (default: all)")
     run = commands.add_parser("run")
-    _inputs(run)
+    _inputs(run, weekly_required=False)
     run.add_argument("--output", type=Path, default=Path("results/clv"))
     run.add_argument("--predictions", type=Path, default=Path("results/clv_predictions.csv"))
-    run.add_argument("--config", type=Path)
+    run.add_argument("--config", type=Path, help="same as train --config")
     run.add_argument("--cutoff")
     run.add_argument("--reference-week")
     run.add_argument("--overwrite", action="store_true", help="replace a bundle already in --output")
@@ -112,9 +114,31 @@ def _customer_ids(path: Path | None):
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _fill_inputs(parser, args) -> None:
+    """``train``, ``run``에서 생략한 ``--weekly``를 설정 파일의 ``data.feature_dir``로 채운다.
+
+    ``data`` 섹션은 한 쌍으로 쓴다. ``--weekly``를 명령행에 주면 설정 파일의 ``data``를 읽지 않고(원장은
+    ``--ledger``로만 받는다), ``--weekly``를 설정 파일에서 채우면 생략한 ``--ledger``도 ``data.dataset_dir``로 채운다.
+    """
+    if args.weekly is not None:
+        return
+    try:
+        data = load_data_paths(args.config)
+    except OSError as error:
+        parser.error(f"argument --config: cannot read {str(args.config)!r}: {error.strerror or error}")
+    args.weekly = data.get("feature_dir")
+    if args.weekly is None:
+        parser.error("the following arguments are required: --weekly (or data.feature_dir in --config)")
+    if args.ledger is None:
+        args.ledger = data.get("dataset_dir")
+
+
 def main(argv=None) -> dict:
     """명령을 실행하고 요약을 JSON으로 출력한 뒤 그 요약을 반환한다."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command in ("train", "run"):
+        _fill_inputs(parser, args)
     # pipeline(pandas, xgboost 등)은 인자 파싱이 끝난 뒤에 불러온다.
     from . import pipeline
     from .dataset import find_eligible_cutoffs

@@ -1,0 +1,105 @@
+# 전 모듈 공용 설정. 저장소 루트에서 각 모듈에 `--config config/config.yaml`로 넘긴다.
+# 우선순위: 명령행 인자 > 이 파일 > 코드 기본값. 경로는 저장소 루트 기준이다.
+# 각 모듈은 `data`와 자기 섹션만 읽는다. 설명은 config/readme.md.
+
+data:                              # 시뮬레이터 실행 하나의 출력. 모든 모듈이 같은 실행을 읽는다
+  dataset_dir: data/dataset        # raw.sqlite, raw.manifest.json (v4 generate --output)
+  feature_dir: data/features       # feature_store.parquet, weekly_panel.parquet (v4 features --output)
+
+uplift:                            # python -m uplift.train --config config/config.yaml
+  feature_set: kit36               # kit36 또는 shopping-funnel-v2
+  seed: 0                          # 학습·평가 고객 분할 seed
+  output_dir: uplift/artifacts     # 모델(pkl)과 CSV. 새 디렉터리나 빈 디렉터리여야 한다
+  test_size: 0.3                   # 평가 고객 비율
+  base_model:                      # 결과 모델·가상 효과 회귀 공통(HistGradientBoosting)
+    max_iter: 200
+    learning_rate: 0.05
+    max_leaf_nodes: 15
+    min_samples_leaf: 50
+    l2_regularization: 1.0
+    early_stopping: true
+    random_state: 0
+  hlearner:
+    lambdas: [0.0, 0.25, 0.5, 0.75, 1.0]   # 검증 분할에서 하나를 고른다
+    pseudo: x                      # 가상 효과 방식: x 또는 dr
+    n_rounds: 200
+    learning_rate: 0.1
+    max_depth: 3
+    min_samples_leaf: 50
+    val_size: 0.25
+    random_state: 0
+
+retention:                         # python -m retention train --config config/config.yaml
+  # 입력은 data.dataset_dir, data.feature_dir를 쓴다. 여기에 input_dir, feature_dir를 적으면 그 값이 우선한다.
+  input_mode: simulator
+  output_dir: retention/artifacts/simulator_run_001   # retention/ 안이어야 한다
+  target: visit
+  horizon_weeks: 4
+  policy_condition: observed_experiment_mix
+  calibration: auto
+  ablation: true
+  psi_threshold: 0.2
+  ks_alpha: 0.01
+  max_metric_drop: 0.05
+  extra_features: true
+  # Long-history visit/shopping summaries from the ledger, in the dataset's own windows.
+  activity_features: true
+  # One token per past session (sessions) or per recent timestamp group (events).
+  sequence_scope: sessions
+  seed: 42
+  max_length: 64
+  trials: 20
+  iterations: 200
+  epochs: 30
+  hidden: 24
+  batch_size: 128
+  bootstrap_repeats: 100
+  data_role: simulator_experiment
+
+clv:                               # python -m clv train --config config/config.yaml
+  # CLVConfig(clv/config.py)의 기본값과 같다. 출력 경로는 --output, --predictions로 준다.
+  seed: 42                         # 고객 분할과 XGBoost seed
+  population_policy: control_no_coupon   # 또는 observed_experiment_mix
+  feature_set: extended            # extended(38개) 또는 base(17개)
+  split_fractions: [0.6, 0.2, 0.2] # Train, Validation, Test
+  top_fraction: 0.2                # 고가치로 표시할 상위 비율
+  require_complete_history: false
+  calibration: feature_window      # BG/NBD 보정 기간: feature_window(13주) 또는 full_history
+  transaction_period: D
+  no_purchase_fallback: zero
+  bgnbd_penalizer: 0.0
+  gg_penalizer: 0.0
+  bgnbd_sensitivity_penalizers: [0.0, 0.001, 0.01, 0.1]
+  selection_metric: rmse
+  final_model: auto                # auto 또는 baseline, bgnbd_gg, xgboost, xgboost_two_part
+  final_tie_bootstrap: 2000
+  xgb_grid:
+    objective: ["reg:squarederror", "reg:tweedie"]
+    max_depth: [3, 5]
+    min_child_weight: [1, 5]
+    learning_rate: [0.05]
+  xgb_fixed:
+    n_estimators: 1000
+    early_stopping_rounds: 50
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    tree_method: hist
+    n_jobs: 1
+  two_part_classifier_grid:
+    max_depth: [3, 5]
+    min_child_weight: [1, 5]
+    learning_rate: [0.05]
+  two_part_regressor_grid:
+    objective: ["reg:squarederror", "reg:gamma"]
+    max_depth: [3, 5]
+    min_child_weight: [1, 5]
+    learning_rate: [0.05]
+  gross_4w_grid:
+    max_depth: [3, 5]
+    min_child_weight: [1, 5]
+    learning_rate: [0.05]
+  gross_4w_final_model: auto       # auto 또는 4주 후보 이름
+  gross_4w_cv_folds: 5
+  gross_4w_cv_repeats: 3
+  gross_4w_bootstrap: 1000

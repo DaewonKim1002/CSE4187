@@ -166,17 +166,36 @@ class CLVConfig:
         return cls.from_dict({**LEGACY_REGISTRY_DEFAULTS, **dict(values or {})})
 
 
-def load_config(path: str | Path | None = None) -> CLVConfig:
-    """JSON 또는 YAML(``clv:`` 섹션 허용)에서 설정을 읽는다. 경로가 없거나 파일이 비면 기본값."""
-    if path is None:
-        return CLVConfig()
+def _read_settings(path: str | Path) -> dict:
+    """설정 파일(JSON 또는 YAML)을 dict로 읽는다. 파일이 비면 빈 dict."""
     path = Path(path)
     text = path.read_text(encoding="utf-8")
     if path.suffix in (".yaml", ".yml"):
         import yaml
-        values = yaml.safe_load(text) or {}
-    else:
-        values = json.loads(text) if text.strip() else {}
-    if isinstance(values, dict) and isinstance(values.get("clv"), dict):
+        return yaml.safe_load(text) or {}
+    return json.loads(text) if text.strip() else {}
+
+
+def load_config(path: str | Path | None = None) -> CLVConfig:
+    """JSON 또는 YAML에서 설정을 읽는다. 경로가 없거나 파일이 비면 기본값.
+
+    공용 설정 파일(``config/config.yaml``)처럼 ``clv:`` 섹션이 있으면 그 섹션만 읽고(빈 mapping이면 기본값,
+    mapping이 아니면 ValueError), 섹션이 없으면 파일 전체를 CLV 설정으로 본다.
+    """
+    if path is None:
+        return CLVConfig()
+    values = _read_settings(path)
+    if isinstance(values, dict) and "clv" in values:
         values = values["clv"]
+        if not isinstance(values, dict):
+            raise ValueError(f"the clv section must be a mapping of CLV settings ({{}} for the defaults), got {values!r}")
     return CLVConfig.from_dict(values)
+
+
+def load_data_paths(path: str | Path | None = None) -> dict:
+    """공용 설정 파일의 ``data`` 섹션에서 ``dataset_dir``, ``feature_dir``를 ``Path``로 읽는다. 없는 항목은 뺀다."""
+    if path is None:
+        return {}
+    values = _read_settings(path)
+    data = values.get("data") if isinstance(values, dict) else None
+    return {key: Path(data[key]) for key in ("dataset_dir", "feature_dir") if isinstance(data, dict) and data.get(key)}
