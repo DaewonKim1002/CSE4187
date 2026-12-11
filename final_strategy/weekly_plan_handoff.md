@@ -71,7 +71,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-plan \
     "uplift": {
       "path": "uplift/hlearner.pkl",
       "sha256": "<H-learner file SHA-256>",
-      "version": "kit36-purchase28d:<producer version suffix>",
+      "version": "kit36-purchase28d:<first 16 hex digits of the file SHA-256>",
       "learner": "H-learner",
       "feature_set": "kit36",
       "sources": ["training"]
@@ -105,7 +105,7 @@ PYTHONPATH=simulator/src:. python -m final_strategy weekly-plan \
 
 `protected_cohorts`에는 배포 승인자가 확인한 **학습, 선택, 개발, 평가에 사용된 모든 코호트**를 등록한다. 예시는 세 모델이 하나의 학습 데이터셋을 공유하는 경우다. 모델별 실제 출처가 다르면 각각 별도 키로 등록하고 `sources`에 연결한다. 풀링한 Retention은 모든 학습 원천을 선언한다. Uplift와 CLV의 현재 API는 각각 단일 학습 dataset의 출처를 제공한다. 전체 Feature 명부의 고객 ID·dataset ID·raw SHA와 raw manifest의 행 수를 대조한다. 신고되지 않은 훈련·평가 이력까지 자동으로 찾을 수는 없다.
 
-Uplift의 version에는 학습 CSV의 공통 버전이나 pickle 파일 SHA 대신 공개 predict_for_strategy()가 반환한 prediction metadata의 model_version을 넣는다. 모델 배포자는 동일한 Planning 환경의 새 Python 프로세스에서, SHA를 확인한 Retention 번들을 먼저 읽고 Uplift 번들은 미리 읽지 않은 상태에서 승인된 학습 외 데이터로 공개 Uplift API를 한 번 호출한다. 이렇게 얻은 버전을 선언에 고정한다. API가 Uplift 모델을 다시 직렬화해 버전을 계산하므로, 번들 역직렬화 순서가 달라지면 같은 Uplift 파일에서도 버전 접미사가 달라질 수 있다. 파일 SHA와 API 버전을 모두 검증한다. 범용 경로는 `kit36`과 `shopping-funnel-v2`를 지원한다. KIT36은 공식 학습기가 기록한 Weekly 계약 전체와 순서가 있는 36개 입력 목록, fitted H-learner 트리의 입력 폭을 검증한다. 명시적 `uplift_feature_set` 키가 없는 KIT36 계약도 이 검증을 모두 통과해야 한다. Shopping Funnel V2는 명시적 Feature set과 순서가 있는 41개 입력을 검증한다. 런타임은 선언 SHA로 확인한 번들을 공식 Uplift API에 넘기고, 반환한 버전·Feature 계약·학습 명부와 원장 검증 결과를 다시 대조한다.
+Uplift의 version에는 학습 CSV의 공통 버전 대신 공개 predict_for_strategy()가 반환한 prediction metadata의 model_version을 넣는다. `weekly-plan`은 선언에 적힌 Uplift 파일 SHA-256을 `model_file_sha256`으로 API에 넘기고, API는 그 값의 앞 16자리로 버전을 만든다(`<feature_set>-purchase28d:<SHA-256 앞 16자리>`). 같은 파일이면 어느 프로세스에서 읽어도 버전이 같으므로, 모델 배포자는 승인된 학습 외 데이터로 같은 SHA-256을 주고 공개 Uplift API를 한 번 호출해 얻은 버전을 선언에 고정한다(`src/model_versions.py`). 번들을 읽는 순서는 버전에 영향을 주지 않는다. 파일 SHA와 API 버전을 모두 검증한다. `model_file_sha256` 없이 부르면 API는 이전 방식(모델을 다시 직렬화한 값의 해시)으로 버전을 만든다. 이 값은 같은 파일에서도 프로세스에 따라 달라질 수 있으며, 공식 버전을 고정한 `weekly-v2`만 이 방식을 그대로 쓴다. 범용 경로는 `kit36`과 `shopping-funnel-v2`를 지원한다. KIT36은 공식 학습기가 기록한 Weekly 계약 전체와 순서가 있는 36개 입력 목록, fitted H-learner 트리의 입력 폭을 검증한다. 명시적 `uplift_feature_set` 키가 없는 KIT36 계약도 이 검증을 모두 통과해야 한다. Shopping Funnel V2는 명시적 Feature set과 순서가 있는 41개 입력을 검증한다. 런타임은 선언 SHA로 확인한 번들을 공식 Uplift API에 넘기고, 반환한 버전·Feature 계약·학습 명부와 원장 검증 결과를 다시 대조한다.
 
 Retention·Uplift 직렬화 파일은 외부 선언과 파일 지문 검증을 통과한 후에만 읽는다. Retention 번들 학습 provenance, H-learner 종류·fitted Feature 계약·추론 버전, CLV 카드·registry·파일·출처를 대조한다. CLV는 `control_no_coupon` 및 `gross_4w.status=trained`가 필요하다. 팀 래퍼 `src/main.py --mode clv`는 `--require-gross-4w`를 전달하지 않는다. 4주 모델 생성이 필수인 배포 준비에서는 기존 CLV CLI를 직접 호출하고 생성된 카드의 4주 모델 상태를 확인한다. 운영은 `require_gross_4w=True`로 추론한다.
 
@@ -136,7 +136,7 @@ clv:
   gross_4w_final_model: xgboost_gross_4w
 ```
 
-위 학습 명령에서 Uplift는 `--feature-set kit36 --learner hlearner`, CLV는 `--require-gross-4w`를 사용한다. 선언의 Uplift `feature_set`은 `kit36`으로 적고 공개 API가 반환한 `kit36-purchase28d:…` 버전을 고정한다. CLV는 지정한 두 모델이 카드와 registry에 기본 모델로 기록됐는지 확인한다. 기존 카드나 registry를 직접 바꾸지 않는다. CLV에 `auto`를 사용하는 번들과 Shopping Funnel V2 경로도 지원한다.
+위 학습 명령에서 Uplift는 `--feature-set kit36 --learner hlearner`, CLV는 `--require-gross-4w`를 사용한다. 선언의 Uplift `feature_set`은 `kit36`으로 적고 공개 API가 반환한 `kit36-purchase28d:<파일 SHA-256 앞 16자리>` 버전을 고정한다. CLV는 지정한 두 모델이 카드와 registry에 기본 모델로 기록됐는지 확인한다. 기존 카드나 registry를 직접 바꾸지 않는다. CLV에 `auto`를 사용하는 번들과 Shopping Funnel V2 경로도 지원한다.
 
 ## 계획 코호트와 동결 아티팩트
 

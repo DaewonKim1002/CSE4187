@@ -96,6 +96,11 @@ result = predict_for_strategy("uplift/artifacts/run1/tlearner.pkl", "DATA/featur
 batch = PredictionBatch(result.frame, result.metadata, result.producer_metadata)
 ```
 
+`model_file_sha256`에 모델 파일의 SHA-256을 주면 `metadata["model_version"]`이 그 값의 앞 16자리로 정해져
+(`kit36-purchase28d:<16자리>`) 같은 파일이면 항상 같다. 경로를 함께 주면 읽기 전에 파일을 그 값과 대조한다.
+주지 않으면 이전처럼 모델을 다시 직렬화한 값의 해시를 쓰며, 이 값은 같은 파일에서도 프로세스에 따라 달라질 수 있다.
+최종 전략의 `weekly-plan`은 선언한 파일 SHA-256을 주고, 공식 버전을 고정한 `weekly-v2`는 주지 않는다.
+
 batch는 동일 `(dataset_id, customer_id, as_of_at)`/snapshot/원장 해시,
 `input_cutoff_at=t0`, `prediction_end_at=t0+4주`, 구매 `p0/p1`과 차이값을 보존한다.
 Tianchi 일별 자료는 `purchased_28d`를 읽고 미관측 금액/장바구니를0으로 만들지 않는다.

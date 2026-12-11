@@ -502,7 +502,7 @@ def commands(mode: str, settings: Settings) -> list[list[str]]:
         extra = ["--assets-root", _shown(_simulator_assets(_absolute(settings.simulator["config"]))),
                  "--customer-id-prefix", plan["customer_id_prefix"]]
         return [*_simulate_commands(cohort, plan["dataset_dir"], plan["feature_dir"], strategy / PLAN_SIMULATOR, extra),
-                # 모델 선언에 적을 버전: weekly-plan처럼 새 프로세스에서 Retention 번들을 먼저 읽고 Uplift 공개 API를 부른다
+                # 모델 선언에 적을 버전: Retention 번들의 값과, 모델 파일의 SHA-256을 주고 부른 Uplift 공개 API의 값
                 [python, _shown(ROOT / "src" / "model_versions.py"),
                  "--retention-bundle", _shown(models["train"]), "--uplift-model", _shown(models["uplift"]),
                  "--features", _shown(plan["feature_dir"]), "--ledger", _shown(plan["dataset_dir"]),
