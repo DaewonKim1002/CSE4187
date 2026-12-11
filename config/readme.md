@@ -81,6 +81,6 @@ python -m clv run         --config config/config.yaml
 | 대상 | 위치 | 이유 |
 | --- | --- | --- |
 | 시뮬레이터의 모형과 기본 설정 | [simulator/src/simulate/v4/config/population.yaml](../simulator/src/simulate/v4/config/population.yaml)과 같은 폴더의 JSON | 시뮬레이터 패키지에 함께 들어가는 기본 설정과 데이터로 적합한 모형이다. `simulator.config`가 이 파일을 가리킨다. 고객 수, 주 수, seed, 쿠폰 배정처럼 `python -m cli v4 generate`의 인자로 주는 값만 `simulator` 섹션에 있다 |
-| 최종 전략 | 실행 선언([docs/run_spec.md](../docs/run_spec.md)), Weekly V2 설정([final_strategy/dashboard_handoff/config.example.json](../final_strategy/dashboard_handoff/config.example.json)), 주간 계획 설정([final_strategy/weekly_plan_handoff.md](../final_strategy/weekly_plan_handoff.md)) | 실행마다 입력 파일의 체크섬과 버전을 고정하는 JSON 선언이다. 정해진 항목만 허용하고 경로를 그 파일 위치 기준으로 읽는다. `--mode optimize`는 `optimize` 섹션과 학습한 모델로 주간 계획 설정(`<results_dir>/strategy/planning.json`)과 모델 선언을 실행마다 새로 쓴다 |
+| 최종 전략 | 실행 선언([docs/final_strategy_run_spec.md](../docs/final_strategy_run_spec.md)), Weekly V2 설정([final_strategy/dashboard_handoff/config.example.json](../final_strategy/dashboard_handoff/config.example.json)), 주간 계획 설정([final_strategy/weekly_plan_handoff.md](../final_strategy/weekly_plan_handoff.md)) | 실행마다 입력 파일의 체크섬과 버전을 고정하는 JSON 선언이다. 정해진 항목만 허용하고 경로를 그 파일 위치 기준으로 읽는다. `--mode optimize`는 `optimize` 섹션과 학습한 모델로 주간 계획 설정(`<results_dir>/strategy/planning.json`)과 모델 선언을 실행마다 새로 쓴다 |
 | 기간 계약(입력 13주, 예측 52주·4주·28일) | 각 모듈의 코드 상수 | 모듈 사이에 합의해 고정한 값이다. 설정으로 바꾸는 값이 아니다 |
 | CLV 비교 실험용 설정 | [clv/configs/](../clv/configs) | 기본 17개 피처, 배정군 혼합 등 한 항목만 바꾸는 미리 만든 파일 |

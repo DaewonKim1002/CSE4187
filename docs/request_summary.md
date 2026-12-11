@@ -1,4 +1,4 @@
-회의용 요약. 상세 기준은 Request_modified.md를 따른다.
+회의용 요약. 상세 기준은 [request.md](request.md)를 따른다. 구현 현황은 저장소 루트의 [README.md](../README.md)에 있다.
 
 ## 1. 목표와 최종 결과물
 
@@ -6,7 +6,7 @@
 
 - 제출: 전체 시스템이 동작하는 Public GitHub 저장소의 main 브랜치.
 - 실행: `docker-compose up` 한 번으로 실행. 대시보드는 `http://localhost:8501`.
-- 명령: `python src/main.py --mode train`, `-mode uplift`, `-mode optimize --budget 50000000`.
+- 명령: `python src/main.py --mode train`, `--mode uplift`, `--mode optimize --budget 50000000`.
 
 ## 2. 시뮬레이터와 데이터
 

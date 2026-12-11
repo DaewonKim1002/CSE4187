@@ -6,7 +6,7 @@ CLV 담당자와 Uplift 담당자가 합의한 예측 대상·학습 모집단·
 ## 0. 문서의 성격
 
 이 문서는 **팀 내부 합의**다. 공식 프로젝트 요구사항([docs/request.md](../docs/request.md),
-[docs/request_specification.md](../docs/request_specification.md))을 바꾸거나 대체하지 않는다.
+[docs/request_summary.md](../docs/request_summary.md))을 바꾸거나 대체하지 않는다.
 
 | 구분 | 내용 | 출처 |
 | --- | --- | --- |
