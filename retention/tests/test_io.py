@@ -63,3 +63,16 @@ def test_repository_config_is_a_valid_simulator_training_config():
 def test_output_cannot_escape_retention(tmp_path):
     with pytest.raises(ValueError, match="inside retention"):
         local_output(tmp_path / "output")
+
+
+def test_inference_model_is_logistic_regression_unless_configured():
+    from retention.pipeline import choose_final, validate_config
+    scores = {name: {"log_loss": .5} for name in ("linear", "catboost", "stack")}
+    ranking = {"linear": .79, "catboost": .78, "stack": .80}
+    assert choose_final({}, ranking, scores) == ("linear", "stack")
+    assert choose_final({"final_model": "auto"}, ranking, scores) == ("stack", "stack")
+    assert choose_final({"final_model": "catboost"}, ranking, scores) == ("catboost", "stack")
+    with pytest.raises(ValueError, match="was not fitted"):
+        choose_final({"final_model": "gru"}, ranking, scores)
+    with pytest.raises(ValueError, match="final_model must be one of"):
+        validate_config({"final_model": "forest"})

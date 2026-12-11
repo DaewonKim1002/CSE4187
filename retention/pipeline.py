@@ -78,6 +78,8 @@ def validate_config(config):
         raise ValueError("calibration must be none, auto or sigmoid")
     if config.get("sequence_scope", "events") not in ("events", "sessions"):
         raise ValueError("sequence_scope must be events or sessions")
+    if config.get("final_model", FINAL_MODELS[0]) not in FINAL_MODELS:
+        raise ValueError(f"final_model must be one of {', '.join(FINAL_MODELS)}")
     additional = config.get("additional_inputs") or []
     if (not isinstance(additional, list) or config.get("input_mode", "legacy") != "simulator" and additional
             or any(not isinstance(run, dict) or set(run) != {"input_dir", "feature_dir"} for run in additional)):
@@ -140,6 +142,20 @@ def subset_sequences(seqs, idx):
 
 TREES = ("lightgbm", "catboost", "xgboost")
 STACK_MEMBERS = ("linear", *TREES, "lstm", "gru")
+# The model that inference uses; the first name is the default when `final_model` is not set.
+# Every candidate is still fitted and compared. `auto` takes the candidate with the highest
+# held-out ranking score instead of a fixed one.
+FINAL_MODELS = ("linear", "auto", *TREES, "lstm", "gru", "ensemble", "stack")
+
+
+def choose_final(config, ranking, dev_scores):
+    """Return the inference model and the candidate with the highest held-out ranking score."""
+    ranking_winner = max(dev_scores, key=lambda n: (ranking[n], -dev_scores[n]["log_loss"]))
+    final_model = config.get("final_model", FINAL_MODELS[0])
+    winner = ranking_winner if final_model == "auto" else final_model
+    if winner not in dev_scores:
+        raise ValueError(f"final_model {winner} was not fitted in this run")
+    return winner, ranking_winner
 LINEAR_GRID = (.003, .01, .03, .1, .3)
 
 
@@ -380,16 +396,19 @@ def _train(config):
         ablations.append({"group": "recency", "model": "recency", "columns": 1,
                           "probability_scale": "uncalibrated", **calibration_report["recency"]["raw_validation"]})
         pd.DataFrame(ablations).to_csv(out / "feature_ablation.csv", index=False)
-    winner = max(dev_scores, key=lambda n: (ranking[n], -dev_scores[n]["log_loss"]))
+    final_model = config.get("final_model", FINAL_MODELS[0])
+    winner, ranking_winner = choose_final(config, ranking, dev_scores)
     threshold = threshold_on_validation(y[validation], dev_predictions[winner])
     thresholds = {name: threshold_on_validation(y[validation], p) for name, p in dev_predictions.items()}
-    write_json(out / "selection.json", {"winner": winner, "best_tree": best_tree, "best_sequence": best_sequence,
+    write_json(out / "selection.json", {"winner": winner, "final_model": final_model, "ranking_winner": ranking_winner,
+        "best_tree": best_tree, "best_sequence": best_sequence,
         "threshold": threshold, "thresholds": thresholds, "calibration": calibration_report,
         "threshold_objective": "validation F1 proxy", "fitting_rows": len(outer_train),
         "calibration_rows": len(calibration_idx), "selection_rows": len(validation),
         "final_fit": "Preserve models fitted before independent selection; no train+validation refit",
-        "criterion": ("ROC-AUC over calibration and selection customers (blends cross-fitted between the halves), "
-                      "then selection log loss") if len(calibration_idx) else "validation ROC-AUC then log loss",
+        "criterion": ("final_model setting" if final_model != "auto" else
+                      "ROC-AUC over calibration and selection customers (blends cross-fitted between the halves), "
+                      "then selection log loss" if len(calibration_idx) else "validation ROC-AUC then log loss"),
         "ranking_roc_auc": ranking, "ranking_rows": len(calibration_idx) + len(validation), "validation": dev_scores})
     bundle = {"models": final_models, "columns": columns, "sequence_models": sequence_models, "winner": winner,
               "best_tree": best_tree, "best_sequence": best_sequence, "threshold": threshold, "config": config, "schema_version": 4, "model_version": uuid.uuid4().hex,
@@ -593,7 +612,7 @@ def report(config, out, results, dev_scores, winner, tree, recurrent, features, 
     simulator = config.get("input_mode") == "simulator"
     horizon = "4 weeks" if simulator else f"{config.get('horizon_days', 30)} days"
     lines = ["# Retention model comparison", "", f"Data role: **{config.get('data_role', 'provided_records')}**. Target: {config.get('target', 'visit')} inactivity for {horizon}.",
-        "", f"Samples: {rows}; computed features: {features}. Winner selected on development validation: **{winner}**; ensemble: {tree} + {recurrent}.",
+        "", f"Samples: {rows}; computed features: {features}. {'Model with the highest held-out ranking score' if config.get('final_model', FINAL_MODELS[0]) == 'auto' else 'Inference model fixed by final_model'}: **{winner}**; ensemble: {tree} + {recurrent}.",
         "", "| Model | Validation AUC | Test AUC | Test PR-AUC | Test log loss | Test Brier |", "| --- | --- | --- | --- | --- | --- |"]
     for name, row in results.items():
         lines.append(f"| {name} | {dev_scores[name]['roc_auc']:.4f} | {row['roc_auc'] if row['roc_auc'] is not None else 'undefined'} | {row['pr_auc']} | {row['log_loss']:.4f} | {row['brier']:.4f} |")
