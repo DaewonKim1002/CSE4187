@@ -330,7 +330,8 @@ def run_weekly_plan(config_path, output, *, model_declaration_sha256):
         batches = _predict_weekly_batches(features, features_dir, retention_bundle=paths["retention"],
                                            raw_dataset=raw_dir, uplift_model=model,
                                            clv_model_dir=paths["clv"], require_gross_4w=True,
-                                           uplift_origin=_uplift_bundle_declaration(paths["uplift"]))
+                                           uplift_origin=_uplift_bundle_declaration(paths["uplift"]),
+                                           uplift_model_sha256=uplift["sha256"])
         _verify_predictions(batches, doc["models"], cohorts, card, uplift_contract, uplift_training)
         handoff = adapt_weekly_predictions(features, **batches, expected_retention_policy=retention["policy_condition"])
         result, summary, segmentation = _plan_core(handoff, policy, prices, amounts, cost_metadata,

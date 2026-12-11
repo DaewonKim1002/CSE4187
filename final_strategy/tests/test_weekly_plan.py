@@ -199,8 +199,10 @@ def planning_run(tmp_path, monkeypatch, cases, request):
         assert (bundle_path, raw_dataset, as_of) == (bundle, ledger, cutoff)
         calls.append("retention")
         return ret
-    def predict_uplift(model, features, *, ledger, allow_training_customers):
+    def predict_uplift(model, features, *, ledger, allow_training_customers, model_file_sha256):
         assert type(model) is HLearner and features == fd and ledger == db.parent and not allow_training_customers
+        # The producer version comes from the declared, already verified model file.
+        assert model_file_sha256 == doc["models"]["uplift"]["sha256"]
         calls.append("uplift")
         return up
     def predict_clv(features, *, model_dir, ledger, allow_training_customers, require_control_only, require_gross_4w):

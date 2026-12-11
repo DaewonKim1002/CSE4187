@@ -1,7 +1,9 @@
 """Hand off maintained T/X/H purchase probabilities to the weekly final strategy."""
 from dataclasses import dataclass
 import hashlib
+from pathlib import Path
 import pickle
+import re
 
 import numpy as np
 import pandas as pd
@@ -54,10 +56,29 @@ def bind_training_contract(model, training_data, *, selected_customers=()):
     return model
 
 
-def predict_for_strategy(model, feature_directory, *, ledger=None, allow_training_customers=False):
-    """Predict the exact decision cohort without reading assignment or future outcomes."""
+def predict_for_strategy(model, feature_directory, *, ledger=None, allow_training_customers=False,
+                         model_file_sha256=None):
+    """Predict the exact decision cohort without reading assignment or future outcomes.
+
+    model_file_sha256 is the SHA-256 of the saved model file. When given, the returned model_version
+    is built from it, so the same file always has the same version. A model path is then checked
+    against it before it is read; for an already loaded model the caller has verified the file.
+    Without it the version is the legacy digest of the re-serialized model, which can differ between
+    processes for one file. Official weekly-v2 releases are pinned to that legacy version.
+    """
+    if model_file_sha256 is not None and not (isinstance(model_file_sha256, str)
+                                              and re.fullmatch(r"[0-9a-f]{64}", model_file_sha256)):
+        raise ValueError("model_file_sha256 must be a lowercase SHA-256 hex digest")
     if not isinstance(model, BaseUpliftLearner):
-        model = BaseUpliftLearner.load(model)
+        if model_file_sha256 is None:
+            model = BaseUpliftLearner.load(model)
+        else:
+            content = Path(model).read_bytes()
+            if hashlib.sha256(content).hexdigest() != model_file_sha256:
+                raise ValueError("Uplift model file differs from model_file_sha256")
+            model = pickle.loads(content)
+            if not isinstance(model, BaseUpliftLearner):
+                raise ValueError("Uplift model file does not contain a maintained learner")
     fitted = getattr(model, "uplift_input_contract_", None) or {}
     feature_set = fitted.get("uplift_feature_set")
     features = load_features(feature_directory, ledger=ledger, feature_set=feature_set)
@@ -85,7 +106,8 @@ def predict_for_strategy(model, feature_directory, *, ledger=None, allow_trainin
     frame = features[identity].join(prediction)
     frame["input_cutoff_at"] = frame.as_of_at
     frame["prediction_end_at"] = frame.as_of_at + pd.Timedelta(weeks=4)
-    version = f"{feature_set or 'kit36'}-purchase28d:" + hashlib.sha256(pickle.dumps(model)).hexdigest()[:16]
+    digest = model_file_sha256 or hashlib.sha256(pickle.dumps(model)).hexdigest()
+    version = f"{feature_set or 'kit36'}-purchase28d:" + digest[:16]
     metadata = {"model_version": version, "target_definition_id": "purchase_28d_randomized_coupon_v1",
                 "horizon_value": 4, "horizon_unit": "weeks", "value_semantics": "probability_pair"}
     producer = {"component": "uplift", "model": model.name, "training": training,

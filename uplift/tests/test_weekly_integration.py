@@ -244,6 +244,27 @@ def test_actual_learners_save_reload_and_strategy_handoff_without_future_files(t
     joined = integrate_inputs(load_features(target), {"uplift": PredictionBatch(
         before.frame, before.metadata, before.producer_metadata)})
     np.testing.assert_allclose(joined.p1-joined.p0, joined.uplift_score)
+    # With the file SHA-256 the version names the file: the same for a path, for the loaded model and
+    # for a reloaded copy, whatever the process did before. The predictions do not change.
+    digest = sha256(file)
+    pinned = [predict_for_strategy(source, target, model_file_sha256=digest)
+              for source in (file, model, type(model).load(file))]
+    assert {item.metadata["model_version"] for item in pinned} == {"kit36-purchase28d:" + digest[:16]}
+    for item in pinned:
+        pd.testing.assert_frame_equal(item.frame, before.frame)
+        assert item.producer_metadata == before.producer_metadata
+    # Without it the version is still the digest of the re-serialized model (official weekly-v2
+    # releases pin it). That digest follows the object in memory, not the file.
+    model.note_ = "changed after saving"
+    assert predict_for_strategy(model, target).metadata["model_version"] != pinned[0].metadata["model_version"]
+    assert (predict_for_strategy(model, target, model_file_sha256=digest).metadata["model_version"]
+            == pinned[0].metadata["model_version"])
+    del model.note_
+    with pytest.raises(ValueError, match="differs from model_file_sha256"):
+        predict_for_strategy(file, target, model_file_sha256="0" * 64)
+    for malformed in (digest.upper(), digest[:16], 1):
+        with pytest.raises(ValueError, match="lowercase SHA-256"):
+            predict_for_strategy(file, target, model_file_sha256=malformed)
     # A legacy fit and an unbound model cannot be silently used on weekly predictors.
     model.uplift_input_contract_["time_spec"] = "legacy_calendar"
     with pytest.raises(ValueError, match="input contract"):

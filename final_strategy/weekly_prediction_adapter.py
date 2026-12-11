@@ -289,7 +289,7 @@ def _verify_uplift_publication(declared, ledger, features, prediction):
 
 
 def _predict_weekly_batches(features, feature_directory, *, retention_bundle, raw_dataset, uplift_model, clv_model_dir,
-                            require_gross_4w=False, uplift_origin=None):
+                            require_gross_4w=False, uplift_origin=None, uplift_model_sha256=None):
     from retention.api import predict_for_strategy as predict_retention
     from uplift.api import predict_for_strategy as predict_uplift
     from clv.api import predict_for_strategy as predict_clv
@@ -300,10 +300,14 @@ def _predict_weekly_batches(features, feature_directory, *, retention_bundle, ra
     from sklearn.exceptions import InconsistentVersionWarning
 
     declared = uplift_origin if uplift_origin is not None else _uplift_bundle_declaration(uplift_model)
+    # weekly-plan names the verified model file, so the producer version is that file's SHA-256.
+    # weekly-v2 omits it and keeps the version its official releases are pinned to.
+    identity = {} if uplift_model_sha256 is None else {"model_file_sha256": uplift_model_sha256}
     with warnings.catch_warnings():
         warnings.simplefilter("error", InconsistentVersionWarning)
         try:
-            uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False)
+            uplift = predict_uplift(uplift_model, feature_directory, ledger=raw_dataset, allow_training_customers=False,
+                                    **identity)
         except InconsistentVersionWarning as exc:
             raise InputValidationError("Uplift model requires its declared scikit-learn environment") from exc
     _verify_uplift_publication(declared, raw_dataset, features, uplift)
