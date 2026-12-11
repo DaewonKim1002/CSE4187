@@ -1,8 +1,8 @@
 # 고객 행동 시뮬레이터 ERD
 
-출처: `docs/KIT_feature_simulator_design_v5_daewon.pdf` 1–3장(여섯 이벤트, 일곱 업무 관계, 가격·장바구니·주문 회계), 11장(쿠폰 사용·별점), 15장(실험 로그). 컬럼 이름은 `simulator/src/simulate/v4/simulator/raw_store.py`의 raw5 스키마 기준.
+출처: `docs/KIT_feature_simulator_design_v5_daewon.pdf` 1–3장(여섯 이벤트, 일곱 업무 관계, 가격·장바구니·주문 회계), 11장(쿠폰 사용·별점), 15장(실험 로그). 컬럼 이름은 `simulator/src/simulate/v4/simulator/raw_store.py`의 raw6 스키마 기준.
 
-버전: `raw_schema_version=5`, `event_scope_version=shopping_coupon_review_v1`.
+버전: `raw_schema_version=6`, `event_scope_version=shopping_coupon_review_v1`, `coupon_receipt_contract=next_visit_v1`.
 
 ```mermaid
 erDiagram
@@ -38,7 +38,7 @@ erDiagram
         datetime event_at
         string event_type "view | cart | remove_from_cart | purchase | coupon_usage | review"
         string product_id FK "purchase는 null"
-        int quantity "cart, remove는 1. coupon_usage는 1. view, purchase는 null"
+        int quantity "cart, remove는 1. coupon_usage는 1. view, purchase, review는 null"
         int unit_price_minor "행동 당시 표시 단가"
         string offer_product_id FK "선택. 제시 상품"
         int offer_unit_price_minor "선택. 제시 단가"
@@ -83,12 +83,13 @@ erDiagram
         float discount_rate "기본 10%"
         string policy_id
         int send_cost_minor "발송비"
+        string received_session_id FK "선택. 쿠폰을 받은 세션 (raw6)"
     }
 ```
 
 ## 표기와 제약
 
-- 업무 테이블은 7개이고 Event는 17컬럼이다. 시각은 UTC로 저장하고, 주차·표시 시각은 Asia/Seoul이다.
+- 업무 테이블은 7개이고 Event는 17컬럼이다. 시각은 UTC로 저장하고 주차·표시 시각은 Asia/Seoul이다.
 - `*_minor`는 원천 가격 단위의 0.01인 정수다. 통화는 `SOURCE_UNSPECIFIED`이며 원화가 아니다.
 - `ORDER_ITEM`은 `(order_id, line_no)`로 식별되는 약한 개체다.
 - purchase Event 1건 = Order 1건 = OrderItem 1행 이상. 구매한 상품·수량은 Event가 아니라 OrderItem에서 읽는다. Order의 고객·세션·구매 시각은 `purchase_event_id`로 연결된 Event에서 얻는다.
@@ -99,7 +100,7 @@ erDiagram
 | event_type | 의미 | 연결 |
 | --- | --- | --- |
 | `view` | 상품 조회와 표시 가격 | 같은 상품의 반복 조회도 기록 |
-| `cart` | 장바구니에 1개 담기 | 잔량은 다음 세션에도 유지 |
+| `cart` | 장바구니에 1개 담기 | 잔량은 다음 세션에도 유지. 마지막으로 담은 뒤 `cart_expiry_weeks`(기본 4주)가 지나면 만료 |
 | `remove_from_cart` | 실제 보유분 1개 제거 | 잔량이 음수가 될 수 없음 |
 | `purchase` | 구매 결정 1건 | Order 1개와 OrderItem 여러 행 |
 | `coupon_usage` | 구매에 적용된 할인 | 같은 고객·세션·시각의 purchase. 최고 단가 품목 1개(동률이면 낮은 `line_no`)의 10%, half-up 반올림 |
@@ -107,7 +108,7 @@ erDiagram
 
 ### 장바구니
 
-- 장바구니는 개체가 아니다. 고객·상품별로 과거 Event를 `(event_at, event_id)` 순서로 재생해 얻는다. 빈 장바구니에서 시작한다.
+- 장바구니는 개체가 아니다. 고객·상품별로 과거 Event를 `(event_at, event_id)` 순서로 재생해 얻는다. 빈 장바구니에서 시작한다. 상품별 잔량은 마지막 `cart` 이후 `cart_expiry_weeks`(기본 4주)가 지나면 0이 된다.
 - 구매 시 차감은 `checkout_source`에 따른다.
 
 | checkout_source | 장바구니 변화 |
@@ -119,11 +120,11 @@ erDiagram
 ### 쿠폰
 
 - 주문당 최대 1개, 쿠폰당 최대 1회 사용. 사용 여부는 `ORDER.coupon_id`로 판단한다. `coupon_usage` Event는 같은 사실을 가리키는 로그다.
-- Treatment 고객만 `t0`에 1회 발송받는다. 유효기간은 `[t0, t0 + 28일)`.
+- Treatment 고객만 `t0`에 1회 발송받는다. 만료 시각은 `t0 + 28일`이다. 주문에는 기록된 수령 시각부터 만료 전까지 쓸 수 있다.
 
 ### 개체가 아닌 것 (별도 파일)
 
-실행 디렉터리에 업무 테이블과 따로 저장되며, 업무 기록에는 넣지 않는다.
+업무 테이블과 따로 저장되며 업무 기록에는 넣지 않는다. `treatments.parquet`, `labels.parquet`, `diagnostics.parquet`, `lifecycle.parquet`은 `v4 generate` 출력에, `experiment_log.parquet`과 `weekly_panel.parquet`은 `v4 features` 출력에, `no_purchase_labels.parquet`과 `evaluation_only/`는 `v4 export-experiment` 출력에 생긴다.
 
 | 파일 | 내용 | 용도 |
 | --- | --- | --- |
@@ -133,5 +134,5 @@ erDiagram
 | `evaluation_only/` | 발송·미발송 쌍대 rollout, 잠재 진단 | 평가 전용. 모델 입력 금지 |
 | `diagnostics.parquet` | 잠재 성분, 고객별 추출값 | 비공개 |
 
-- life-cycle(ENTRY·HOME·EXIT)은 저장된 개체가 아니라 세션에서 계산하는 상태다.
+- life-cycle(ENTRY·HOME·EXIT)은 업무 개체가 아니라 세션에서 계산하는 상태다. 계산 결과는 `lifecycle.parquet`에 따로 저장한다.
 - persona·잠재 성분·반응 타입은 생성기 내부 변수이며 ER에 포함하지 않는다.

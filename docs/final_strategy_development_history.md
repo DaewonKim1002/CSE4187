@@ -1,5 +1,12 @@
 # Final Strategy 입력 통합, Segmentation 및 예산 최적화
 
+> 개발 단계별 기록이다. 각 절은 작성 당시의 코드 기준이며 다음은 현재와 다르다.
+>
+> - Feature 버전: 본문의 `behavior_review_cart_v2`·`kit39-review-cart-v2`와 30일 적격·쿠폰 창은 당시 값이다. 현재 코드는 `behavior_review_cart_v3`·`kit39-review-cart-v3` 또는 Weekly `kit39-weekly-4-8-13w-v2`와 4주(28일) 창을 쓴다.
+> - 설계서: 본문의 `KIT_feature_simulator_design_v4.pdf`는 저장소에 없다. 현재 설계서는 [KIT_feature_simulator_design_v5_daewon.pdf](KIT_feature_simulator_design_v5_daewon.pdf)다.
+> - 실행 환경: PowerShell 예시의 `.venv/Scripts/python.exe`와 `.venv/solver-lab`, `.venv/solver-research`, `.venv/verification` 경로는 작성자의 Windows 로컬 환경이다. 저장소에는 없다. 지금은 루트에서 `python -m pip install -r requirements.txt -c requirements-lock.txt`로 설치한다.
+> - Uplift 경로: `common/schema.py`, `common/base.py`는 `uplift/common/` 아래에 있다.
+
 WBS 5.1.1~5.1.2의 소비자 측 입력 계약과 로딩·검증·결합 기능이다.
 기준은 `KIT_feature_simulator_design_v4.pdf`와 현재 시뮬레이터의
 `FEATURE_KEYS`, `EXPANDED_FEATURES`다. WBS 5.2의 분류·Priority Score·통계·시각화는

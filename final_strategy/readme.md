@@ -54,11 +54,11 @@ final_strategy/
 | CLI와 호환 계획 | [__main__.py](__main__.py)에서 `weekly-v2`, `run`, 기존 `--engine-plan` 분기. [weekly_inputs.py](weekly_inputs.py), [profile_adapter.py](profile_adapter.py), [strategy_profiles.py](strategy_profiles.py)가 일반 진입점의 입력·프로필 지원 | [Weekly 계약](weekly_handoff.md), [통합 테스트](tests/test_integration.py) |
 | 입력 및 예측 | [inputs.py](inputs.py) · [validation.py](validation.py), [weekly_prediction_adapter.py](weekly_prediction_adapter.py)의 `predict_weekly_inputs()` · `adapt_weekly_predictions()`. 독립 [Retention](retention_prediction_adapter.py) · [Uplift](uplift_prediction_adapter.py) Adapter도 유지 | [Weekly Adapter 테스트](tests/test_weekly_prediction_adapter.py) |
 | 분류 및 발송 정책 | [segmentation.py](segmentation.py)의 `segment_customers()` → [retention_strategy.py](retention_strategy.py)의 `build_retention_strategy()`. [policy_persistence.py](policy_persistence.py)가 동결 설정을 복원 | [분류](tests/test_segmentation.py) · [정책](tests/test_retention_strategy.py) 테스트, [리텐션 설계](../docs/retention_strategy.md) |
-| 정책 개발 및 감사 | [policy_search.py](policy_search.py), [policy_value.py](policy_value.py), [policy_model.py](policy_model.py) · [policy_candidates.py](policy_candidates.py), [policy_bandit.py](policy_bandit.py) · [simulator_policy_value_inputs.py](simulator_policy_value_inputs.py). [policy_execution.py](policy_execution.py)가 공식 계획을 재현 | [Phase A–D 연결](../docs/simulator_policy_value.md), [정책 비교](../docs/policy_comparison.md) · [민감도](../docs/policy_sensitivity.md) · [저장](../docs/policy_persistence.md) |
-| 비용 및 보정 | [simulator_cost_inputs.py](simulator_cost_inputs.py), [coupon_cost_estimation.py](coupon_cost_estimation.py) · [coupon_cost_validation.py](coupon_cost_validation.py)는 원장 비용 추정과 검증. [customer_coupon_costs.py](customer_coupon_costs.py), [extended_coupon_costs.py](extended_coupon_costs.py), [coupon_cost_calibration.py](coupon_cost_calibration.py), [experiment_sources.py](experiment_sources.py)는 V2 개인 비용 재현 | [비용 설계](../docs/customer_coupon_cost_reserve_v2.md), [비용 및 경제성 테스트](tests/test_calibration_economics.py) |
+| 정책 개발 및 감사 | [policy_search.py](policy_search.py), [policy_value.py](policy_value.py), [policy_model.py](policy_model.py) · [policy_candidates.py](policy_candidates.py), [policy_bandit.py](policy_bandit.py) · [simulator_policy_value_inputs.py](simulator_policy_value_inputs.py). [policy_execution.py](policy_execution.py)가 공식 계획을 재현 | [Phase A–D 연결](../docs/final_strategy_policy_value.md), [정책 비교](../docs/final_strategy_policy_comparison.md) · [민감도](../docs/final_strategy_policy_sensitivity.md) · [저장](../docs/final_strategy_policy_persistence.md) |
+| 비용 및 보정 | [simulator_cost_inputs.py](simulator_cost_inputs.py), [coupon_cost_estimation.py](coupon_cost_estimation.py) · [coupon_cost_validation.py](coupon_cost_validation.py)는 원장 비용 추정과 검증. [customer_coupon_costs.py](customer_coupon_costs.py), [extended_coupon_costs.py](extended_coupon_costs.py), [coupon_cost_calibration.py](coupon_cost_calibration.py), [experiment_sources.py](experiment_sources.py)는 V2 개인 비용 재현 | [비용 설계](../docs/final_strategy_cost_reserve_v2.md), [비용 및 경제성 테스트](tests/test_calibration_economics.py) |
 | Solver 및 What-if | [allocation_objective.py](allocation_objective.py) → [budget.py](budget.py)의 `optimize_budget()`, [what_if.py](what_if.py)의 `run_what_if()`. [hybrid.py](hybrid.py), [budget_quality.py](budget_quality.py) · [budget_quality_integration.py](budget_quality_integration.py)는 진단과 품질 인증 | [예산](tests/test_budget.py) · [What-if](tests/test_what_if.py) 테스트 |
 | Weekly 운영과 출력 | [weekly_v2.py](weekly_v2.py) → [weekly_planning.py](weekly_planning.py) → [pipeline.py](pipeline.py)의 `write_outputs()`, [plots.py](plots.py) | [Weekly V2 테스트](tests/test_weekly_v2.py), [Dashboard 가이드](dashboard_handoff/GUIDE.md) |
-| 실험 실행 및 분석 | [run_spec.py](run_spec.py) → [run_workflow.py](run_workflow.py), [experiment_runner.py](experiment_runner.py) · [block_runner.py](block_runner.py) · [block_experiment.py](block_experiment.py). [experiment_analysis.py](experiment_analysis.py), [block_experiment_analysis.py](block_experiment_analysis.py), [experiment_economics.py](experiment_economics.py), [experiment_report.py](experiment_report.py), [experiment_power.py](experiment_power.py)의 `plan_sample_size()` | [Run Spec](../docs/run_spec.md), [블록 실험](../docs/blocked_experiment.md), [블록 테스트](tests/test_block_experiment.py) |
+| 실험 실행 및 분석 | [run_spec.py](run_spec.py) → [run_workflow.py](run_workflow.py), [experiment_runner.py](experiment_runner.py) · [block_runner.py](block_runner.py) · [block_experiment.py](block_experiment.py). [experiment_analysis.py](experiment_analysis.py), [block_experiment_analysis.py](block_experiment_analysis.py), [experiment_economics.py](experiment_economics.py), [experiment_report.py](experiment_report.py), [experiment_power.py](experiment_power.py)의 `plan_sample_size()` | [Run Spec](../docs/final_strategy_run_spec.md), [블록 실험](../docs/final_strategy_blocked_experiment.md), [블록 테스트](tests/test_block_experiment.py) |
 | 독립 최적성 검증 | [exact_budget_audit.py](exact_budget_audit.py)의 정확 분기 한정법 | [최적성 보고서](../docs/final_strategy_exact_optimality.md), [완전 탐색 대조 테스트](tests/test_exact_budget_audit.py) |
 
 ## Weekly V2 운영 설계
@@ -175,7 +175,7 @@ D2의 비용당 증분 결제액은 B 대비 약 **64.5%**, C 대비 약 **61.8%
 
 두 주 비교에서 통계적 유의성을 확보하지 못했다. 블록 층화 위험차를 계산하고 두 비교에 Holm을 적용했다. 설계 단계에서 B 9.248%, C 10.370%, MDE +2.0%p, 가족 α=0.05(설계 비교별 0.025), 검열 5%, 비교별 목표 검정력 80%를 적용한 근사 필요 표본은 **25,165명**(군당 5,033명)이었다. 실제 배정은 50,000명이며 기존 모집단을 재사용했다.
 
-D2−D1 실현 비용 효율의 추가 탐색 부트스트랩은 20,000회 반복에서 통합 95% 백분위 구간 **−12.76~+11.47배**였다. 각 블록·군 안에서 표본을 재추출하고 공통 A군은 반복당 블록별 한 번만 재추출했다. 고정된 관측 블록·계획에 조건부인 분석이며 블록 간 일반화와 정책 재학습 불확실성은 반영하지 않는다. 이 구간은 두 전략의 통계적 동등성을 입증하지 않는다. [공식 집계](dashboard_handoff/ab/v2-aggregate.json) · [통계 설계](../docs/blocked_experiment.md#statistical-analysis)
+D2−D1 실현 비용 효율의 추가 탐색 부트스트랩은 20,000회 반복에서 통합 95% 백분위 구간 **−12.76~+11.47배**였다. 각 블록·군 안에서 표본을 재추출하고 공통 A군은 반복당 블록별 한 번만 재추출했다. 고정된 관측 블록·계획에 조건부인 분석이며 블록 간 일반화와 정책 재학습 불확실성은 반영하지 않는다. 이 구간은 두 전략의 통계적 동등성을 입증하지 않는다. [공식 집계](dashboard_handoff/ab/v2-aggregate.json) · [통계 설계](../docs/final_strategy_blocked_experiment.md#statistical-analysis)
 
 ### 경제 지표 읽기
 
@@ -203,7 +203,7 @@ python -m final_strategy.exact_budget_audit planning-snapshot.json --time-limit 
 python -m pytest -q final_strategy/tests
 ```
 
-블록은 순차 실행이 완료되면 공식 보고서를 자동으로 작성한다. 위 `_report`는 보존된 선언·영수증에서 보고서를 작성하는 내부 명령이다. 보고 명령에는 동결 선언과 영수증이 필요하며, 최적성 감사 명령에는 저장된 계획 입력이 필요하다. 단일 실험·블록 실험의 옵션은 [Run Spec](../docs/run_spec.md)과 [블록 실행 가이드](../docs/blocked_experiment.md), 감사 입력과 종료 코드는 [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)을 참고한다.
+블록은 순차 실행이 완료되면 공식 보고서를 자동으로 작성한다. 위 `_report`는 보존된 선언·영수증에서 보고서를 작성하는 내부 명령이다. 보고 명령에는 동결 선언과 영수증이 필요하며, 최적성 감사 명령에는 저장된 계획 입력이 필요하다. 단일 실험·블록 실험의 옵션은 [Run Spec](../docs/final_strategy_run_spec.md)과 [블록 실행 가이드](../docs/final_strategy_blocked_experiment.md), 감사 입력과 종료 코드는 [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)을 참고한다.
 
 근거는 기존의 WSL·Windows 관련 회귀 검증, 축소 문제의 완전 탐색 대조, 정확 최적값 30건, 공식 V2 성공 영수증 5개, B01 Weekly CLI의 승인 및 출력 해시다. 환경별·시점별 테스트를 합산하지 않는다. GitHub [Smoke CI](../.github/workflows/smoke.yml)는 팀 Dashboard와 Docker 배포의 종단 검증과 범위가 다르다.
 
@@ -217,8 +217,8 @@ python -m pytest -q final_strategy/tests
 ## 상세 가이드
 
 - [Weekly 운영 및 데이터 계약](weekly_handoff.md)
-- [비용 V2 설계 및 실험](../docs/customer_coupon_cost_reserve_v2.md) · [개발 이력](../docs/final_strategy_development_history.md) · [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)
-- [정책 비교](../docs/policy_comparison.md) · [Run Spec](../docs/run_spec.md) · [공식 블록 실행·검증](../docs/blocked_experiment.md)
+- [비용 V2 설계 및 실험](../docs/final_strategy_cost_reserve_v2.md) · [개발 이력](../docs/final_strategy_development_history.md) · [정확 최적성 검증](../docs/final_strategy_exact_optimality.md)
+- [정책 비교](../docs/final_strategy_policy_comparison.md) · [Run Spec](../docs/final_strategy_run_spec.md) · [공식 블록 실행·검증](../docs/final_strategy_blocked_experiment.md)
 - [Dashboard 가이드](dashboard_handoff/GUIDE.md) · [출력 스키마](dashboard_handoff/SCHEMA.md) · [입력 설정 예시](dashboard_handoff/config.example.json)
 - [Weekly 예시](dashboard_handoff/weekly/budget_summary.excerpt.json) · [공식 V2 경량 집계](dashboard_handoff/ab/v2-aggregate.json) · [정확 최적성 벤치마크](dashboard_handoff/benchmark/algorithm-comparison.json)
 - [외부 아티팩트](dashboard_handoff/runtime-artifacts.json) · [인계 파일 목록](dashboard_handoff/FILES.md) · [SHA-256](dashboard_handoff/SHA256SUMS)
@@ -231,7 +231,7 @@ python -m pytest -q final_strategy/tests
 
 `final_strategy`는 Simulator Feature Store와 Churn·Uplift·CLV 예측을 검증하고, 고객 분류, 리텐션 후보, 예산 배분 및 What-if를 제공한다. 별도 실행기는 Simulator 기반 5군 실험과 영수증 검증을 수행한다.
 
-기존 공개 경로에는 입력 검증, Prediction Adapter, Segmentation, Retention Strategy, Greedy·MILP·Hybrid 및 What-if가 포함된다. V2 비용 보정과 고정 Baseline 실험 상태는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에서 확인한다.
+기존 공개 경로에는 입력 검증, Prediction Adapter, Segmentation, Retention Strategy, Greedy·MILP·Hybrid 및 What-if가 포함된다. V2 비용 보정과 고정 Baseline 실험 상태는 [비용·예비비 V2](../docs/final_strategy_cost_reserve_v2.md)에서 확인한다.
 
 | 단계 | 공개 진입점 | 주요 반환값 |
 | --- | --- | --- |
@@ -398,11 +398,11 @@ Run Spec의 `expected_net_value_4w_v1`은 적격 고객의 양수 순가치 합�
 신규 목적함수는 공식 4주 조건부 금액 모델과 동일 컷오프의 비용 자료를 요구한다.
 5군 Runner의 C군은 Uplift-only, D1·D2는 같은 4주 목적함수의 Greedy·MILP 계획이다.
 예상 순가치는 계획 지표이며 실현 ROI는 보류한다. 고객 ID 접두어와 schema 6의 무세션 해석
-상태는 [Run Spec](../docs/run_spec.md)을 참고한다.
+상태는 [Run Spec](../docs/final_strategy_run_spec.md)을 참고한다.
 
 ### 7. What-if와 사후 Budget Quality
 
-고객별 비용과 공식 예산에서 분리한 예비비의 개발 검증은 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)를 참고한다.
+고객별 비용과 공식 예산에서 분리한 예비비의 개발 검증은 [비용·예비비 V2](../docs/final_strategy_cost_reserve_v2.md)를 참고한다.
 
 `run_what_if(segmentation, costs, base_budget, cost_metadata, *, dataset_id, as_of_at, config=None, algorithm="both", scenarios=None, hybrid_config=None, backend_time_budget=None)`는 같은 입력 모집단·점수·비용을 고정하고 예산만 변경한다. 기본은 `budget_050`, `budget_100`, `budget_200`(50%·100%·200%)이며 각 시나리오는 독립적으로 배분·예산 검증·Hybrid 인증한다. 기존 정책 후보나 점수를 다시 계산하지 않는다.
 
@@ -691,8 +691,8 @@ python -m final_strategy --features features --predictions batches.json --config
 - 명시적으로 선택한 정책은 별도 JSON으로 보존한다. 5군 Runner는 새 모집단에서 A/B/C/D1/D2 계획을 다시 만들고 Deterministic Replay를 실행한다. 주요 구매 비교는 B–D2 및 C–D2이고, PowerPlan은 표본 계획 가정을 기록한다.
 - `report`는 영수증이 검증된 번들에서만 군별 CSV, 비교 CSV, JSON, PNG를 별도 경로에 작성한다. ROI 정의가 미확정인 경우 보류 사유를 기록한다.
 
-설치, 모델·데이터 준비, JSON 예시, 명령과 결과 파일은 [Run Spec과 실행 가이드](../docs/run_spec.md)를 참고한다. 기존 WBS, Solver 품질·성능 실측, Retention·Uplift Adapter 검증과 개발 기록은 [개발 기록 원문](../docs/final_strategy_development_history.md)에 보존했다. 원문의 성능 수치와 테스트 상태는 각 기록의 코드 버전과 실행 환경에 해당한다.
+설치, 모델·데이터 준비, JSON 예시, 명령과 결과 파일은 [Run Spec과 실행 가이드](../docs/final_strategy_run_spec.md)를 참고한다. 기존 WBS, Solver 품질·성능 실측, Retention·Uplift Adapter 검증과 개발 기록은 [개발 기록 원문](../docs/final_strategy_development_history.md)에 보존했다. 원문의 성능 수치와 테스트 상태는 각 기록의 코드 버전과 실행 환경에 해당한다.
 
-공식 세 모델과 Simulator 원장을 연결한 V2 고정 Baseline 비교는 50,000명과 다섯 블록 영수증을 검증했다. 블록별 실현 예산과 5군 비교 결과는 [비용·예비비 V2](../docs/customer_coupon_cost_reserve_v2.md)에 정리했다. 독립 모집단 재현과 상품 원가 기반 실현 ROI는 후속 검증 범위다.
+공식 세 모델과 Simulator 원장을 연결한 V2 고정 Baseline 비교는 50,000명과 다섯 블록 영수증을 검증했다. 블록별 실현 예산과 5군 비교 결과는 [비용·예비비 V2](../docs/final_strategy_cost_reserve_v2.md)에 정리했다. 독립 모집단 재현과 상품 원가 기반 실현 ROI는 후속 검증 범위다.
 
 최신 Weekly V2 설정, 공식 실험 결과, 동일 입력 최적성 벤치마크는 위 [검증 결과](#검증-결과)에서 확인한다.
