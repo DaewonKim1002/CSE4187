@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Final Strategy Dashboard</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top"><span class="brand-dot"></span>Final Strategy</a>
+    <nav class="nav-links" aria-label="섹션">
+      <a href="#budget">예산 최적화</a>
+      <a href="#segments">세그먼트</a>
+      <a href="#customers">고객 계획</a>
+      <a href="#ab">A/B 테스트</a>
+      <a href="#algo">알고리즘 비교</a>
+      <a href="#run">실행 정보</a>
+    </nav>
+    <div class="nav-status" id="nav-status"></div>
+  </div>
+</header>
+
+<main class="container" id="top">
+
+  <section class="hero">
+    <div class="pill-row" id="hero-pills"></div>
+    <h1>주간 리텐션 쿠폰 계획</h1>
+    <p class="lead" id="hero-lead"></p>
+  </section>
+
+  <section id="budget">
+    <div class="section-head">
+      <div>
+        <h2>예산 최적화</h2>
+        <p class="sub">공식 예산의 45%를 예비비로 두고, 남은 계획 한도 안에서 4주 예상 순가치를 MILP로 최대화한 결과입니다.</p>
+      </div>
+      <div class="segmented" id="scenario-switch" role="group" aria-label="예산 시나리오"></div>
+    </div>
+    <div class="tiles" id="budget-tiles"></div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>공식 예산의 쓰임</h3>
+        <p class="card-sub" id="flow-sub"></p>
+        <div id="budget-flow"></div>
+      </div>
+      <div class="card">
+        <h3>Solver 상태</h3>
+        <p class="card-sub">선택한 시나리오의 승인 여부와 최적성</p>
+        <dl class="kv" id="solver-kv"></dl>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>What-if: 예산 50% · 100% · 200%</h3>
+      <p class="card-sub">같은 snapshot에서 공식 예산만 바꾼 세 계획입니다. 막대를 누르면 위 카드가 해당 시나리오로 바뀝니다.</p>
+      <div class="multiples" id="whatif-charts"></div>
+      <div class="table-wrap"><table id="whatif-table"></table></div>
+    </div>
+  </section>
+
+  <section id="segments">
+    <div class="section-head">
+      <div>
+        <h2>세그먼트</h2>
+        <p class="sub">정책 세그먼트는 이탈 위험 × Uplift × CLV 12개 조합, 업무 세그먼트는 운영용 6개 분류입니다. 두 표의 분모가 다릅니다.</p>
+      </div>
+    </div>
+    <div class="card">
+      <h3>정책 세그먼트</h3>
+      <p class="card-sub" id="policy-sub"></p>
+      <div class="table-wrap"><table id="policy-table"></table></div>
+    </div>
+    <div class="card">
+      <h3>업무 세그먼트와 발송 배분</h3>
+      <p class="card-sub" id="business-sub"></p>
+      <div class="table-wrap"><table id="business-table"></table></div>
+    </div>
+  </section>
+
+  <section id="customers">
+    <div class="section-head">
+      <div>
+        <h2>고객 계획</h2>
+        <p class="sub">고객별 예측과 선정 결과입니다. 아래 세 행은 ID가 치환된 대표 예시이며, 집계의 분모로 쓰지 않습니다.</p>
+      </div>
+    </div>
+    <div class="card">
+      <h3>후보 선별 흐름</h3>
+      <p class="card-sub">100% 기본 계획 기준, 전체 명부에서 발송 대상까지</p>
+      <div id="funnel"></div>
+    </div>
+    <div class="card">
+      <h3>고객 예시</h3>
+      <p class="card-sub">선정 · 후보 미선정 · 정책 제외 각 1명</p>
+      <div class="table-wrap"><table id="customer-table"></table></div>
+    </div>
+  </section>
+
+  <section id="ab">
+    <div class="section-head">
+      <div>
+        <h2>A/B 테스트</h2>
+        <p class="sub" id="ab-sub"></p>
+      </div>
+    </div>
+    <div class="notice" id="ab-notice"></div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>4주 구매 전환율 (ITT)</h3>
+        <p class="card-sub">군별 배정 고객 대비 구매 고객 비율</p>
+        <div id="ab-purchase"></div>
+      </div>
+      <div class="card">
+        <h3>마케팅 비용 1단위당 증분 결제액</h3>
+        <p class="card-sub">미발송(A) 대비 증분 결제액 ÷ 실제 마케팅 비용. A군은 비용이 0이라 산출하지 않습니다.</p>
+        <div id="ab-efficiency"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>군별 결과</h3>
+      <p class="card-sub">금액은 원천 최소 단위(minor)입니다. 실현 순이익 ROI는 정의가 확정되지 않아 표시하지 않습니다.</p>
+      <div class="table-wrap"><table id="ab-arms"></table></div>
+    </div>
+    <div class="card">
+      <h3>군 간 비교</h3>
+      <p class="card-sub">위험차(%p)와 명목 95% 신뢰구간. 주 비교 두 건에만 Holm 보정 p값이 있습니다.</p>
+      <div id="ab-forest"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>블록별 공식 예산 사용률</h3>
+        <p class="card-sub" id="ab-block-sub"></p>
+        <div class="table-wrap"><table id="ab-blocks"></table></div>
+      </div>
+      <div class="card">
+        <h3>표본수 참고</h3>
+        <p class="card-sub">설계 단계 가정에 따른 근사 검정력입니다. 관측된 효과의 검정력이 아닙니다.</p>
+        <div class="table-wrap"><table id="ab-power"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="algo">
+    <div class="section-head">
+      <div>
+        <h2>알고리즘 비교</h2>
+        <p class="sub" id="algo-sub"></p>
+      </div>
+    </div>
+    <div class="tiles" id="algo-tiles"></div>
+    <div class="card">
+      <h3>예산별 벤치마크</h3>
+      <p class="card-sub">2,000명 단위 동일 입력 비교. Greedy 달성률은 정확 최적값 대비 순가치 비율입니다.</p>
+      <div class="table-wrap"><table id="algo-table"></table></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>운영 선택</h3>
+        <p class="card-sub">알고리즘별 역할</p>
+        <dl class="kv" id="algo-selection"></dl>
+      </div>
+      <div class="card">
+        <h3>10,000명 확장성 진단</h3>
+        <p class="card-sub">B01 · 예산 100% 별도 측정. 전체 운영 실행시간이 아닙니다.</p>
+        <dl class="kv" id="algo-scale"></dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="run">
+    <div class="section-head">
+      <div>
+        <h2>실행 정보</h2>
+        <p class="sub">이 화면이 읽은 계획의 출처와 지문입니다.</p>
+      </div>
+    </div>
+    <pre class="code-block" id="run-code"></pre>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="container">
+    <p>계획 조회 전용 화면입니다. 발송 기능과 연결되어 있지 않습니다.</p>
+    <p>데이터: <code>final_strategy/dashboard_handoff</code> · <code>python dashboard/build_data.py</code>로 갱신</p>
+  </div>
+</footer>
+
+<div class="tooltip" id="tooltip" hidden></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
