@@ -9,7 +9,7 @@
 <style>.node{padding:16px 16px}.node b{font-size:17px}.node span{font-size:13px}</style>
 </head>
 <body>
-<!-- docs/final_strategy_*.md, docs/retention_strategy.md 의 계획 → 검증 흐름을 발표용으로 줄인 것 -->
+<!-- finalstrategy_summary.MD Slide 1: 모델 예측 → 고객 분류 → 비용 추정 → 예산 최적화 → 쿠폰 개입 → 결과 평가 -->
 <div class="dg" style="width:1136px;height:399px">
   <svg viewBox="0 0 1136 399">
     <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
@@ -18,19 +18,15 @@
     <path d="M554 120 H580" marker-end="url(#a)"/>
     <path d="M748 120 H774" marker-end="url(#a)"/>
     <path d="M942 120 H968" marker-end="url(#a)"/>
-    <path d="M1053 240 V280" marker-end="url(#a)"/>
   </svg>
-  <div class="abs node soft" style="left:0;top:0;width:166px;height:240px"><span class="num">01</span><b>예측 결합</b><span>Retention · Uplift · CLV<br>같은 고객 · 같은 시점</span></div>
-  <div class="abs node" style="left:194px;top:0;width:166px;height:240px"><span class="num">02</span><b>세그먼트</b><span>이탈 위험 2<br>× Uplift 3<br>× 가치 2 = 12개</span></div>
-  <div class="abs node" style="left:388px;top:0;width:166px;height:240px"><span class="num">03</span><b>후보 선정</b><span>Uplift가 양수인<br>고객만 후보</span></div>
-  <div class="abs node" style="left:582px;top:0;width:166px;height:240px"><span class="num">04</span><b>비용 추정</b><span>발송비<br>+ 사용 확률 × 할인액</span></div>
-  <div class="abs node dark" style="left:776px;top:0;width:166px;height:240px"><span class="num">05</span><b>예산 최적화</b><span>예상 4주 순가치<br>최대화<br>MILP · Greedy</span></div>
-  <div class="abs node" style="left:970px;top:0;width:166px;height:240px"><span class="num">06</span><b>발송 계획</b><span>예산 50 · 100 · 200%<br>What-if</span></div>
-  <div class="abs node soft" style="left:0;top:282px;width:1136px;height:98px;padding:0 24px;flex-direction:row;align-items:center;justify-content:flex-start;gap:24px">
-    <b style="white-space:nowrap">검증 · 5군 무작위 실험</b>
-    <span style="font-size:14px">A 미발송 · B 무작위 · C Uplift 순 · D1 Greedy · D2 MILP</span>
-    <span style="font-size:14px;margin-left:auto;white-space:nowrap">학습에 쓰지 않은 50,000명 · 28일 관측</span>
-  </div>
+  <div class="abs node soft" style="left:0;top:0;width:166px;height:240px"><span class="num">01</span><b>모델 예측</b><span>Retention · Uplift · CLV<br>같은 고객 · 같은 시점</span></div>
+  <div class="abs node" style="left:194px;top:0;width:166px;height:240px"><span class="num">02</span><b>고객 분류</b><span>12개 세그먼트<br>Uplift가 양수인<br>고객만 후보</span></div>
+  <div class="abs node" style="left:388px;top:0;width:166px;height:240px"><span class="num">03</span><b>비용 추정</b><span>발송비<br>+ 사용 확률 × 할인액</span></div>
+  <div class="abs node dark" style="left:582px;top:0;width:166px;height:240px"><span class="num">04</span><b>예산 최적화</b><span>예상 4주 순가치<br>최대화<br>Greedy · MILP</span></div>
+  <div class="abs node" style="left:776px;top:0;width:166px;height:240px;border-color:var(--ink)"><span class="num">05</span><b>쿠폰 개입</b><span>Simulator Mode 2<br>선정 고객에게<br>쿠폰 발송</span></div>
+  <div class="abs node" style="left:970px;top:0;width:166px;height:240px"><span class="num">06</span><b>결과 평가</b><span>28일 구매 행동<br>마케팅 비용 · 효율</span></div>
+  <div class="abs node soft" style="left:0;top:282px;width:554px;height:98px;padding:0 24px"><b>운영</b><span style="font-size:14px">발송 계획 저장 · 예산 50 · 100 · 200% What-if</span></div>
+  <div class="abs node soft" style="left:582px;top:282px;width:554px;height:98px;padding:0 24px"><b>실험</b><span style="font-size:14px">5개 전략군 · 50,000명 · 같은 공식 예산으로 비교</span></div>
 </div>
 </body>
 </html>
