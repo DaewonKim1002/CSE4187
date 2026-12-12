@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>시뮬레이터: 고객 라이프 사이클 (추상화)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="diagram.css">
+</head>
+<body>
+<!-- SimulatorLifeCycleDiagram.png 을 발표용으로 줄인 것: 가입 → 4주 루프(재방문 판정 → 방문 계획 → 구매 세션 → 마무리) → 반복 -->
+<div class="dg" style="width:1136px;height:440px">
+  <div class="abs" style="left:170px;top:90px;width:966px;height:270px;border-radius:16px;background:var(--canvas-soft);border:1px solid var(--hairline)"></div>
+
+  <svg viewBox="0 0 1136 440">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <path d="M120 215 H192" marker-end="url(#a)"/>
+    <path d="M404 215 H428" marker-end="url(#a)"/>
+    <path d="M640 215 H664" marker-end="url(#a)"/>
+    <path d="M876 215 H900" marker-end="url(#a)"/>
+    <!-- 외부 쿠폰 → 재방문 판정, 구매 세션 -->
+    <path d="M430 24 H299 V148" marker-end="url(#a)"/>
+    <path d="M680 24 H771 V148" marker-end="url(#a)"/>
+    <!-- 미방문이면 건너뜀 -->
+    <path class="dash" d="M299 280 V322 H1007 V282" marker-end="url(#a)"/>
+    <!-- 다음 4주 -->
+    <path d="M1060 360 V408 H246 V362" marker-end="url(#a)"/>
+  </svg>
+
+  <div class="abs node soft" style="left:430px;top:0;width:250px;height:48px;padding:0 20px;align-items:center"><b style="font-size:16px">외부 제공 쿠폰</b></div>
+
+  <div class="abs node" style="left:0;top:165px;width:120px;height:100px;padding:16px"><b>가입</b><span>첫 방문 보장</span></div>
+
+  <div class="abs" style="left:194px;top:108px"><span class="tag green">4주 루프</span></div>
+
+  <div class="abs node" style="left:194px;top:150px;width:210px;height:130px"><span class="num">01</span><b>재방문 판정</b><span>재방문 확률에<br>쿠폰 효과를 더함</span></div>
+  <div class="abs node" style="left:430px;top:150px;width:210px;height:130px"><span class="num">02</span><b>방문 계획</b><span>이번 4주의<br>방문 횟수 · 일정</span></div>
+  <div class="abs node dark" style="left:666px;top:150px;width:210px;height:130px"><span class="num">03</span><b>구매 세션 × N</b><span>상태 요약 → 행동 선택<br>→ 기록, 종료까지 반복</span></div>
+  <div class="abs node" style="left:902px;top:150px;width:210px;height:130px"><span class="num">04</span><b>마무리</b><span>리뷰 작성<br>장바구니 만료</span></div>
+
+  <div class="abs note" style="left:653px;top:322px;background:var(--canvas-soft)">미방문이면 세션 없이 마무리로</div>
+  <div class="abs note" style="left:653px;top:408px">다음 4주로 반복</div>
+</div>
+</body>
+</html>

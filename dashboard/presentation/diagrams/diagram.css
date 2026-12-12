@@ -1,0 +1,18 @@
+/* 발표용 추상화 다이어그램 공통 스타일. 토큰은 ../../styles.css (dashboard/DESIGN.md). */
+body { margin: 0; background: var(--canvas); overflow: hidden; }
+.dg { position: relative; font-size: 14px; line-height: 1.4; }
+.dg svg { position: absolute; inset: 0; pointer-events: none; }
+.dg svg path { fill: none; stroke: var(--ink-mute-2); stroke-width: 1.5; }
+.dg svg path.dash { stroke-dasharray: 5 5; }
+.abs { position: absolute; box-sizing: border-box; }
+.col-label { font-size: 13px; color: var(--ink-mute); }
+.node { background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-1); padding: 16px 20px; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.node.soft { background: var(--canvas-soft); box-shadow: none; }
+.node.dark { background: var(--canvas-night); border-color: var(--canvas-night); color: #fff; box-shadow: none; }
+.node b { font-weight: 500; font-size: 18px; line-height: 1.25; }
+.node span { color: var(--ink-mute); }
+.node.dark span { color: var(--ink-faint); }
+.num { font-size: 12px; color: var(--ink-mute-2); font-variant-numeric: tabular-nums; }
+.tag { font-style: normal; position: absolute; right: 20px; top: 50%; transform: translateY(-50%); font-size: 12px; padding: 2px 10px; border-radius: var(--r-full); background: var(--canvas-soft); border: 1px solid var(--hairline-cool); color: var(--ink); white-space: nowrap; }
+.tag.green { background: var(--primary); border-color: var(--primary); position: static; transform: none; align-self: flex-start; }
+.note { font-size: 13px; color: var(--ink-mute); background: var(--canvas); padding: 0 10px; white-space: nowrap; transform: translate(-50%, -50%); }

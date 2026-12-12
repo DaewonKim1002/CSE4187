@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>시뮬레이터: 고객 생성 (추상화)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="diagram.css">
+</head>
+<body>
+<!-- SimulatorDiagram.png 을 발표용으로 줄인 것: 원천 데이터 → 데이터에서 학습한 네 가지 → 생성된 고객 한 명 -->
+<div class="dg" style="width:1136px;height:461px">
+  <svg viewBox="0 0 1136 461">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <path d="M200 75 H268" marker-end="url(#a)"/>
+    <path d="M200 171 H268" marker-end="url(#a)"/>
+    <path d="M200 267 H268" marker-end="url(#a)"/>
+    <path d="M200 363 H268" marker-end="url(#a)"/>
+    <path d="M810 75 H878" marker-end="url(#a)"/>
+    <path d="M810 171 H878" marker-end="url(#a)"/>
+    <path d="M810 267 H878" marker-end="url(#a)"/>
+    <path d="M810 363 H878" marker-end="url(#a)"/>
+  </svg>
+
+  <div class="abs col-label" style="left:0;top:2px">원천 데이터</div>
+  <div class="abs col-label" style="left:270px;top:2px">데이터에서 학습한 것</div>
+  <div class="abs col-label" style="left:880px;top:2px">시뮬레이터가 만든 고객</div>
+
+  <div class="abs node soft" style="left:0;top:32px;width:200px;height:278px">
+    <span class="num">행동 로그</span><b>REES46 Cosmetics</b><span>조회 · 장바구니 · 구매 기록</span>
+  </div>
+  <div class="abs node soft" style="left:0;top:320px;width:200px;height:86px">
+    <span class="num">쿠폰 데이터</span><b>Tianchi O2O</b>
+  </div>
+
+  <div class="abs node" style="left:270px;top:32px;width:540px;height:86px">
+    <span class="num">01</span><b>Home Group</b><span>관측된 구매 단계별 고객 비율</span><i class="tag">조회만 ~ 2회 이상 구매</i>
+  </div>
+  <div class="abs node" style="left:270px;top:128px;width:540px;height:86px">
+    <span class="num">02</span><b>행동 함수</b><span>로그에서 보상을 역추정 (IRL)</span><i class="tag">π(a | s)</i>
+  </div>
+  <div class="abs node" style="left:270px;top:224px;width:540px;height:86px">
+    <span class="num">03</span><b>페르소나</b><span>GRU 임베딩 48차원을 군집화</span><i class="tag">P0 – P3</i>
+  </div>
+  <div class="abs node" style="left:270px;top:320px;width:540px;height:86px">
+    <span class="num">04</span><b>쿠폰 반응 유형</b><span>공통 피처로 두 데이터를 연결</span><i class="tag">ST · P · SD · LC</i>
+  </div>
+
+  <div class="abs node dark" style="left:880px;top:32px;width:256px;height:86px"><b>Home Group</b><span>비율대로 무작위 배정</span></div>
+  <div class="abs node dark" style="left:880px;top:128px;width:256px;height:86px"><b>행동 방식</b><span>행동 함수 · 성향 임베딩</span></div>
+  <div class="abs node dark" style="left:880px;top:224px;width:256px;height:86px"><b>페르소나</b><span>임베딩으로 결정</span></div>
+  <div class="abs node dark" style="left:880px;top:320px;width:256px;height:86px"><b>쿠폰 반응</b><span>유형과 효과의 크기</span></div>
+
+  <div class="abs" style="left:880px;top:424px;width:256px;display:flex;align-items:center;gap:8px;font-size:14px">
+    <span class="brand-dot"></span>가입일을 정하고 라이프 사이클 시작
+  </div>
+  <div class="abs col-label" style="left:270px;top:424px">ST 어차피 구매 · P 쿠폰에 반응 · SD 쿠폰에 역효과 · LC 무반응</div>
+</div>
+</body>
+</html>
