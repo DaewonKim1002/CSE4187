@@ -301,10 +301,11 @@ def test_folders_must_not_cover_the_repository(tmp_path, change, message):
 
 def test_repository_dirs_lists_every_tracked_top_level_folder():
     try:
-        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        # -z: 한글 등 비ASCII 경로를 "..." 로 따옴표 처리하지 않고 그대로 받는다
+        tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git 저장소가 아니다")
-    folders = {line.split("/")[0] for line in tracked.splitlines() if "/" in line}
+    folders = {path.split("/")[0] for path in tracked.split("\0") if "/" in path}
     assert folders <= set(M.REPOSITORY_DIRS)
 
 
