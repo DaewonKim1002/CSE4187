@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>페르소나 · 쿠폰 반응 결합 (추상화)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="diagram.css">
+<style>.node{padding:12px 14px}.node b{font-size:16px}.node span{font-size:13px}</style>
+</head>
+<body>
+<!-- SimulatorDiagram.png 의 페르소나 · 쿠폰 반응 부분만 발표용으로 줄인 것 -->
+<div class="dg" style="width:1136px;height:410px">
+  <svg viewBox="0 0 1136 410">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <path d="M140 79 H170" marker-end="url(#a)"/>
+    <path d="M322 79 H352" marker-end="url(#a)"/>
+    <path d="M504 79 H534" marker-end="url(#a)"/>
+    <path d="M686 79 H716" marker-end="url(#a)"/>
+    <path class="dash" d="M70 124 V150 H247 V302" marker-end="url(#a)"/>
+    <path d="M140 349 H170" marker-end="url(#a)"/>
+    <path d="M322 349 H352" marker-end="url(#a)"/>
+    <path d="M504 349 H534" marker-end="url(#a)"/>
+    <path d="M686 349 H716" marker-end="url(#a)"/>
+    <path d="M803 124 V167" marker-end="url(#a)"/>
+    <path d="M803 304 V261" marker-end="url(#a)"/>
+    <path d="M888 214 H918" marker-end="url(#a)"/>
+  </svg>
+  <div class="abs col-label" style="left:0;top:6px">① 행동 로그로 페르소나 만들기</div>
+  <div class="abs col-label" style="left:0;top:276px">② 쿠폰 데이터로 반응 비율 구하기</div>
+  <div class="abs note" style="left:300px;top:150px">REES46도 같은 피처로 군집화</div>
+  <div class="abs col-label" style="left:920px;top:6px">③ 결합해서 고객 생성</div>
+
+  <div class="abs node soft" style="left:0;top:34px;width:140px;height:90px"><span class="num">행동 로그</span><b>REES46</b></div>
+  <div class="abs node" style="left:172px;top:34px;width:150px;height:90px"><b>Masked GRU</b><span>행동 순서를 학습</span></div>
+  <div class="abs node" style="left:354px;top:34px;width:150px;height:90px"><b>48차원 임베딩</b><span>고객의 성향 벡터</span></div>
+  <div class="abs node" style="left:536px;top:34px;width:150px;height:90px"><b>K-means</b><span>비슷한 성향끼리</span></div>
+  <div class="abs node" style="left:718px;top:34px;width:170px;height:90px"><b>페르소나</b><span>P0 · P1 · P2 · P3</span></div>
+
+  <div class="abs node soft" style="left:0;top:304px;width:140px;height:90px"><span class="num">쿠폰 데이터</span><b>Tianchi O2O</b></div>
+  <div class="abs node" style="left:172px;top:304px;width:150px;height:90px"><b>공통 피처</b><span>두 데이터에 모두<br>있는 피처만</span></div>
+  <div class="abs node" style="left:354px;top:304px;width:150px;height:90px"><b>K-means (K=4)</b><span>군집 S0 · S1 · S2 · C1</span></div>
+  <div class="abs node" style="left:536px;top:304px;width:150px;height:90px"><b>군집 배정</b><span>Tianchi 고객마다</span></div>
+  <div class="abs node" style="left:718px;top:304px;width:170px;height:90px"><b>군집별 구매 확률</b><span>p0 쿠폰 없이<br>p1 쿠폰 받고</span></div>
+
+  <div class="abs node" style="left:718px;top:169px;width:170px;height:90px;border-color:var(--ink)"><b>페르소나별<br>반응 확률</b><span>ST · P · SD · LC</span></div>
+
+  <div class="abs node dark" style="left:920px;top:34px;width:216px;height:360px;justify-content:flex-start;padding-top:24px;gap:14px">
+    <b>시뮬레이터 속 고객</b>
+    <span><span class="num" style="color:#9a9a9a">1</span><br>임베딩으로 페르소나 결정</span>
+    <span><span class="num" style="color:#9a9a9a">2</span><br>페르소나별 확률로<br>반응 유형 1개를 뽑아 고정</span>
+    <span><span class="num" style="color:#9a9a9a">3</span><br>유형에 따라 쿠폰 효과 K 적용<br>P ↑ · SD ↓ · ST · LC 변화 없음</span>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,185 @@
+/* 최종발표 슬라이드 템플릿.
+   토큰과 기본 컴포넌트(.card .tile .pill .hbar-* .notice .code-block table)는
+   ../styles.css (dashboard/DESIGN.md) 것을 그대로 쓰고, 여기에는 1280×720 슬라이드
+   캔버스와 슬라이드 전용 레이아웃만 둔다. */
+
+html, body { height: 100%; }
+body.deck-body { background: var(--canvas-soft); overflow: hidden; }
+
+/* ── 캔버스: 1280×720 고정, slides.js가 화면에 맞게 scale ── */
+.deck { position: fixed; left: 50%; top: 50%; width: 1280px; height: 720px; transform: translate(-50%, -50%); transform-origin: center; }
+.slide {
+  position: absolute; inset: 0; display: none; flex-direction: column;
+  width: 1280px; height: 720px; padding: 44px 72px 28px; overflow: hidden;
+  background: var(--canvas); box-shadow: var(--shadow-2);
+  font-size: 20px; line-height: 1.5;
+}
+.slide.is-active { display: flex; }
+
+/* ── 슬라이드 공통 골격 ── */
+.s-head { margin-bottom: 28px; flex: none; }
+.s-eyebrow { display: flex; align-items: center; gap: var(--s-sm); font-size: 14px; color: var(--ink-mute); margin-bottom: var(--s-md); }
+.slide h1 { font-size: 64px; font-weight: 500; line-height: 1.1; letter-spacing: -1.92px; margin: 0; }
+.slide h2 { margin: 0; }
+.slide h3 { font-size: 22px; line-height: 1.2; }
+.s-sub { font-size: 20px; color: var(--ink-mute); margin: var(--s-md) 0 0; max-width: 960px; }
+.s-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--s-xl); }
+.s-foot { flex: none; display: flex; justify-content: space-between; margin-top: 20px; font-size: 13px; color: var(--ink-mute-2); font-variant-numeric: tabular-nums; }
+.fill { flex: 1; min-height: 0; }
+.slide p { margin: 0; }
+.slide .mute { color: var(--ink-mute); }
+.slide .small { font-size: 16px; line-height: 1.45; }
+
+/* 템플릿 이름표 (T 키로 숨김, 인쇄 시 숨김) */
+.t-tag { position: absolute; top: 20px; right: 24px; font-size: 12px; color: var(--ink-mute); background: var(--canvas-soft); border: 1px solid var(--hairline-cool); border-radius: var(--r-full); padding: var(--s-xxs) 10px; }
+body.clean .t-tag { display: none; }
+
+/* ── 그리드 ── */
+.cols-2, .cols-3, .cols-4, .cols-5, .split-2-1, .split-1-1 { display: grid; gap: var(--s-xl); }
+.cols-2, .split-1-1 { grid-template-columns: 1fr 1fr; }
+.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.cols-4 { grid-template-columns: repeat(4, 1fr); }
+.cols-5 { grid-template-columns: repeat(5, 1fr); gap: var(--s-lg); }
+.slide .cols-5 .card { padding: 20px; }
+.split-2-1 { grid-template-columns: 2fr 1fr; }
+
+/* ── 카드 (dashboard .card를 슬라이드 크기로) ── */
+.slide .card { margin: 0; padding: 28px; display: flex; flex-direction: column; gap: var(--s-md); }
+.slide .card.dark { background: var(--canvas-night); border-color: var(--canvas-night); color: #fff; }
+.slide .card.dark .mute, .slide .card.dark .card-sub, .slide .card.dark .step { color: var(--ink-faint); }
+.slide .card.soft { background: var(--canvas-soft); box-shadow: none; }
+.slide .card-sub { font-size: 15px; margin: 0; }
+.step { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--ink-mute); }
+.slide .pill { font-size: 13px; padding: 3px 10px; }
+.slide td .pill { vertical-align: 2px; margin: 0 var(--s-xs); }
+.slide td .pill:first-child { margin-left: 0; }
+
+/* 불릿 리스트 */
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-md); font-size: 18px; }
+.list li { position: relative; padding-left: 22px; }
+.list li::before { content: ""; position: absolute; left: 2px; top: 11px; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--ink-faint); }
+.list.check li::before { top: 6px; left: 0; width: 12px; height: 7px; border-radius: 0; background: none; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); }
+
+/* ── 자리표시자 (그림·차트·영상을 넣을 곳) ── */
+.ph { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; border: 1px dashed var(--hairline-strong); border-radius: var(--r-lg); background: var(--canvas-soft); color: var(--ink-mute); font-size: 18px; padding: var(--s-lg); }
+.ph small { font-family: var(--mono); font-size: 13px; color: var(--ink-mute-2); }
+.ph > img, .ph > svg, .ph > video { max-width: 100%; max-height: 100%; }
+.card.dark .ph, .ph.dark { background: var(--canvas-night); border-color: #3a3a3a; color: var(--ink-faint); }
+.caption { font-size: 14px; color: var(--ink-mute); }
+
+/* ── T01 표지 ── */
+.cover { padding-top: 56px; }
+.cover-top { display: flex; align-items: center; justify-content: space-between; padding-bottom: 20px; border-bottom: 1px solid var(--hairline-cool); font-size: 15px; color: var(--ink-mute); }
+.cover-main { flex: 1; display: grid; grid-template-columns: 1.15fr 1fr; gap: 56px; align-items: center; }
+.cover-main .lead { font-size: 22px; margin-top: 20px; }
+.cover-meta { display: flex; gap: 48px; font-size: 16px; }
+.cover-meta dt { font-size: 13px; color: var(--ink-mute); }
+.cover-meta dd { margin: 2px 0 0; }
+.cover-meta dl { margin: 0; }
+/* 표지 장식: 대시보드 화면을 겹쳐 놓은 mockup (DESIGN.md "Composited Product UI Mockups") */
+.mock { position: relative; height: 360px; }
+.mock-pane { position: absolute; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: 20px; }
+.mock-pane.back { left: 0; top: 0; width: 340px; }
+.mock-pane.front { right: 0; bottom: 0; width: 330px; }
+.mock-pane.night { background: var(--canvas-night); border-color: var(--canvas-night); left: 40px; bottom: 16px; width: 200px; font-family: var(--mono); font-size: 12px; color: var(--ink-faint); }
+.mock-pane.night b { color: var(--primary); font-weight: 400; }
+.mock-title { font-size: 13px; color: var(--ink-mute); margin-bottom: var(--s-md); }
+.mock-bars { display: flex; flex-direction: column; gap: 10px; }
+.mock-bars i { display: block; height: 12px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hairline-cool-3); }
+.mock-bars i.hl { background: var(--primary); }
+.mock-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mock-tiles div { border: 1px solid var(--hairline-cool); border-radius: var(--r-md); padding: 10px; }
+.mock-tiles i { display: block; height: 8px; width: 60%; background: var(--hairline-cool); border-radius: 2px; }
+.mock-tiles i + i { height: 16px; width: 80%; background: var(--ink); margin-top: 8px; }
+
+/* ── T02 목차 ── */
+.agenda { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: column; grid-template-rows: repeat(4, auto); column-gap: 56px; }
+.agenda-row { display: grid; grid-template-columns: 48px 1fr auto; align-items: baseline; gap: var(--s-lg); padding: 18px 0; border-bottom: 1px solid var(--hairline-cool); }
+.agenda-row .step { font-size: 15px; }
+.agenda-row b { font-weight: 500; font-size: 24px; letter-spacing: -0.3px; }
+.agenda-row span:last-child { font-size: 14px; color: var(--ink-mute-2); }
+
+/* ── T03 섹션 구분 ── */
+.divider { justify-content: center; }
+.divider-num { font-size: 120px; font-weight: 500; line-height: 1; letter-spacing: -4px; color: var(--hairline-cool-3); font-variant-numeric: tabular-nums; }
+.divider h1 { margin-top: var(--s-xl); }
+.divider .lead { font-size: 22px; margin-top: 20px; }
+.divider .pill-row { margin-top: var(--s-xxl); }
+.divider .s-foot { position: absolute; left: 72px; right: 72px; bottom: 28px; }
+
+/* ── T05 변경 전 → 후 행 ── */
+.changes { display: flex; flex-direction: column; }
+.change-row { display: grid; grid-template-columns: 190px 1fr 40px 1fr; align-items: center; gap: var(--s-xl); padding: 18px 0; border-bottom: 1px solid var(--hairline-cool); font-size: 18px; }
+.change-row.head { padding: 0 0 var(--s-sm); font-size: 13px; color: var(--ink-mute); border-bottom-color: var(--hairline); }
+.change-row > :first-child { font-weight: 500; }
+.change-row.head > :first-child { font-weight: 400; }
+.change-row .before { color: var(--ink-mute-2); }
+.arrow { color: var(--ink-faint); text-align: center; }
+
+/* ── T06 팀 ── */
+.member { align-items: flex-start; min-height: 340px; }
+.avatar { width: 56px; height: 56px; border-radius: var(--r-full); background: var(--canvas-soft); border: 1px solid var(--hairline); display: grid; place-items: center; font-weight: 500; font-size: 20px; flex: none; }
+.card.dark .avatar { background: var(--primary); border-color: var(--primary); color: var(--ink); }
+
+/* ── T10 비교 (A → B) ── */
+.versus { display: grid; grid-template-columns: 1fr 64px 1fr; align-items: stretch; }
+.versus-arrow { align-self: center; justify-self: center; width: 44px; height: 44px; border-radius: var(--r-full); border: 1px solid var(--hairline-strong); display: grid; place-items: center; font-size: 20px; background: var(--canvas); }
+
+/* ── T12 지표 ── */
+.slide .tiles { margin: 0; }
+.slide .tile-label, .slide .tile-note { font-size: 14px; }
+.slide .tile-value { font-size: 40px; letter-spacing: -1px; }
+.slide .hbar-row { font-size: 16px; grid-template-columns: 150px 1fr 80px; padding: 8px 0; }
+.slide .hbar-track { height: 24px; }
+.slide .notice { margin: 0; font-size: 16px; }
+
+/* ── T13 타임라인 ── */
+.timeline { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: relative; padding-top: 6px; }
+.timeline::before { content: ""; position: absolute; left: 0; right: 0; top: 13px; height: 2px; background: var(--hairline-strong); }
+.tl-stage { position: relative; padding: 36px var(--s-lg) 0 0; }
+.tl-stage::before { content: ""; position: absolute; left: 0; top: 0; width: 14px; height: 14px; border-radius: var(--r-full); background: var(--ink); box-shadow: 0 0 0 4px var(--canvas); }
+.tl-stage.hl::before { background: var(--primary); }
+.tl-stage.off::before { background: var(--canvas); border: 2px solid var(--hairline-strong); }
+.tl-stage b { display: block; font-weight: 500; font-size: 20px; }
+.tl-stage .step { display: block; margin-bottom: 2px; }
+.tl-stage p { font-size: 15px; color: var(--ink-mute); margin-top: var(--s-xs); }
+
+/* ── T15·T16 표 ── */
+.slide th { font-size: 14px; padding: var(--s-md) var(--s-lg); }
+.slide td { font-size: 18px; padding: 14px var(--s-lg); white-space: normal; }
+.slide td .cell-sub { font-size: 14px; }
+.slide tr.is-selected td { background: var(--canvas-soft); font-weight: 500; }
+.slide tr.is-selected td:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.slide tr.is-selected td:last-child { border-radius: 0 var(--r-md) var(--r-md) 0; }
+.mark { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-full); background: var(--ink); color: #fff; font-size: 13px; line-height: 1; }
+.mark.partial { background: var(--canvas); color: var(--ink-mute); border: 1px solid var(--hairline-strong); }
+
+/* ── T17 시연 영상 ── */
+.video { align-self: start; width: 100%; aspect-ratio: 16 / 9; background: var(--canvas-night); border-radius: var(--r-lg); box-shadow: var(--shadow-2); display: grid; place-items: center; overflow: hidden; color: var(--ink-faint); font-size: 16px; }
+.video video { width: 100%; height: 100%; display: block; }
+.play { width: 72px; height: 72px; border-radius: var(--r-full); background: var(--primary); display: grid; place-items: center; margin: 0 auto var(--s-md); }
+.play::before { content: ""; border-left: 22px solid var(--ink); border-top: 14px solid transparent; border-bottom: 14px solid transparent; margin-left: 6px; }
+
+/* ── 템플릿 인덱스 ── */
+.t-index { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: column; grid-template-rows: repeat(9, auto); column-gap: 56px; }
+.t-index a { display: grid; grid-template-columns: 48px 1fr auto; gap: var(--s-lg); align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--hairline-cool); text-decoration: none; font-size: 18px; }
+.t-index a:hover { background: var(--canvas-soft); }
+.t-index a span:last-child { font-size: 14px; color: var(--ink-mute); font-variant-numeric: tabular-nums; }
+
+/* ── 한눈에 보기 (G 키) ── */
+body.overview { overflow: auto; }
+body.overview .deck { position: static; width: auto; height: auto; transform: none !important; display: flex; flex-wrap: wrap; gap: 20px; padding: 32px; }
+body.overview .slide { position: relative; display: flex; zoom: 0.23; cursor: pointer; box-shadow: var(--shadow-1); outline: 4px solid transparent; }
+body.overview .slide.is-active { outline-color: var(--primary); }
+body.overview .slide * { pointer-events: none; }
+
+/* ── 인쇄 / PDF 저장: 슬라이드 한 장 = 한 페이지 ── */
+@page { size: 1280px 720px; margin: 0; }
+@media print {
+  html, body { height: auto; }
+  body.deck-body { overflow: visible; background: none; }
+  .deck { position: static; width: auto; height: auto; transform: none !important; display: block; padding: 0; }
+  .slide, body.overview .slide { position: relative; display: flex; zoom: 1; box-shadow: none; outline: 0; break-after: page; break-inside: avoid; }
+  .t-tag { display: none; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
