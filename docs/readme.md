@@ -19,6 +19,7 @@
 | | [final_strategy_coupon_costs.md](final_strategy_coupon_costs.md) | 쿠폰 요청당 예상 비용 추정과 Simulator 게시본 연결 |
 | | [final_strategy_cost_reserve_v2.md](final_strategy_cost_reserve_v2.md) | V2 고객별 비용과 예비비 검증 |
 | | [final_strategy_exact_optimality.md](final_strategy_exact_optimality.md) | MILP·Greedy의 정확 최적성 검증 |
+| | [retention_model_impact_validation.md](retention_model_impact_validation.md) | Retention 교체 전후 B01의 위험군과 발송 대상 검증 |
 | | [final_strategy_policy_comparison.md](final_strategy_policy_comparison.md) | H0 기준 정책 비교 |
 | | [final_strategy_policy_sensitivity.md](final_strategy_policy_sensitivity.md) | 전략 민감도와 선정 안정성 |
 | | [final_strategy_policy_value.md](final_strategy_policy_value.md) | 고정 로그 정책 평가 |
