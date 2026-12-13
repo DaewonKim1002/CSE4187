@@ -2,53 +2,80 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<title>전체 프로젝트 파이프라인 (추상화)</title>
+<title>전체 프로젝트 구조 (추상화)</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="../styles.css">
 <link rel="stylesheet" href="diagram.css">
+<style>
+  .dg .node.in { padding: 14px 16px; }
+  .dg .node.in b { font-size: 16px; }
+  .dg .node b small { font-size: 13px; font-weight: 400; color: var(--ink-mute); }
+  .dg .node.dark b small { color: var(--ink-faint); }
+  .dg .node.life { border: 1.5px solid var(--primary); padding: 12px 16px; }
+  .dg .node.life .tag { margin-bottom: 4px; color: var(--ink); }
+</style>
 </head>
 <body>
-<!-- 결과요약서의 "KIT 시스템 아키텍처 · 데이터 파이프라인" 그림을 발표용으로 줄인 것 -->
+<!-- 공개 데이터 3종 → 시뮬레이터 2종 → 행동 로그 · Feature Store → 세 모델 → 최종 전략 ↔ 실시간 시뮬레이터, 대시보드 -->
 <div class="dg" style="width:1136px;height:461px">
   <svg viewBox="0 0 1136 461">
-    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
-    <path d="M150 183 H184" marker-end="url(#a)"/>
-    <path d="M376 102 H410" marker-end="url(#a)"/>
-    <path d="M502 176 V188" marker-end="url(#a)"/>
-    <path d="M592 264 L626 78" marker-end="url(#a)"/>
-    <path d="M592 264 L626 186" marker-end="url(#a)"/>
-    <path d="M592 264 L626 288" marker-end="url(#a)"/>
-    <path d="M848 75 H882" marker-end="url(#a)"/>
-    <path d="M848 183 H882" marker-end="url(#a)"/>
-    <path d="M848 291 H882" marker-end="url(#a)"/>
-    <path d="M1010 338 V370" marker-end="url(#a)"/>
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker>
+    </defs>
+    <!-- 공개 데이터 → 두 시뮬레이터 (교차) -->
+    <path d="M194 92 L242 92" marker-end="url(#a)"/>
+    <path d="M194 104 L242 238" marker-end="url(#a)"/>
+    <path d="M194 214 L242 118" marker-end="url(#a)"/>
+    <path d="M194 226 L242 262" marker-end="url(#a)"/>
+    <!-- Amazon Review → 행동 log (위로 돌아감) -->
+    <path d="M24 342 H10 V12 H580 V34" marker-end="url(#a)"/>
+    <!-- 학습용 시뮬레이터 → 행동 log → Feature Store -->
+    <path d="M444 101 H488" marker-end="url(#a)"/>
+    <path d="M580 160 V174" marker-end="url(#a)"/>
+    <!-- Feature Store → 세 모델 -->
+    <path d="M670 231 H690 V76 H714" marker-end="url(#a)"/>
+    <path d="M690 176 H714" marker-end="url(#a)"/>
+    <path d="M690 231 V276 H714" marker-end="url(#a)"/>
+    <!-- 세 모델 → 최종 전략 -->
+    <path d="M906 76 H926 V276 H906"/>
+    <path d="M926 176 H948" marker-end="url(#a)"/>
+    <!-- 최종 전략 ↔ 실시간 반응 시뮬레이터 -->
+    <path d="M990 318 V352 H344 V318" marker-start="url(#a)" marker-end="url(#a)"/>
+    <!-- 최종 전략 → 대시보드 -->
+    <path d="M1080 316 V374" marker-end="url(#a)"/>
   </svg>
 
-  <div class="abs node soft" style="left:0;top:28px;width:150px;height:310px;padding:16px">
-    <span class="num">입력</span><b>공개<br>이커머스 로그</b><span>REES46<br>Tianchi O2O<br>Amazon Reviews<br>Olist</span>
+  <div class="abs node soft in" style="left:24px;top:36px;width:170px;height:120px">
+    <b>REES46 이커머스<br><small>메인 데이터</small></b><span>조회 · 장바구니 · 구매로<br>방문과 구매 행동 학습</span>
+  </div>
+  <div class="abs node soft in" style="left:24px;top:176px;width:170px;height:90px">
+    <b>Tianchi<br><small>쿠폰 전용 데이터</small></b><span>쿠폰 수령 · 사용 반응</span>
+  </div>
+  <div class="abs node soft in" style="left:24px;top:300px;width:170px;height:84px">
+    <b>Amazon Review<br><small>리뷰 전용 데이터</small></b><span>구매 후 리뷰 패턴</span>
   </div>
 
-  <div class="abs node dark" style="left:186px;top:28px;width:190px;height:310px">
-    <span class="num">01</span><b>고객 행동<br>시뮬레이터</b><span>실데이터로 학습한<br>행동 정책 · 재방문</span><span style="margin-top:12px">20,000명 · 104주<br>1:1 무작위 쿠폰 실험</span>
+  <div class="abs node" style="left:244px;top:36px;width:200px;height:140px">
+    <b>학습용 고객<br>시뮬레이터</b><span>고객별 쿠폰 발급 X<br>쿠폰은 무작위 배정<br>20,000명 · 104주</span>
+  </div>
+  <div class="abs node dark" style="left:244px;top:190px;width:200px;height:126px">
+    <b>실시간 반응<br>고객 시뮬레이터</b><span>고객별 쿠폰 발급 O<br>평가 고객 50,000명<br>5개 전략 비교</span>
   </div>
 
-  <div class="abs node" style="left:412px;top:28px;width:180px;height:148px"><b>원시 원장</b><span>7개 테이블<br>6종 이벤트</span></div>
-  <div class="abs node" style="left:412px;top:190px;width:180px;height:148px"><b>Feature Store</b><span>주간 피처 39개<br>창 4 · 8 · 13주</span></div>
+  <div class="abs node life" style="left:490px;top:36px;width:180px;height:124px"><span class="tag green">고객 Lifecycle 실행</span><b>고객별 행동 log</b><span>가입 → 재방문 판정 →<br>방문 → 구매 · 4주 루프</span></div>
+  <div class="abs node" style="left:490px;top:176px;width:180px;height:110px"><b>Feature Store</b><span>주 단위 고객 피처<br>창 4 · 8 · 13주</span></div>
 
-  <div class="abs node" style="left:628px;top:28px;width:220px;height:94px"><span class="num">02</span><b>Retention</b><span>4주 미방문 확률</span></div>
-  <div class="abs node" style="left:628px;top:136px;width:220px;height:94px"><span class="num">03</span><b>Uplift</b><span>쿠폰의 구매확률 증분</span></div>
-  <div class="abs node" style="left:628px;top:244px;width:220px;height:94px"><span class="num">04</span><b>CLV</b><span>52주 예상 결제액</span></div>
+  <div class="abs node" style="left:716px;top:36px;width:190px;height:80px"><b>Retention</b><span>4주 미방문 확률</span></div>
+  <div class="abs node" style="left:716px;top:136px;width:190px;height:80px"><b>Uplift</b><span>쿠폰의 구매 확률 증분</span></div>
+  <div class="abs node" style="left:716px;top:236px;width:190px;height:80px"><b>CLV</b><span>52주 · 4주 예상 결제액</span></div>
 
-  <div class="abs node dark" style="left:884px;top:28px;width:252px;height:310px">
-    <span class="num">05</span><b>최종 전략</b><span>고객 세그먼테이션<br>예산 최적화 (Greedy · MILP)<br>예산별 What-if</span><span style="margin-top:12px">5군 전략 비교 실험</span>
+  <div class="abs node dark" style="left:950px;top:36px;width:186px;height:280px;padding:16px 18px">
+    <b>최종 전략</b><span>고객 세그먼테이션<br>마케팅 비용 예측<br>예산 최적화<br>(Greedy · MILP)<br>예산별 What-if</span><span style="margin-top:12px">고른 고객에게 쿠폰 발송<br>반응을 다시 관측</span>
   </div>
 
-  <div class="abs node soft" style="left:0;top:372px;width:848px;height:70px;padding:0 20px;flex-direction:row;align-items:center;justify-content:flex-start;gap:16px">
-    <b style="font-size:16px">공통 기반</b><span>주 단위 데이터 계약 · pytest 계약 검사 · GitHub Actions End-to-End smoke test</span>
-  </div>
-  <div class="abs node" style="left:884px;top:372px;width:252px;height:70px;padding:0 20px;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px">
-    <span class="num">06</span><b style="font-size:16px">결과 리포트 · 대시보드</b>
-  </div>
+  <div class="abs note" style="left:667px;top:352px">쿠폰 발송 · 반응 관측</div>
+
+  <div class="abs node" style="left:970px;top:376px;width:166px;height:64px;padding:0 16px"><b style="font-size:16px">최종 대시보드</b><span>Streamlit · 8개 탭</span></div>
 </div>
 </body>
 </html>
