@@ -1,24 +1,20 @@
 # 세부 파이프라인과 시뮬레이터 EDA
 
-저장소 루트 [README](../README.md)의 전체 구조를 단계별로 나눠 본 그림이다. 그림 원본(HTML)은 [dashboard/presentation/diagrams/](../dashboard/presentation/diagrams/)에 있다.
+저장소 루트 [README](../README.md)의 전체 구조를 단계별로 자세히 나눈 그림이다.
 
 ## 1. 시뮬레이터: 원천 데이터에서 고객 만들기
 
-REES46 행동 로그에서 구매 단계별 고객 비율(Home Group), 행동 함수(IRL), 페르소나(GRU 임베딩 + K-means)를 학습한다. Tianchi O2O에서는 쿠폰 반응 유형(ST · P · SD · LC)을 얻는다. 시뮬레이터는 이 넷을 조합해 고객을 만든다.
+REES46 행동 로그에서 구매 단계별 고객 비율(Home Group), 행동 함수(IRL), 페르소나(Masked GRU 48차원 임베딩 + K-means)를 학습한다. Tianchi O2O에서는 두 데이터의 공통 피처로 군집별 구매 확률(p0, p1)을 구하고, 페르소나별 쿠폰 반응 유형(ST · P · SD · LC)을 정한다. 시뮬레이터는 이것들을 조합해 고객을 만든다.
 
-![시뮬레이터 구조](../dashboard/presentation/SimulatorDiagram_abstract.png)
-
-두 데이터를 이어 페르소나별 쿠폰 반응 확률을 정하는 과정:
-
-![페르소나와 쿠폰 반응](../dashboard/presentation/PersonaPipeline_abstract.png)
+![시뮬레이터 구조](../dashboard/presentation/SimulatorDiagram.png)
 
 자세한 설명: [simulator/README.md](../simulator/README.md)
 
 ## 2. 고객 Lifecycle
 
-가입한 고객은 4주마다 재방문 판정 → 방문 계획 → 구매 세션 × N → 마무리를 반복한다. 고객별 행동 log는 이 루프가 만든다.
+가입한 고객은 4주 루프를 반복한다. 재방문 확률(재방문 GLM + 쿠폰 효과)로 재방문을 판정하고, 재방문하면 방문 횟수와 일정을 정해 그만큼 구매 세션을 만든다. 세션 안에서는 상태를 요약해 행동 함수로 다음 행동을 고르고, 장바구니 · 주문 · 쿠폰 · 리뷰를 기록한다. 루프 끝에 리뷰를 쓰고 오래된 장바구니를 만료한다.
 
-![고객 Lifecycle](../dashboard/presentation/SimulatorLifeCycleDiagram_abstract.png)
+![고객 Lifecycle](../dashboard/presentation/SimulatorLifeCycleDiagram.png)
 
 ## 3. 최종 전략
 
