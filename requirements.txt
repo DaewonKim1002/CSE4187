@@ -1,4 +1,4 @@
-# Dependencies of the whole project: Simulator, Uplift, Retention, CLV and Final Strategy. Python 3.12.
+# Dependencies of the whole project: Simulator, Uplift, Retention, CLV, Final Strategy and the dashboard. Python 3.12.
 # Install from the repository root, with the exact versions of requirements-lock.txt:
 #   python -m pip install -r requirements.txt -c requirements-lock.txt
 # Add libraries here only. Modules do not keep their own requirements files.
@@ -26,6 +26,8 @@ optuna>=4,<5           # retention
 shap>=0.46,<1          # retention
 matplotlib>=3.9,<4     # retention and final_strategy plots
 PyYAML>=6,<7
+streamlit>=1.68,<2     # dashboard/app.py
+altair>=6,<7           # dashboard charts (streamlit also installs it)
 pytest>=8,<10
 
 # Optional: the final_strategy HiGHS backend is installed separately from

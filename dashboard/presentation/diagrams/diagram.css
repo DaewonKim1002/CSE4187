@@ -1,4 +1,4 @@
-/* 발표용 추상화 다이어그램 공통 스타일. 토큰은 ../../styles.css (dashboard/DESIGN.md). */
+/* 발표용 추상화 다이어그램 공통 스타일. 토큰은 ../styles.css (dashboard/DESIGN.md). */
 body { margin: 0; background: var(--canvas); overflow: hidden; }
 .dg { position: relative; font-size: 14px; line-height: 1.4; }
 .dg svg { position: absolute; inset: 0; pointer-events: none; }

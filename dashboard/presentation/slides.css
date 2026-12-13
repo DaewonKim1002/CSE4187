@@ -1,6 +1,6 @@
 /* 최종발표 슬라이드 템플릿.
    토큰과 기본 컴포넌트(.card .tile .pill .hbar-* .notice .code-block table)는
-   ../styles.css (dashboard/DESIGN.md) 것을 그대로 쓰고, 여기에는 1280×720 슬라이드
+   styles.css (dashboard/DESIGN.md) 것을 그대로 쓰고, 여기에는 1280×720 슬라이드
    캔버스와 슬라이드 전용 레이아웃만 둔다. */
 
 html, body { height: 100%; }
