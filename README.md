@@ -293,11 +293,12 @@ python src/main.py --mode optimize --resume --budget <총예산>
 
 ### Docker
 
-Docker와 Docker Compose가 있으면 [설치](#설치) 없이 저장소 루트에서 한 줄로 전체를 실행한다. 컨테이너 안에서 `python src/main.py --mode all --resume`을 실행하고, 끝나면 종료한다.
+Docker와 Docker Compose가 있으면 [설치](#설치) 없이 저장소 루트에서 한 줄로 전체를 실행한다. `pipeline` 컨테이너는 `python src/main.py --mode all --resume`을 실행하고 끝나면 종료한다. 함께 뜨는 `dashboard`([대시보드](#대시보드))는 Ctrl+C로 멈출 때까지 떠 있다.
 
 ```bash
 docker-compose up            # Compose v2: docker compose up
 docker-compose up --build    # 코드를 바꾼 뒤 이미지를 다시 만들 때
+docker-compose up dashboard  # 대시보드만
 ```
 
 - 결과는 컨테이너가 아니라 **저장소 폴더**에 남는다(`data/`, `models/`, `results/`, `retention/artifacts/`, `uplift/artifacts/`). 파일 위치는 [결과 파일](#결과-파일)과 같다.
@@ -343,90 +344,27 @@ sudo chown -R "$(id -u):$(id -g)" data models results retention/artifacts uplift
 <summary>이미지 구성</summary>
 
 - [Dockerfile](Dockerfile): Python 3.12.3 이미지에 [설치](#설치)와 같은 명령으로 라이브러리를 설치하고, 시스템 패키지는 LightGBM이 쓰는 OpenMP 런타임(`libgomp1`)만 더한다. 이미지는 첫 실행에서 만든다.
-- [docker-compose.yml](docker-compose.yml): 서비스는 `pipeline` 하나다. 여섯 단계(예산 항목이 없으면 다섯 단계)가 끝나면 종료한다. 설정 폴더는 읽기 전용으로 연결한다.
+- [docker-compose.yml](docker-compose.yml): 서비스는 `pipeline`과 `dashboard` 둘이다. `pipeline`은 여섯 단계(예산 항목이 없으면 다섯 단계)가 끝나면 종료하고 `dashboard`는 계속 떠 있다([대시보드](#대시보드)). 설정 폴더는 읽기 전용으로 연결한다.
 - 예산 계획이 읽는 정책과 비용 모형(`final_strategy/artifacts/`에서 Git이 추적하는 파일)은 이미지에 들어 있다.
 - CI의 `docker` 작업은 300명에 Retention 탐색 횟수도 줄여 실행하고, 예산 계획은 실행하지 않는다.
 
 </details>
 
-#### 대시보드 추가
+#### 대시보드
 
-과제의 통합 대시보드(http://localhost:8501)는 아직 없다. 대시보드 담당자는 앱이 준비되면 아래 세 가지를 한다.
+통합 대시보드는 [dashboard/app.py](dashboard/app.py)(Streamlit)이고 http://localhost:8501 에 뜬다. `docker-compose up`이 `pipeline`과 함께 `dashboard` 서비스를 띄운다.
 
-1. **라이브러리 추가**: 고른 라이브러리(Streamlit, Dash, Gradio 중 하나)를 루트 [requirements.txt](requirements.txt)에 넣고, 깨끗한 가상환경에 설치해 확인한 버전을 [requirements-lock.txt](requirements-lock.txt)에 적는다([규칙](#규칙)). 이미지는 이 두 파일로만 설치하므로 Dockerfile은 바꾸지 않는다.
-2. **앱 위치**: 앱을 `dashboard/`에 두고, `results/`(필요하면 `models/`)의 파일을 읽게 한다. 컨테이너는 저장소 루트(`/app`)에서 실행되므로 경로는 `results/uplift_predictions.csv`처럼 루트 기준으로 쓴다.
-3. **서비스 추가**: 아래 블록 중 하나를 `docker-compose.yml`의 `services:` 아래에 `pipeline`과 같은 들여쓰기로 붙인다. 그러면 `docker-compose up` 한 번으로 파이프라인이 끝난 뒤 대시보드가 뜬다.
+- 데이터는 이 파이프라인의 출력이 아니라 Release [`final-strategy-datasets-v1`](https://github.com/DaewonKim1002/CSE4187/releases/tag/final-strategy-datasets-v1)의 Final Strategy V2 공식 실험 결과다(FINAL-EVAL 50,000명, 5개 블록 × 5개 군). 그래서 `pipeline`이 끝나기를 기다리지 않는다.
+- [src/dashboard_data.py](src/dashboard_data.py)가 필요한 파일을 받아 SHA-256을 확인하고 `results/dashboard/`에 둔다. 이미 확인된 파일은 다시 받지 않는다. 폴더와 주소는 `config/config.yaml`의 `dashboard` 섹션에 있다.
+- 실제 CLV는 같은 고객의 쿠폰 미발송 Baseline 52주 매출(`clv_labels.parquet`의 `future_revenue_12m`)이다.
+- 화면 오른쪽 위의 새로고침 버튼을 눌러야 파일을 다시 읽는다. 발송 기능과는 연결되어 있지 않다.
 
-블록에 대해 알아 둘 점:
+컨테이너 없이 띄우려면 저장소 루트에서 다음을 실행한다.
 
-- 파이프라인과 같은 Dockerfile로 만든 이미지(`build: .`)로 실행하고, `pipeline`이 성공해 끝난 뒤 시작한다.
-- `results/`를 읽기 전용으로 연결하고 8501 포트를 연다. `models/`도 필요하면 `volumes`에 `- ./models:/app/models:ro`를 더한다.
-- 컨테이너 밖에서 접속하려면 서버가 `0.0.0.0`에서 받아야 해서 주소를 함께 준다.
-- 각 라이브러리 문서의 실행 방법을 옮긴 예시이고, 이 저장소에서 실행해 보지는 않았다. 앱 파일 이름 `dashboard/app.py`는 예로 든 것이다.
-
-<details>
-<summary>Streamlit</summary>
-
-```yaml
-  dashboard:
-    build: .
-    command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
-    ports:
-      - "8501:8501"
-    volumes:
-      - ./results:/app/results:ro
-    depends_on:
-      pipeline:
-        condition: service_completed_successfully
+```bash
+python src/dashboard_data.py
+streamlit run dashboard/app.py --theme.base=light --theme.primaryColor=#3ecf8e
 ```
-
-</details>
-
-<details>
-<summary>Dash</summary>
-
-앱은 `app.run()`으로 서버를 시작한다. 주소와 포트를 인자로 주지 않으면 환경 변수 `HOST`, `PORT`를 읽는다.
-
-```yaml
-  dashboard:
-    build: .
-    command: ["python", "dashboard/app.py"]
-    environment:
-      HOST: "0.0.0.0"
-      PORT: "8501"
-    ports:
-      - "8501:8501"
-    volumes:
-      - ./results:/app/results:ro
-    depends_on:
-      pipeline:
-        condition: service_completed_successfully
-```
-
-</details>
-
-<details>
-<summary>Gradio</summary>
-
-앱은 `demo.launch()`로 서버를 시작한다. 주소와 포트를 인자로 주지 않으면 환경 변수 `GRADIO_SERVER_NAME`, `GRADIO_SERVER_PORT`를 읽는다.
-
-```yaml
-  dashboard:
-    build: .
-    command: ["python", "dashboard/app.py"]
-    environment:
-      GRADIO_SERVER_NAME: "0.0.0.0"
-      GRADIO_SERVER_PORT: "8501"
-    ports:
-      - "8501:8501"
-    volumes:
-      - ./results:/app/results:ro
-    depends_on:
-      pipeline:
-        condition: service_completed_successfully
-```
-
-</details>
 
 ### 시뮬레이터
 

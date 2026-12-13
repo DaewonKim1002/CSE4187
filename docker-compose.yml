@@ -19,4 +19,22 @@ services:
       - ./retention/artifacts:/app/retention/artifacts
       - ./uplift/artifacts:/app/uplift/artifacts
 
-  # The dashboard service goes here when it is ready (README "대시보드 추가").
+  # Dashboard on http://localhost:8501 (README "대시보드"). It shows the Final Strategy V2 release
+  # results, not this pipeline's outputs, so it does not wait for pipeline. On start it downloads the
+  # release files it lacks into results/dashboard (dashboard.data_dir) and checks their SHA-256; if
+  # that fails the app still starts and says which files are missing.
+  dashboard:
+    build: .
+    command:
+      - sh
+      - -c
+      - >-
+        python src/dashboard_data.py;
+        exec streamlit run dashboard/app.py --server.port=8501 --server.address=0.0.0.0
+        --server.headless=true --browser.gatherUsageStats=false
+        --theme.base=light --theme.primaryColor=#3ecf8e
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./config:/app/config:ro
+      - ./results:/app/results

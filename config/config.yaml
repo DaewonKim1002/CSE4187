@@ -34,6 +34,10 @@ optimize:                          # python src/main.py --mode optimize. 학습�
                                    # 예산 항목이 모두 없고 --budget도 없으면 --mode all은 optimize를 빼고 실행한다
   # budget: "50000000"             # 총예산을 직접 정할 때(표시 단위 500,000). budget_per_customer보다 우선한다
 
+dashboard:                         # 통합 대시보드. python src/dashboard_data.py로 받고 streamlit run dashboard/app.py로 띄운다
+  data_dir: results/dashboard      # Release에서 받은 Final Strategy V2 고객별 결과와 Baseline 실제 52주 매출
+  release_url: https://github.com/DaewonKim1002/CSE4187/releases/download/final-strategy-datasets-v1
+
 outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
   models_dir: models               # models/<모듈>/<모델 버전>/
   results_dir: results             # 예측 CSV, 지표, 그림

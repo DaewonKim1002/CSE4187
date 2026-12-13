@@ -1,0 +1,129 @@
+/* Streamlit theme for dashboard/app.py. Tokens come from dashboard/DESIGN.md:
+   white canvas, near-black ink, emerald used sparingly, 6px buttons, 12px cards. */
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
+
+/* Inter restricted to digits and numeric punctuation, so numbers keep their face
+   while all other text falls through to Pretendard. */
+@font-face {
+  font-family: 'Numeric';
+  src: local('Inter'), url('https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0030-0039, U+0025, U+002B-002E, U+2212;
+}
+
+:root {
+  --primary: #3ecf8e;
+  --primary-deep: #24b47e;
+  --ink: #171717;
+  --ink-mute: #707070;
+  --ink-mute-2: #9a9a9a;
+  --ink-faint: #b2b2b2;
+  --canvas: #ffffff;
+  --canvas-soft: #fafafa;
+  --canvas-night: #1c1c1c;
+  --hairline: #dfdfdf;
+  --hairline-strong: #c7c7c7;
+  --hairline-cool: #ededed;
+  --hairline-cool-3: #d4d4d4;
+  --accent-tomato: #ff2201;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-full: 9999px;
+  --s-xs: 4px; --s-sm: 8px; --s-md: 12px; --s-lg: 16px; --s-xl: 24px; --s-xxl: 32px; --s-huge: 64px;
+  --font: 'Numeric', 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --shadow-1: 0 1px 3px rgba(0,0,0,0.06);
+}
+
+/* ---- Streamlit chrome ---- */
+html, body, [class*="st-"], .stApp, button, input, textarea, select { font-family: var(--font); }
+.stApp { background: var(--canvas); color: var(--ink); -webkit-font-smoothing: antialiased; }
+[data-testid="stHeader"] { background: transparent; height: 0; }
+[data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu, footer { display: none; }
+[data-testid="stMainBlockContainer"], .block-container { max-width: 1280px; padding: 0 var(--s-xl) var(--s-huge); }
+[data-testid="stVerticalBlock"] { gap: var(--s-lg); }
+code { font-family: var(--mono); font-size: 0.9em; color: var(--ink); background: var(--canvas-soft); }
+
+/* Tabs: underline style on a hairline, active tab in ink */
+[data-testid="stTabs"] [data-baseweb="tab-list"] { gap: var(--s-xl); border-bottom: 1px solid var(--hairline-cool); }
+[data-testid="stTabs"] [data-baseweb="tab"] { height: 44px; padding: 0; background: transparent; }
+[data-testid="stTabs"] [data-baseweb="tab"] p { font-size: 14px; font-weight: 500; color: var(--ink-mute); }
+[data-testid="stTabs"] [aria-selected="true"] p { color: var(--ink); }
+[data-testid="stTabs"] [data-baseweb="tab-highlight"] { background: var(--ink); height: 2px; }
+[data-testid="stTabs"] [data-baseweb="tab-border"] { display: none; }
+[data-testid="stTabs"] [data-baseweb="tab-panel"] { padding-top: var(--s-xl); }
+
+/* Buttons: square-ish 6px, emerald with near-black text for the one primary action */
+.stButton > button, .stDownloadButton > button {
+  border-radius: var(--r-sm); font-size: 14px; font-weight: 500; min-height: 36px; padding: 8px 16px;
+  border: 1px solid var(--hairline-strong); background: var(--canvas); color: var(--ink); box-shadow: none;
+}
+.stButton > button:hover { background: var(--canvas-soft); border-color: var(--hairline-strong); color: var(--ink); }
+.stButton > button[kind="primary"] { background: var(--primary); border-color: var(--primary); color: var(--ink); }
+.stButton > button[kind="primary"]:hover { background: var(--primary-deep); border-color: var(--primary-deep); color: var(--ink); }
+.stButton > button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* Inputs */
+[data-baseweb="select"] > div, [data-baseweb="input"] > div { border-radius: var(--r-sm); border-color: var(--hairline); background: var(--canvas); }
+[data-testid="stWidgetLabel"] p { font-size: 13px; color: var(--ink-mute); }
+[data-baseweb="tag"] { border-radius: var(--r-xs); background: var(--canvas-soft); color: var(--ink); }
+[data-testid="stSegmentedControl"] button { border-radius: var(--r-sm); }
+
+/* Data frames sit in a card frame */
+[data-testid="stDataFrame"] { border: 1px solid var(--hairline); border-radius: var(--r-md); }
+
+/* Cards: containers created with key="card-..." in app.py */
+[class*="st-key-card-"] {
+  border: 1px solid var(--hairline); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1); padding: var(--s-xl) var(--s-xl) var(--s-lg); background: var(--canvas);
+}
+
+/* ---- Page components (markup from app.py) ---- */
+.st-key-topbar { border-bottom: 1px solid var(--hairline-cool); padding: var(--s-md) 0; }
+.topbar { display: flex; align-items: center; gap: var(--s-md); }
+.brand { display: flex; align-items: center; gap: var(--s-sm); font-weight: 500; font-size: 18px; white-space: nowrap; }
+.brand-dot { width: 10px; height: 10px; border-radius: var(--r-full); background: var(--primary); }
+.topbar-meta { font-size: 13px; color: var(--ink-mute); }
+
+.hero { padding: var(--s-xxl) 0 var(--s-sm); }
+.hero h1 { font-family: var(--font); font-size: 48px; font-weight: 500; line-height: 1.1; letter-spacing: -1.44px; margin: var(--s-lg) 0 var(--s-md); padding: 0; color: var(--ink); }
+.lead { font-size: 18px; line-height: 1.55; color: var(--ink-mute); max-width: 760px; margin: 0; }
+.pill-row { display: flex; flex-wrap: wrap; gap: var(--s-sm); }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.45; padding: 2px var(--s-sm); border-radius: var(--r-full); background: var(--canvas-soft); border: 1px solid var(--hairline-cool); color: var(--ink); white-space: nowrap; }
+.pill.green { background: var(--primary); border-color: var(--primary); }
+
+.section-head { margin: var(--s-sm) 0 var(--s-xs); }
+.section-head h2 { font-family: var(--font); font-size: 36px; font-weight: 500; line-height: 1.15; letter-spacing: -0.72px; margin: 0 0 var(--s-sm); padding: 0; color: var(--ink); }
+.section-head p { color: var(--ink-mute); margin: 0; max-width: 760px; font-size: 16px; }
+.card-title { font-size: 18px; font-weight: 500; line-height: 1.4; margin: 0; color: var(--ink); }
+.card-sub { font-size: 13px; line-height: 1.45; color: var(--ink-mute); margin: var(--s-xs) 0 var(--s-md); }
+
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s-xl); }
+.tile { border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: var(--s-xl); min-width: 0; background: var(--canvas); }
+.tile.dark { background: var(--canvas-night); border-color: var(--canvas-night); color: #fff; }
+.tile-label { font-size: 13px; color: var(--ink-mute); }
+.tile-value { font-size: 28px; font-weight: 500; line-height: 1.2; letter-spacing: -0.42px; margin: var(--s-sm) 0 var(--s-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tile-note { font-size: 12px; color: var(--ink-mute); }
+.tile.dark .tile-label, .tile.dark .tile-note { color: var(--ink-faint); }
+
+.notice { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas-soft); padding: var(--s-lg) var(--s-xl); font-size: 14px; line-height: 1.55; }
+.notice b { font-weight: 500; }
+
+.dtable-wrap { overflow-x: auto; }
+table.dtable { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.dtable th { font-weight: 500; font-size: 12px; color: var(--ink-mute); text-align: left; padding: var(--s-sm) var(--s-md); border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+table.dtable td { padding: var(--s-md); border-bottom: 1px solid var(--hairline-cool); white-space: nowrap; color: var(--ink); }
+table.dtable tr:last-child td { border-bottom: 0; }
+table.dtable .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.dtable tr.hl td { background: var(--canvas-soft); }
+table.dtable .sub { display: block; font-size: 12px; color: var(--ink-mute); }
+.muted { color: var(--ink-mute-2); }
+
+.footer { margin-top: var(--s-huge); padding: var(--s-xxl) 0; border-top: 1px solid var(--hairline-cool); color: var(--ink-mute); font-size: 13px; line-height: 1.45; }
+.footer p { margin: 0 0 var(--s-xs); }
+
+@media (max-width: 1023px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 767px) {
+  .hero h1 { font-size: 36px; letter-spacing: -0.72px; }
+  .section-head h2 { font-size: 28px; letter-spacing: -0.42px; }
+  .tiles { grid-template-columns: 1fr; }
+}

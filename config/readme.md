@@ -24,6 +24,7 @@ python -m clv run         --config config/config.yaml
 | `uplift` | `uplift.train` | 피처 묶음, 분할 seed와 평가 비율, 출력 폴더, base model과 H-learner 하이퍼파라미터 |
 | `retention` | `retention train`, `retention experiment` | 타깃과 정책 조건, 보정, 모니터링 임계값, 탐색 횟수와 신경망 크기, 출력 폴더 |
 | `clv` | `clv train`, `clv run` | 학습 모집단, 피처 묶음, 분할 비율, BG/NBD와 XGBoost 설정, 모델 선택 규칙 |
+| `dashboard` | `src/dashboard_data.py`, `dashboard/app.py` | 대시보드 데이터 폴더(`data_dir`)와 받을 Release 주소(`release_url`). 모르는 항목이 있으면 멈추고 `--data-dir`, `--release-url`이 우선한다 |
 
 - 모든 모듈이 `data`의 같은 실행을 읽는다. 시뮬레이터로 만든 데이터를 `data/dataset`, `data/features`에 두거나 두 경로를
   바꾼다.
