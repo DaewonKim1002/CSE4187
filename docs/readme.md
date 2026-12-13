@@ -1,9 +1,11 @@
 # 개발 문서
 
-파일 이름은 `<영역>_<주제>.md`로 짓는다. 실행 방법과 전체 구조는 저장소 루트의 [README.md](../README.md)에 있다.
+파일 이름은 `<영역>_<주제>.md`로 짓는다. 전체 구조와 빠른 시작은 저장소 루트의 [README.md](../README.md)에 있다.
 
 | 영역 | 문서 | 내용 |
 |---|---|---|
+| 전체 | [pipeline.md](pipeline.md) | 세부 파이프라인 그림과 시뮬레이터 EDA |
+| | [run_guide.md](run_guide.md) | 설치, 설정, 실행 옵션, Docker, 대시보드 상세 |
 | 요구사항 | [request.md](request.md) | 요구사항 원문과 조정안 |
 | | [request_summary.md](request_summary.md) | 회의용 요약 |
 | | [project_wbs.md](project_wbs.md) | WBS와 업무 분장 |
