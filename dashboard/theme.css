@@ -82,11 +82,11 @@ code { font-family: var(--mono); font-size: 0.9em; color: var(--ink); background
 .topbar { display: flex; align-items: center; gap: var(--s-md); }
 .brand { display: flex; align-items: center; gap: var(--s-sm); font-weight: 500; font-size: 18px; white-space: nowrap; }
 .brand-dot { width: 10px; height: 10px; border-radius: var(--r-full); background: var(--primary); }
+.brand-logo { font-size: 20px; font-weight: 700; letter-spacing: -0.4px; color: var(--ink); }
+.brand-sub { font-size: 13px; font-weight: 400; color: var(--ink-mute); }
 .topbar-meta { font-size: 13px; color: var(--ink-mute); }
 
-.hero { padding: var(--s-xxl) 0 var(--s-sm); }
-.hero h1 { font-family: var(--font); font-size: 48px; font-weight: 500; line-height: 1.1; letter-spacing: -1.44px; margin: var(--s-lg) 0 var(--s-md); padding: 0; color: var(--ink); }
-.lead { font-size: 18px; line-height: 1.55; color: var(--ink-mute); max-width: 760px; margin: 0; }
+.hero { padding: var(--s-lg) 0 0; }
 .pill-row { display: flex; flex-wrap: wrap; gap: var(--s-sm); }
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.45; padding: 2px var(--s-sm); border-radius: var(--r-full); background: var(--canvas-soft); border: 1px solid var(--hairline-cool); color: var(--ink); white-space: nowrap; }
 .pill.green { background: var(--primary); border-color: var(--primary); }
@@ -123,7 +123,6 @@ table.dtable .sub { display: block; font-size: 12px; color: var(--ink-mute); }
 
 @media (max-width: 1023px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 767px) {
-  .hero h1 { font-size: 36px; letter-spacing: -0.72px; }
   .section-head h2 { font-size: 28px; letter-spacing: -0.42px; }
   .tiles { grid-template-columns: 1fr; }
 }

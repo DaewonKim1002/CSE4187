@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -156,6 +157,15 @@ def load_data(data_dir: str):
 SEOUL = ZoneInfo("Asia/Seoul")   # 컨테이너는 UTC라서 표시 시각을 서울로 고정한다
 
 
+SETTINGS = dict(D.DEFAULTS)   # main()이 config/config.yaml의 dashboard 섹션으로 바꾼다
+
+
+def per_arm(customers) -> str:
+    """군별 고객 수. 모든 군이 같으면 한 값, 다르면 범위로 적는다."""
+    counts = customers.groupby("arm_id").size()
+    return f"군별 {num(counts.iloc[0])}명" if counts.nunique() == 1 else f"군별 {num(counts.min())}~{num(counts.max())}명"
+
+
 def display_path(path) -> str:
     try:
         return str(Path(path).resolve().relative_to(D.ROOT))
@@ -174,7 +184,8 @@ def topbar(data, data_dir):
     with st.container(key="topbar", horizontal=True, vertical_alignment="center"):
         meta = (f"데이터 {esc(data.loaded_at.astimezone(SEOUL).strftime('%Y-%m-%d %H:%M'))} KST · {esc(shown)}"
                 if data else f"데이터 없음 · {esc(shown)}")
-        st.html(f'<div class="topbar"><span class="brand"><span class="brand-dot"></span>KIT 리텐션</span>'
+        st.html(f'<div class="topbar"><span class="brand"><span class="brand-dot"></span><span class="brand-logo">KIT!</span>'
+                f'<span class="brand-sub">Keep IN Touch</span></span>'
                 f'<span class="topbar-meta">{meta}</span></div>', width="stretch")
         if st.button("새로고침", type="primary", help="파일을 다시 읽습니다"):
             st.cache_data.clear()
@@ -182,15 +193,14 @@ def topbar(data, data_dir):
 
 
 def hero(data):
-    pills = ['<span class="pill green">공식 V2 실험</span>']
+    pills = ['<span class="pill green">최종 평가 실험</span>']
     if data:
         c = data.customers
         pills += [f'<span class="pill">고객 {num(len(c))}명</span>',
                   f'<span class="pill">{c.block_id.nunique()}개 블록 × {c.arm_id.nunique()}개 군</span>',
-                  '<span class="pill">관측 28일 · CLV 52주</span>', '<span class="pill">금액 단위 minor (0.01)</span>']
-    st.html(f'<div class="hero"><div class="pill-row">{"".join(pills)}</div><h1>리텐션 쿠폰 대시보드</h1>'
-            '<p class="lead">이탈 위험, 쿠폰 반응(Uplift), 고객 가치(CLV)로 쿠폰 대상과 예산을 정하고 '
-            '다섯 전략을 같은 고객 집단에서 비교한 결과입니다.</p></div>')
+                  '<span class="pill">관측 28일 · CLV 52주</span>',
+                  f'<span class="pill">금액 단위 {esc(data.unit)}{" (0.01)" if data.unit == "minor" else ""}</span>']
+    st.html(f'<div class="hero"><div class="pill-row">{"".join(pills)}</div></div>')
 
 
 def empty_state(data_dir, error):
@@ -202,7 +212,7 @@ def tab_overview(data):
     c, arms = data.customers, data.arms.set_index("arm_id")
     q = D.quadrant_summary(c).set_index("quadrant")
     tiles([
-        ("평가 고객", num(len(c)), "5개 블록 · 군별 10,000명"),
+        ("평가 고객", num(len(c)), f"{c.block_id.nunique()}개 블록 · {per_arm(c)}"),
         ("평균 이탈 확률", pct(c.churn_prob.mean()), "향후 4주 미방문 예측"),
         ("Persuadables", pct(q.loc["Persuadables", "share"]), "쿠폰을 주면 사는 고객"),
         ("D2 비용당 증분 결제액", num(arms.loc["D2", "incremental_paid_per_cost"], 2),
@@ -219,7 +229,7 @@ def tab_overview(data):
         frame = D.quadrant_summary(c)
         frame["quadrant"] = frame.quadrant.astype(str)
         ranked_bars(frame, "quadrant", "share", "고객 비율", ".1%", highlight=["Persuadables"], sort=list(D.QUADRANTS))
-    notice("<b>데이터</b> Final Strategy 공식 V2 실험(Release <code>final-strategy-datasets-v1</code>)의 FINAL-EVAL "
+    notice("<b>데이터</b> Final Strategy 최종 평가 실험(Release <code>final-strategy-datasets-v1</code>)의 FINAL-EVAL "
            "B01~B05 합성 고객입니다. 예측값은 공식 동결 모델(Retention·Uplift·CLV)의 결과이고 CLV 탭의 실제값은 같은 고객의 "
            "쿠폰 미발송 Baseline 52주 매출입니다. 실제 기업 실적이 아닙니다.")
 
@@ -227,15 +237,17 @@ def tab_overview(data):
 def tab_churn(data):
     c = data.customers
     control = c[c.arm_id.eq("A")]
+    high = float(data.reporting["churn_threshold"])   # 세그먼트를 나눈 이탈 기준과 같은 값
+    width = SETTINGS["churn_bin_width"]
     tiles([
-        ("평균 이탈 확률", pct(c.churn_prob.mean()), "50,000명 전원 채점"),
+        ("평균 이탈 확률", pct(c.churn_prob.mean()), f"{num(len(c))}명 전원 채점"),
         ("중앙값", pct(c.churn_prob.median()), "향후 4주 미방문 확률"),
-        ("고위험 (0.5 이상)", pct(c.churn_prob.ge(0.5).mean()), f"{num(c.churn_prob.ge(0.5).sum())}명"),
+        (f"고위험 ({high:g} 이상)", pct(c.churn_prob.ge(high).mean()), f"{num(c.churn_prob.ge(high).sum())}명"),
         ("실제 28일 무세션", pct((~control.session_occurred).mean()), "미발송군(A) 관측값", "dark"),
     ])
     with card("churn-hist"):
-        card_head("전체 고객의 이탈 확률 분포", "0.05 간격 구간별 고객 수. 세로선은 고위험 기준 0.5")
-        frame = D.histogram(c.churn_prob, pd.Series([i / 20 for i in range(21)]).to_numpy())
+        card_head("전체 고객의 이탈 확률 분포", f"{width:g} 간격 구간별 고객 수. 세로선은 고위험 기준 {high:g}")
+        frame = D.histogram(c.churn_prob, np.round(np.arange(0, 1 + width / 2, width), 6))
         frame["range"] = frame.start.map(lambda v: f"{v:.2f}") + "–" + frame.end.map(lambda v: f"{v:.2f}")
         # 구간형 막대에 모서리 둥글림을 주면 Vega-Lite가 막대를 그리지 않는다
         bars = alt.Chart(frame).mark_bar(color=INK, binSpacing=2).encode(
@@ -243,11 +255,11 @@ def tab_churn(data):
             x2="end:Q", y=alt.Y("customers:Q", title="고객 수", axis=alt.Axis(format=",d", tickCount=4)),
             tooltip=[alt.Tooltip("range:N", title="구간"), alt.Tooltip("customers:Q", title="고객 수", format=","),
                      alt.Tooltip("share:Q", title="비율", format=".1%")])
-        rule = alt.Chart(pd.DataFrame({"x": [0.5]})).mark_rule(color=GREEN, strokeWidth=2).encode(x="x:Q")
+        rule = alt.Chart(pd.DataFrame({"x": [high]})).mark_rule(color=GREEN, strokeWidth=2).encode(x="x:Q")
         show(bars + rule, 280)
     with card("churn-calib"):
         card_head("예측과 실제: 미발송군의 10분위별 비교",
-                  "예측 이탈 확률이 높은 순으로 10등분. 실제값은 28일 무세션 비율(쿠폰을 받지 않은 A군 10,000명)")
+                  f"예측 이탈 확률이 높은 순으로 10등분. 실제값은 28일 무세션 비율(쿠폰을 받지 않은 A군 {num(len(control))}명)")
         frame = D.churn_calibration(c).melt(id_vars=["decile", "customers"], value_vars=["predicted", "actual"],
                                             var_name="kind", value_name="rate")
         frame["kind"] = frame.kind.map({"predicted": "예측 평균", "actual": "실제 무세션"})
@@ -268,8 +280,9 @@ def tab_uplift(data):
     summary = D.quadrant_summary(c)
     left, right = st.columns([3, 2], gap="large")
     with left, card("uplift-density"):
-        card_head("p0 × p1 고객 분포", "0.01 간격 칸별 고객 수. 0.4를 넘는 값은 가장자리 칸에 포함")
-        grid = D.density(c)
+        step, limit = SETTINGS["quadrant_grid_step"], SETTINGS["quadrant_grid_limit"]
+        card_head("p0 × p1 고객 분포", f"{step:g} 간격 칸별 고객 수. {limit:g}를 넘는 값은 가장자리 칸에 포함")
+        grid = D.density(c, step=step, limit=limit)
         cells = alt.Chart(grid).mark_rect().encode(
             x=alt.X("p0_start:Q", bin="binned", title="쿠폰 없을 때 구매 확률 (p0)",
                     scale=alt.Scale(domain=[0, 0.4]), axis=alt.Axis(format=".0%", tickCount=5)),
@@ -314,7 +327,7 @@ def tab_uplift(data):
 
 def tab_clv(data):
     c = data.customers
-    s = D.clv_summary(c)
+    s = D.clv_summary(c, top_fraction=SETTINGS["clv_top_fraction"])
     tiles([
         ("52주 구매 고객", pct(s["buyer_share"]), f"{num(s['buyers'])}명 / {num(s['customers'])}명"),
         ("구매 고객 평균 매출", num(s["mean_buyers"]), f"전체 평균 {num(s['mean'])}"),
@@ -328,7 +341,7 @@ def tab_clv(data):
         frame = D.clv_buyer_histogram(c)
         frame = frame[frame.customers.gt(0) | frame.start.ge(1000)]
         bars = alt.Chart(frame).mark_bar(color=INK, binSpacing=2).encode(
-            x=alt.X("start:Q", bin="binned", title="실제 52주 매출 (minor)",
+            x=alt.X("start:Q", bin="binned", title=f"실제 52주 매출 ({data.unit})",
                     scale=alt.Scale(type="log"), axis=alt.Axis(format="~s", values=[10, 100, 1000, 10000, 100000, 1000000])),
             x2="end:Q", y=alt.Y("customers:Q", title="고객 수", axis=alt.Axis(format=",d", tickCount=4)),
             tooltip=[alt.Tooltip("start:Q", title="from", format=",.0f"), alt.Tooltip("end:Q", title="to", format=",.0f"),
@@ -341,7 +354,7 @@ def tab_clv(data):
         chart = alt.Chart(frame).mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2).encode(
             x=alt.X("decile:O", title="예측 CLV 10분위", axis=alt.Axis(labelAngle=0)),
             xOffset=alt.XOffset("kind:N", sort=["예측 CLV", "실제 매출"]),
-            y=alt.Y("value:Q", title="평균 (minor)", axis=alt.Axis(format="~s", tickCount=4)),
+            y=alt.Y("value:Q", title=f"평균 ({data.unit})", axis=alt.Axis(format="~s", tickCount=4)),
             color=alt.Color("kind:N", title=None, sort=["예측 CLV", "실제 매출"], scale=alt.Scale(range=[FAINT, INK])),
             tooltip=[alt.Tooltip("decile:O", title="10분위"), alt.Tooltip("kind:N", title="값"),
                      alt.Tooltip("value:Q", title="평균", format=",.0f")])
@@ -376,9 +389,12 @@ def tab_budget(data):
     arms = data.arms.set_index("arm_id")
     w = data.what_if[data.what_if.arm.eq(arm)].sort_values("budget_ratio")
     base = w[w.budget_ratio.eq(100)].iloc[0]
+    per_cell = data.budget_cells.loc[data.budget_cells.arm.eq(arm), "official_budget"]
+    cell_budget = (f"발송군·블록당 {num(per_cell.iloc[0], 2)}" if per_cell.nunique() == 1
+                   else f"발송군·블록당 {num(per_cell.min(), 2)}~{num(per_cell.max(), 2)}")
     tiles([
-        ("공식 예산 (5개 블록)", num(arms.loc[arm, "official_budget"]), "발송군·블록당 55,204.76"),
-        ("계획 한도", num(base.planning_limit), "예비비 45% 적용"),
+        (f"공식 예산 ({data.budget_cells.block.nunique()}개 블록)", num(arms.loc[arm, "official_budget"]), cell_budget),
+        ("계획 한도", num(base.planning_limit), f"예비비 {pct(data.reserve_ratio, 0)} 적용"),
         ("실현 비용", num(arms.loc[arm, "realized_spend"]), f"공식 예산의 {pct(arms.loc[arm, 'budget_utilization'])}"),
         ("예상 ROI (100%)", f"{num(base.expected_revenue_roi_proxy, 2)}배", "예상 순가치 ÷ 예상 비용", "dark"),
     ])
@@ -392,7 +408,7 @@ def tab_budget(data):
         card_head("What-if: 예상 ROI", "예산을 늘리면 순가치는 커지고 효율은 낮아집니다")
         column_bars(scenario, "name", "expected_revenue_roi_proxy", "배", ",.2f", highlight=["예산 100%"], order=order)
     with card("budget-whatif"):
-        card_head("예산 시나리오 표", "금액은 minor. 한계 효율 = 추가 예상 비용 1단위당 늘어난 예상 순가치")
+        card_head("예산 시나리오 표", f"금액은 {esc(data.unit)}. 한계 효율 = 추가 예상 비용 1단위당 늘어난 예상 순가치")
         rows = [[f"예산 {int(r.budget_ratio)}%", num(r.official_budget), num(r.planning_limit), num(r.selected),
                  num(r.expected_cost), num(r.expected_incremental_revenue), num(r.expected_net_value),
                  num(r.expected_revenue_roi_proxy, 2), num(r.marginal_net_value_per_additional_expected_cost, 2)]
@@ -425,7 +441,7 @@ def tab_ab(data):
     worst_p = primary.adjusted_p.max() if len(primary) else None
     within = int(data.budget_cells.verified_within.sum())
     tiles([
-        ("ITT 표본", num(a.get("n_itt")), "군별 10,000명 · 5개 블록"),
+        ("ITT 표본", num(a.get("n_itt")), f"{per_arm(data.customers)} · {data.customers.block_id.nunique()}개 블록"),
         ("주 지표", "28일 구매율", "블록 가중 위험 차이 · Neyman 분산"),
         ("주 비교 Holm p", num(worst_p, 3), "p < 0.05 아님 → 유의하지 않음" if worst_p and worst_p >= 0.05 else "유의"),
         ("예산 준수", f"{within} / {len(data.budget_cells)}", "블록 × 발송군", "dark"),
@@ -462,7 +478,7 @@ def tab_ab(data):
         table([("비교", False), ("차이", True), ("95% 신뢰구간", True), ("원 p", True), ("Holm p", True),
                ("판정 (p < 0.05)", False)], rows)
     with card("ab-arms"):
-        card_head("군별 결과", "금액은 minor. 고객당 결제액·구매율·무세션율의 분모는 군별 10,000명")
+        card_head("군별 결과", f"금액은 {esc(data.unit)}. 고객당 결제액·구매율·무세션율의 분모는 {per_arm(data.customers)}")
         rows = [[f"<b>{esc(r.arm_id)}</b><span class='sub'>{esc(r.label)}</span>", num(r.sent), pct(r.purchase_rate, 2),
                  pct(r.no_session_rate, 2), num(r.paid_per_customer_minor, 1), num(r.actual_marketing_cost_minor),
                  num(r.incremental_paid_per_cost, 2), pct(r.budget_utilization)] for r in arms.itertuples()]
@@ -470,7 +486,9 @@ def tab_ab(data):
                ("마케팅 비용", True), ("비용당 증분 결제액", True), ("예산 사용률", True)], rows,
               highlight=[list(arms.arm_id).index("D2")])
     with card("ab-power"):
-        card_head("표본수와 검정력", "최소 검출 차이 2%p, 양측 α = 0.05 기준의 근사 검정력(목표 0.8)")
+        design = a.get("power_design") or {}
+        card_head("표본수와 검정력", f"전체 α = {design.get('family_alpha', DASH)}(비교당 {design.get('planning_comparison_alpha', DASH)}), "
+                                  f"목표 검정력 {design.get('target_power_per_comparison', DASH)} 기준의 근사 검정력. 검출 차이는 비교마다 표에 적었다")
         power = D.power_reference(a)
         rows = [[esc(r.pair), pct(r.baseline_rate, 2), pp(r.mde_absolute), pct(r.censoring_fraction, 0),
                  num(r.analyzed_per_arm), num(r.approximate_power, 3)] for r in power.itertuples()]
@@ -528,7 +546,7 @@ def tab_segments(data):
     positive = seg[seg.priority_sum.gt(0)]
     top = seg.iloc[0]
     tiles([
-        ("고객이 있는 세그먼트", f"{len(seg)} / 12", "이탈 위험 × Uplift × CLV 조합"),
+        ("고객이 있는 세그먼트", f"{len(seg)} / {len(data.policy_segments)}", "이탈 위험 × Uplift × CLV 조합"),
         ("Priority 합계", num(c.priority_score.sum()), "Uplift × 예측 CLV의 전체 합"),
         ("음수 Priority 고객", num(c.priority_score.lt(0).sum()), "쿠폰이 손해인 고객"),
         ("가장 큰 세그먼트", pct(top.priority_share), str(top.segment_label), "dark"),
@@ -557,8 +575,11 @@ def tab_segments(data):
         table([("세그먼트", False), ("고객 수", True), ("비율", True), ("평균 이탈", True), ("평균 Uplift", True),
                ("평균 CLV", True), ("평균 Priority", True), ("Priority 합계", True), ("합계 비중", True),
                ("발송 수", True)], rows, highlight=[0])
+    rule = data.reporting
     with card("seg-business"):
-        card_head("업무 세그먼트 6종", "업무 기준(이탈 0.5, CLV 100, Uplift 허용 폭 0.01)으로 나눈 결과. 빈 분류는 0명")
+        card_head(f"업무 세그먼트 {len(data.business_segments)}종",
+                  f"업무 기준(이탈 {rule['churn_threshold']:g}, CLV {rule['high_value_threshold']:g}, "
+                  f"Uplift 허용 폭 {rule['uplift_tolerance']:g})으로 나눈 결과. 빈 분류는 0명")
         b = data.business_segments
         rows = [[esc(r.label), num(r.customer_count), pct(r.customer_ratio), num(r.selected_count),
                  pct(r.mean_churn_prob), pp(r.mean_uplift_score), num(r.mean_predicted_clv_12m),
@@ -576,6 +597,7 @@ def footer(data_dir):
 def main():
     css()
     settings = D.read_settings()
+    SETTINGS.update(settings)
     data_dir = settings["data_dir"]
     try:
         data = load_data(str(data_dir))

@@ -30,6 +30,10 @@ DEFAULT_CONFIG = ROOT / "config" / "config.yaml"
 DEFAULTS = {
     "data_dir": "results/dashboard",
     "release_url": "https://github.com/DaewonKim1002/CSE4187/releases/download/final-strategy-datasets-v1",
+    "churn_bin_width": 0.05,       # 이탈 확률 분포의 구간 폭
+    "quadrant_grid_step": 0.01,    # p0 × p1 분포의 칸 크기
+    "quadrant_grid_limit": 0.4,    # p0 × p1 분포의 축 끝. 넘는 값은 가장자리 칸에 넣는다
+    "clv_top_fraction": 0.05,      # CLV 매출 집중도를 보는 상위 고객 비율
 }
 BLOCKS = ("B01", "B02", "B03", "B04", "B05")
 # Release Asset 이름과 그 체크섬이 적힌 목록. 감사 CSV와 요약은 dashboard_SHA256SUMS, 원장 Feature는 SHA256SUMS에 있다.
@@ -41,6 +45,7 @@ FILES = {
     "budget_summary.json": "dashboard_SHA256SUMS",
     "what-if-v2.csv": "dashboard_SHA256SUMS",
     "v2-aggregate.json": "dashboard_SHA256SUMS",
+    "dashboard_manifest.json": "dashboard_SHA256SUMS",
     **{f"final-eval--{block.lower()}--baseline--features--clv_labels.parquet": "SHA256SUMS" for block in BLOCKS},
 }
 CHECKSUM_LISTS = ("SHA256SUMS", "dashboard_SHA256SUMS")
@@ -91,6 +96,13 @@ def read_settings(config: Path = DEFAULT_CONFIG) -> dict:
     if unknown:
         raise ValueError(f"알 수 없는 dashboard 설정: {unknown}")
     settings = {**DEFAULTS, **section}
+    for key in ("churn_bin_width", "quadrant_grid_step", "quadrant_grid_limit", "clv_top_fraction"):
+        value = settings[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+            raise ValueError(f"dashboard.{key}는 0보다 크고 1 이하인 숫자여야 한다: {value!r}")
+        settings[key] = float(value)
+    if settings["quadrant_grid_limit"] <= settings["quadrant_grid_step"]:
+        raise ValueError("dashboard.quadrant_grid_limit는 quadrant_grid_step보다 커야 한다")
     data_dir = Path(settings["data_dir"])
     settings["data_dir"] = data_dir if data_dir.is_absolute() else ROOT / data_dir
     return settings
@@ -163,6 +175,9 @@ class DashboardData:
     what_if: pd.DataFrame          # 군 × 예산 50·100·200% 계획상 예상값
     aggregate: dict                # 공식 A/B 집계(v2-aggregate.json)
     quadrant_threshold: float      # 4분면 기준선: 미발송군(A)의 실제 28일 구매율
+    reporting: dict                # 세그먼트를 나눈 기준(dashboard_manifest.json의 reporting): 이탈·CLV·Uplift 기준값
+    reserve_ratio: float           # 공식 예산 중 계획에서 남겨 둔 예비비 비율(budget_summary.json)
+    unit: str                      # 금액 단위(budget_summary.json)
     loaded_at: datetime
     data_dir: Path
 
@@ -228,6 +243,8 @@ def load(data_dir: Path) -> DashboardData:
         budget_cells=cells, what_if=what_if,
         aggregate=json.loads((data_dir / "v2-aggregate.json").read_text(encoding="utf-8")),
         quadrant_threshold=threshold,
+        reporting=json.loads((data_dir / "dashboard_manifest.json").read_text(encoding="utf-8"))["reporting"],
+        reserve_ratio=float(budget["reserve_ratio"]), unit=str(budget["unit"]),
         loaded_at=datetime.fromtimestamp(stamp, tz=timezone.utc),
         data_dir=data_dir,
     )

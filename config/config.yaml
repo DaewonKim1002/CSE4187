@@ -37,6 +37,10 @@ optimize:                          # python src/main.py --mode optimize. 학습�
 dashboard:                         # 통합 대시보드. python src/dashboard_data.py로 받고 streamlit run dashboard/app.py로 띄운다
   data_dir: results/dashboard      # Release에서 받은 Final Strategy V2 고객별 결과와 Baseline 실제 52주 매출
   release_url: https://github.com/DaewonKim1002/CSE4187/releases/download/final-strategy-datasets-v1
+  churn_bin_width: 0.05            # 이탈 확률 분포의 구간 폭
+  quadrant_grid_step: 0.01         # Uplift 4분면 p0 × p1 분포의 칸 크기
+  quadrant_grid_limit: 0.4         # p0 × p1 분포의 축 끝. 넘는 값은 가장자리 칸에 넣는다
+  clv_top_fraction: 0.05           # CLV 매출 집중도를 보는 상위 고객 비율
 
 outputs:                           # python src/main.py가 모듈의 결과를 모으는 곳
   models_dir: models               # models/<모듈>/<모델 버전>/

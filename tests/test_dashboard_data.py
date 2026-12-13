@@ -40,6 +40,15 @@ def test_shared_config_section_is_read_and_unknown_keys_stop(tmp_path):
     assert D.read_settings(config)["data_dir"] == ROOT / D.DEFAULTS["data_dir"]
 
 
+@pytest.mark.parametrize("body", ["clv_top_fraction: 0", "churn_bin_width: 1.5", "quadrant_grid_step: x",
+                                  "quadrant_grid_step: 0.2\n  quadrant_grid_limit: 0.1"])
+def test_screen_settings_outside_their_range_stop(tmp_path, body):
+    config = tmp_path / "config.yaml"
+    config.write_text(f"dashboard:\n  {body}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="dashboard"):
+        D.read_settings(config)
+
+
 def _release(folder: Path, corrupt: str | None = None) -> str:
     """FILES의 모든 파일과 두 체크섬 목록을 가진 가짜 Release 폴더를 만들고 file:// 주소를 돌려준다."""
     folder.mkdir()
@@ -92,6 +101,8 @@ def test_downloaded_release_matches_the_dashboard_contract():
     assert data.quadrant_threshold == pytest.approx(arm_a.purchase_rate)
     assert set(c.quadrant.unique()) <= set(D.QUADRANTS)
     assert (c.quadrant.eq("Sleeping Dogs") == c.p1.lt(c.p0)).all()
+    assert {"churn_threshold", "high_value_threshold", "uplift_tolerance"} <= set(data.reporting)
+    assert 0 < data.reserve_ratio < 1 and data.unit
     assert np.allclose(c.priority_score, c.uplift_score * c.predicted_clv_12m, rtol=1e-6, atol=1e-6)
     assert c.loc[c.arm_id.eq("A"), "selected"].sum() == 0
     ranked = D.targets(c, "expected_net_value", arms=["D2"], selected_only=True)
