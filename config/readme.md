@@ -48,13 +48,13 @@ python -m clv run         --config config/config.yaml
   시점(`start_at`의 52주 뒤)은 학습 데이터의 관측 종료 시각과 최종 전략의 비용 동결 시각(2025-12-29 서울 0시)보다 앞서면 안 된다.
 - `optimize.customers`의 기본값은 10,000명이다. weekly-plan은 계획 코호트 전체를 MILP 하나로 시간 제한(예산 시나리오당
   120초) 안에 풀어야 계획을 승인하는데, 최종 전략이 확인한 크기가 10,000명이다. 더 크면 계획이 보류될 수 있다
-  ([README](../README.md#최종-전략-계획optimize)).
+  ([실행 가이드](../docs/run_guide.md#최종-전략-계획optimize)).
 - `simulator`의 기본값은 팀 표준 실행(20,000명, 104주, seed 42, `coupon_mode: auto`)이다. `coupon_mode`는 `auto`(1:1 무작위 배정),
   `none`(미발송), `assign`(일부 고객에게 배정)이다. `assign`이면 `coupon_ratio`(배정 비율)를 함께 적고, 필요하면
   `coupon_assignment_seed`를 적는다. Uplift는 배정군과 미배정군이 모두 있어야 학습한다.
 - `src/main.py`는 `retention.output_dir`, `uplift.output_dir`도 읽는다. 모듈이 거기에 쓴 결과를 `outputs`의 두 폴더로 복사한다.
   CLV는 `<results_dir>/clv`에 학습하고 `<results_dir>/clv_predictions.csv`를 쓴다. 단계마다 무엇으로 만들었는지는
-  `<results_dir>/pipeline_state.json`에 적는다([README](../README.md#실행)).
+  `<results_dir>/pipeline_state.json`에 적는다([실행 가이드](../docs/run_guide.md#실행)).
 - `src/main.py`의 `train`과 `monitor`는 `retention` 섹션, `clv`는 `clv` 섹션이 있어야 실행한다. 없으면 아무것도 실행하기 전에
   멈춘다(Retention과 CLV는 자기 섹션이 없으면 파일 전체를 자기 설정으로 읽는다). `uplift` 섹션이 없으면 Uplift는 코드 기본값으로
   실행한다.
