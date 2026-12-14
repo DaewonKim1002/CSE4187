@@ -6,6 +6,8 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="../styles.css">
 <link rel="stylesheet" href="diagram.css">
+<style>.dg svg path { stroke-width: 2.5; } .dg svg path.dash { stroke-dasharray: 7 6; }</style>
+<style>.node { padding: 12px 20px; } .node b { font-size: 21px; } .node span { font-size: 16px; } .num { font-size: 13px; } .tag { font-size: 14px; } .note { font-size: 16px; }</style>
 </head>
 <body>
 <!-- SimulatorLifeCycleDiagram.png 을 발표용으로 줄인 것: 가입 → 4주 루프(재방문 판정 → 방문 계획 → 구매 세션 → 마무리) → 반복 -->
@@ -13,7 +15,7 @@
   <div class="abs" style="left:170px;top:90px;width:966px;height:270px;border-radius:16px;background:var(--canvas-soft);border:1px solid var(--hairline)"></div>
 
   <svg viewBox="0 0 1136 440">
-    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
     <path d="M120 215 H192" marker-end="url(#a)"/>
     <path d="M404 215 H428" marker-end="url(#a)"/>
     <path d="M640 215 H664" marker-end="url(#a)"/>
@@ -27,7 +29,7 @@
     <path d="M1060 360 V408 H246 V362" marker-end="url(#a)"/>
   </svg>
 
-  <div class="abs node soft" style="left:430px;top:0;width:250px;height:48px;padding:0 20px;align-items:center"><b style="font-size:16px">외부 제공 쿠폰</b></div>
+  <div class="abs node soft" style="left:430px;top:0;width:250px;height:48px;padding:0 20px;align-items:center"><b style="font-size:19px">외부 제공 쿠폰</b></div>
 
   <div class="abs node" style="left:0;top:165px;width:120px;height:100px;padding:16px"><b>가입</b><span>첫 방문 보장</span></div>
 
