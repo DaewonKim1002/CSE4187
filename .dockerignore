@@ -34,6 +34,7 @@ data/dataset
 data/features
 data/monitor
 data/plan
+data/release
 models
 results
 retention/**/artifacts

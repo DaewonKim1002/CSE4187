@@ -6,27 +6,28 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="../styles.css">
 <link rel="stylesheet" href="diagram.css">
-<style>.node{padding:16px 16px}.node b{font-size:17px}.node span{font-size:13px}</style>
+<style>.dg svg path { stroke-width: 2.5; } .dg svg path.dash { stroke-dasharray: 7 6; }</style>
+<style>.node{padding:16px 16px}.node b{font-size:21px}.node span{font-size:16px}.num{font-size:14px}</style>
 </head>
 <body>
 <!-- finalstrategy_summary.MD Slide 1: 모델 예측 → 고객 분류 → 비용 추정 → 예산 최적화 → 쿠폰 개입 → 결과 평가 -->
 <div class="dg" style="width:1136px;height:399px">
   <svg viewBox="0 0 1136 399">
-    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
     <path d="M166 120 H192" marker-end="url(#a)"/>
     <path d="M360 120 H386" marker-end="url(#a)"/>
     <path d="M554 120 H580" marker-end="url(#a)"/>
     <path d="M748 120 H774" marker-end="url(#a)"/>
     <path d="M942 120 H968" marker-end="url(#a)"/>
   </svg>
-  <div class="abs node soft" style="left:0;top:0;width:166px;height:240px"><span class="num">01</span><b>모델 예측</b><span>Retention · Uplift · CLV<br>같은 고객 · 같은 시점</span></div>
+  <div class="abs node soft" style="left:0;top:0;width:166px;height:240px"><span class="num">01</span><b>모델 예측</b><span>Retention<br>Uplift · CLV<br>같은 고객 · 같은 시점</span></div>
   <div class="abs node" style="left:194px;top:0;width:166px;height:240px"><span class="num">02</span><b>고객 분류</b><span>12개 세그먼트<br>Uplift가 양수인<br>고객만 후보</span></div>
-  <div class="abs node" style="left:388px;top:0;width:166px;height:240px"><span class="num">03</span><b>비용 추정</b><span>발송비<br>+ 사용 확률 × 할인액</span></div>
+  <div class="abs node" style="left:388px;top:0;width:166px;height:240px"><span class="num">03</span><b>비용 추정</b><span>발송비<br>+ 사용 확률<br>× 할인액</span></div>
   <div class="abs node dark" style="left:582px;top:0;width:166px;height:240px"><span class="num">04</span><b>예산 최적화</b><span>예상 4주 순가치<br>최대화<br>Greedy · MILP</span></div>
   <div class="abs node" style="left:776px;top:0;width:166px;height:240px;border-color:var(--ink)"><span class="num">05</span><b>쿠폰 개입</b><span>Simulator Mode 2<br>선정 고객에게<br>쿠폰 발송</span></div>
   <div class="abs node" style="left:970px;top:0;width:166px;height:240px"><span class="num">06</span><b>결과 평가</b><span>28일 구매 행동<br>마케팅 비용 · 효율</span></div>
-  <div class="abs node soft" style="left:0;top:282px;width:554px;height:98px;padding:0 24px"><b>운영</b><span style="font-size:14px">발송 계획 저장 · 예산 50 · 100 · 200% What-if</span></div>
-  <div class="abs node soft" style="left:582px;top:282px;width:554px;height:98px;padding:0 24px"><b>실험</b><span style="font-size:14px">5개 전략군 · 50,000명 · 같은 공식 예산으로 비교</span></div>
+  <div class="abs node soft" style="left:0;top:282px;width:554px;height:98px;padding:0 24px"><b style="font-size:22px">운영</b><span style="font-size:18px">발송 계획 저장 · 예산 50 · 100 · 200% What-if</span></div>
+  <div class="abs node soft" style="left:582px;top:282px;width:554px;height:98px;padding:0 24px"><b style="font-size:22px">실험</b><span style="font-size:18px">5개 전략군 · 50,000명 · 같은 공식 예산으로 비교</span></div>
 </div>
 </body>
 </html>

@@ -6,13 +6,14 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="../styles.css">
 <link rel="stylesheet" href="diagram.css">
-<style>.node{padding:12px 14px}.node b{font-size:16px}.node span{font-size:13px}</style>
+<style>.dg svg path { stroke-width: 2.5; } .dg svg path.dash { stroke-dasharray: 7 6; }</style>
+<style>.node{padding:12px 14px}.node b{font-size:16px}.node span{font-size:13px}.node.dark b{font-size:19px}.node.dark span{font-size:15px}.col-label,.note{font-size:15px}</style>
 </head>
 <body>
 <!-- SimulatorDiagram.png 의 페르소나 · 쿠폰 반응 부분만 발표용으로 줄인 것 -->
 <div class="dg" style="width:1136px;height:410px">
   <svg viewBox="0 0 1136 410">
-    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 L10 5 L0 10 z" style="fill:#9a9a9a;stroke:none"/></marker></defs>
     <path d="M140 79 H170" marker-end="url(#a)"/>
     <path d="M322 79 H352" marker-end="url(#a)"/>
     <path d="M504 79 H534" marker-end="url(#a)"/>
@@ -49,7 +50,7 @@
     <b>시뮬레이터 속 고객</b>
     <span><span class="num" style="color:#9a9a9a">1</span><br>임베딩으로 페르소나 결정</span>
     <span><span class="num" style="color:#9a9a9a">2</span><br>페르소나별 확률로<br>반응 유형 1개를 뽑아 고정</span>
-    <span><span class="num" style="color:#9a9a9a">3</span><br>유형에 따라 쿠폰 효과 K 적용<br>P ↑ · SD ↓ · ST · LC 변화 없음</span>
+    <span><span class="num" style="color:#9a9a9a">3</span><br>유형에 따라 쿠폰 효과 K 적용<br>P ↑ · SD ↓<br>ST · LC 변화 없음</span>
   </div>
 </div>
 </body>
